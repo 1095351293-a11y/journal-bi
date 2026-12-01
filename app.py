@@ -1551,10 +1551,11 @@ def search():
 @app.get('/api/export/excel')
 def export_excel():
     """?type=journal&account_id=N&from=YYYY-MM-DD&to=YYYY-MM-DD&tag_id=N&q=&group=1
-       → 与界面一致的流水表：所选日期范围、已入账/未兑现分段、余额与合计均为公式
+       → 与界面一致的流水表：所选日期范围、只含已入账（未兑现/未到账不导出）、
+         余额与合计均为公式
        ?type=deposits&company_id=N → 定期存款（天数/利息为公式）
        ?type=master&from=&to=&companies=1,2 → 全量导出：每个公司一个 Excel
-                                 （目录页=公司信息概览 + 各账户余额跳转 + 每账户一页 + 定期存款）
+                                 （目录页=账户余额目录 + 各账户余额跳转 + 每账户一页 + 定期存款）
                                  多公司时打包为 zip；默认本月、全部公司
                                  &sheets=4,5,8 只导出这些账户页（缺省＝全部）
                                  &dep=1,2 这些公司附带「定期存款」页（dep=0 表示都不带）
@@ -1867,7 +1868,7 @@ def export_excel():
 
         # 已入账
         block_row(ws, r, 1, ncol,
-                  f"✅ 已入账（{len(booked)} 笔）　余额＝实际余额（不含未兑现/未到账）",
+                  f"✅ 已入账（{len(booked)} 笔）　余额＝银行账户实际余额",
                   fill=group_fill, font=Font(bold=True, color='1F4E79', size=12),
                   align=left_wrap)
         ws.row_dimensions[r].height = 22
@@ -1997,65 +1998,6 @@ def export_excel():
         total_row = r
         r += 1
 
-        # 未兑现 / 未到账
-        block_row(ws, r, 1, ncol,
-                  f"未兑现 / 未到账（{len(pend)} 笔）　收入增加余额、支出减少余额",
-                  fill=pending_fill, font=Font(bold=True, color='B42318', size=12),
-                  align=left_wrap)
-        ws.row_dimensions[r].height = 22
-        r += 1
-        p_first = r
-        for e in pend:
-            parts = expand(e)
-            for i, it in enumerate(parts):
-                write_entry(r, e, '未兑现/未到账', is_pending=True, item=it,
-                            item_marker=(item_mark(parts, i) if it is not None else ''))
-                r += 1
-        p_last = r - 1
-        if not pend:
-            block_row(ws, r, 1, ncol, '没有未兑现/未到账的款项',
-                      font=hint_font, align=left_wrap)
-            r += 1
-
-        end_label = to or (range_rows[-1]['date'] if range_rows else '')
-
-        # 第一行：未兑现 / 未到账的收支合计（只有收入、支出两列）
-        block_row(ws, r, 1, C_DESC, f"未兑现 / 未到账合计（{len(pend)} 笔）",
-                  fill=pending_fill,
-                  font=Font(bold=True, color='B42318', size=12), align=left_wrap)
-        fill_row(ws, r, C_PARTY, ncol, pending_fill)
-        if pend:
-            dc = ws.cell(r, C_DEBIT, f'=SUM({L_DEBIT}{p_first}:{L_DEBIT}{p_last})')
-            ec = ws.cell(r, C_CREDIT, f'=SUM({L_CREDIT}{p_first}:{L_CREDIT}{p_last})')
-        else:
-            dc = ws.cell(r, C_DEBIT, 0)
-            ec = ws.cell(r, C_CREDIT, 0)
-        for c, cell in ((C_DEBIT, dc), (C_CREDIT, ec)):
-            cell.number_format = money_fmt
-            cell.font = Font(bold=True, color='0A7D5A' if c == C_DEBIT else 'C0392B', size=12)
-            cell.alignment = right
-            cell.border = border
-            cell.fill = pending_fill
-        block_row(ws, r, C_BAL, C_STATUS, f"截至 {end_label or '—'}", fill=pending_fill,
-                  font=Font(bold=True, color='B42318', size=12), align=left_wrap)
-        ws.row_dimensions[r].height = 24
-        pend_total_row = r
-        r += 1
-
-        # 第二行：计入未兑现 / 未到账后的实际余额
-        block_row(ws, r, 1, C_CREDIT, '计入未兑现 / 未到账后的实际余额',
-                  fill=sum_fill, font=bold_blue, align=left_wrap)
-        fcell = ws.cell(r, C_BAL,
-                        f'={L_BAL}{total_row}+{L_DEBIT}{pend_total_row}-{L_CREDIT}{pend_total_row}')
-        fcell.number_format = money_fmt
-        fcell.font = bold_blue
-        fcell.alignment = right
-        fcell.border = border
-        fcell.fill = sum_fill
-        block_row(ws, r, C_TAG, C_STATUS, '已入账余额 + 未兑现收入 - 未兑现支出', fill=sum_fill,
-                  font=gray_font, align=left_wrap)
-        ws.row_dimensions[r].height = 30
-        r += 1
         return r, header_row
 
     def finish_journal_ws(ws, first_header):
@@ -2299,13 +2241,14 @@ def export_excel():
             for e in rows:
                 if (frm and e['date'] < frm) or (to and e['date'] > to):
                     continue
-                n += 1
                 if e['pending']:
+                    # 未兑现 / 未到账不导出（给会计看的是已入账流水），笔数也不计
                     p_in += e['debit']
                     p_out += e['credit']
-                else:
-                    r_in += e['debit']
-                    r_out += e['credit']
+                    continue
+                n += 1
+                r_in += e['debit']
+                r_out += e['credit']
             end_true = start + r_in - r_out
             return {'start': start, 'in': r_in, 'out': r_out,
                     'pend_in': p_in, 'pend_out': p_out,
@@ -2438,94 +2381,20 @@ def export_excel():
                    f'日期范围：{frm or "全部"} ~ {to or "全部"}{rng_note}　　'
                    f'生成时间：{datetime.now():%Y-%m-%d %H:%M}　　'
                    f'币种折算：按「设置 → 汇率」折 MOP　　'
-                   f'余额口径：银行实际余额（不含未兑现支票 / 未到账收入）',
+                   f'余额口径：只含银行已入账流水（未兑现 / 未到账不导出）',
                    font=sub_font, align=Alignment(horizontal='left', vertical='center'))
         ws.row_dimensions[r].height = 20 if not custom_rng else 30
         ws.cell(r, 1).alignment = Alignment(horizontal='left', vertical='center',
                                             wrap_text=True)
         r += 2
 
-        # ---------- 公司信息概览
-        r = section(r, '🏢 公司信息概览', span=3)
-        cur_cnt = {}
-        for a in accs:
-            cur_cnt[a['currency']] = cur_cnt.get(a['currency'], 0) + 1
-        cur_txt = ' / '.join(f'{k} {v}' for k, v in sorted(cur_cnt.items()))
-
-        def bal_text(acc_list):
-            d = {}
-            for a in acc_list:
-                d[a['currency']] = d.get(a['currency'], 0) + stats[a['id']]['end_true']
-            return '　'.join(f'{k} {v:,.2f}' for k, v in sorted(d.items()))
-
-        cash_txt = bal_text(bank_accs)
-        cash_kind_txt = bal_text(cash_kind_accs)
-        dep_acc_txt = bal_text(dep_accs)
-        dates = sorted(d['end_date'] for d in my_deps
-                       if DATE_RE.match(d['end_date'] or ''))
-        if not accs:
-            acc_val = (f'0 个（本次未导出账户页，全公司共 {len(all_my_accs)} 个账户）'
-                       if all_my_accs else '0 个')
-        else:
-            acc_val = (f'{len(accs)} 个' + (f'（按币种：{cur_txt}）' if cur_txt else '')
-                       + (f'　※ 全公司共 {len(all_my_accs)} 个账户，本次只导出 {len(accs)} 个，'
-                          f'下列金额只含已导出部分'
-                          if len(accs) < len(all_my_accs) else ''))
-        info_rows = [
-            ('公司名称', cp['name']),
-            ('账户数', acc_val),
-            ('本期流水', f'{n_flow} 笔（{frm or "开始"} ~ {to or "至今"}）'),
-            ('银行余额（活期/往来）',
-             f'折 MOP {bank_mop:,.2f}' + (f'　｜　{cash_txt}' if cash_txt else '')),
-        ]
-        if cash_kind_accs:
-            info_rows.append(
-                ('库存现金',
-                 f'折 MOP {cash_kind_mop:,.2f}'
-                 + (f'　｜　{cash_kind_txt}' if cash_kind_txt else '')
-                 + '　（现金日记账，未扣白条抵库）'))
-        if dep_accs:
-            info_rows.append(
-                ('定期账户余额',
-                 f'折 MOP {dep_acc_mop:,.2f}'
-                 + (f'　｜　{dep_acc_txt}' if dep_acc_txt else '')
-                 + f'　（{"、".join(a["name"] for a in dep_accs)}）'))
-        if show_dep:
-            info_rows.append(
-                ('定期存款（存单）',
-                 f'{len(my_deps)} 笔　本金折 MOP {dep_mop:,.2f}'
-                 + (f'　最近到期 {dates[0]}' if dates else '')
-                 + ('　※ 已含在上述定期户余额内' if dep_accs else '')))
-        asset_tail = (' + '.join(x for x in [
-            '银行余额',
-            '定期账户余额' if dep_accs else ('定期本金' if incl_dep else ''),
-            '库存现金' if cash_kind_accs else '',
-        ] if x) or '仅银行余额')
-        if not (dep_accs or incl_dep or cash_kind_accs):
-            asset_tail = '仅银行余额，本次未导出定期/现金相关内容'
-        info_rows.append(
-            ('资产合计', f'折 MOP {asset_mop:,.2f}（{asset_tail}）'))
-        for label, value in info_rows:
-            merge_text(r, 1, 3, label, fill=open_fill,
-                       font=Font(bold=True, size=12, color='475569'),
-                       align=Alignment(horizontal='left', vertical='center'))
-            merge_text(r, 4, NC, value,
-                       font=Font(size=12, color='0F172A'),
-                       align=Alignment(horizontal='left', vertical='center',
-                                       wrap_text=True))
-            for c in range(1, NC + 1):
-                ws.cell(r, c).border = border
-            ws.row_dimensions[r].height = 24
-            r += 1
-        r += 1
 
         # ---------- 账户余额目录（带超链接，余额加粗突出）
         r = section(r, '📇 账户余额目录　（点账户名称或「打开明细」跳到该账户的工作表）')
         r = table_header(r, [
             (1, 1, '序号'), (2, 2, '账户名称'), (3, 3, '币别'), (4, 4, '银行'),
-            (5, 5, '账号'), (6, 6, '期末余额'), (7, 7, '未兑现支票'),
-            (8, 8, '未到账收入'), (9, 9, '流水笔数'), (10, 10, '期间'),
-            (11, 11, '明细'),
+            (5, 5, '账号'), (6, 6, '期末余额'), (7, 7, '流水笔数'), (8, 8, '期间'),
+            (9, 9, '明细'),
         ])
         bal_fill = PatternFill('solid', fgColor='EAF1F8')
         bal_font = Font(bold=True, size=13, color='1F4E79')
@@ -2556,17 +2425,15 @@ def export_excel():
                 (4, 4, a['bank'] or ('现金库' if is_cash else ''), 'text'),
                 (5, 5, a['account_no'] or '', 'text'),
                 (6, 6, round(s['end_true'], 2), 'money'),
-                (7, 7, round(s['pend_out'], 2), 'money'),
-                (8, 8, round(s['pend_in'], 2), 'money'),
-                (9, 9, s['n'], 'int'),
-                (10, 10, rng_label(a), 'center'),
-                (11, 11, '打开明细 →', 'link'),
+                (7, 7, s['n'], 'int'),
+                (8, 8, rng_label(a), 'center'),
+                (9, 9, '打开明细 →', 'link'),
             ], height=24)
-            pc = ws.cell(rr, 10)
+            pc = ws.cell(rr, 8)
             if is_custom:
                 pc.font = custom_font
                 pc.fill = PatternFill('solid', fgColor='FEF3C7')
-            for c in (2, 11):
+            for c in (2, 9):
                 set_internal_link(ws.cell(rr, c), names[i - 1])
             bc = ws.cell(rr, 6)
             bc.font = bal_font
@@ -2580,6 +2447,8 @@ def export_excel():
         r += 1
 
         # ---------- 定期存款汇总（只在定期内容属于本次导出范围时出现）
+        dates = sorted(d['end_date'] for d in my_deps
+                       if DATE_RE.match(d['end_date'] or ''))
         if show_dep:
             r = section(r, '💰 定期存款　（按存单到期日，不受日期范围筛选）', span=5)
             lk = ws.cell(r - 1, 6, '→ 定期明细' if incl_dep else '（未导出明细）')
@@ -2664,24 +2533,22 @@ def export_excel():
         acc_ids = [a['id'] for a in accs]
         ph = ','.join('?' for _ in acc_ids) or 'NULL'
         tag_rows = db.execute(
-            "SELECT t.name, COUNT(e.id) n, "
-            "COALESCE(SUM(CASE WHEN e.pending=1 THEN 1 ELSE 0 END),0) np "
+            "SELECT t.name, COUNT(e.id) n "
             "FROM tags t "
             "LEFT JOIN entry_tags et ON et.tag_id=t.id "
             "LEFT JOIN entries e ON e.id=et.entry_id "
-            f"  AND e.account_id IN ({ph})" +
+            f"  AND e.account_id IN ({ph}) AND COALESCE(e.pending,0)=0" +
             ''.join(tag_cond) +
             " GROUP BY t.id ORDER BY t.id",
             acc_ids + tag_params).fetchall()
         if tag_rows:
             r = section(r, '🏷️ 标签标记统计', span=3)
             r = table_header(r, [(1, 3, '标签'), (4, 4, '标记笔数'),
-                                 (5, 6, '其中未兑现/未到账'), (7, NC, '说明')])
+                                 (5, NC, '说明')])
             for t in tag_rows:
                 r = data_row(r, [(1, 3, t['name'], 'text'),
                                  (4, 4, t['n'], 'int'),
-                                 (5, 6, t['np'], 'int'),
-                                 (7, NC, '', 'text')])
+                                 (5, NC, '', 'text')])
 
         for i, w in enumerate([6, 34, 8, 20, 24, 20, 15, 15, 10, 17, 16], 1):
             ws.column_dimensions[get_column_letter(i)].width = w
