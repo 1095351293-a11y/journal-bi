@@ -1893,25 +1893,33 @@ function depInterest(){
   return days>0 ? (parseFloat(f.principal.value)||0)*(parseFloat(f.rate.value)||0)*days/365 : 0;
 }
 async function openDepModal(id){
-  const isNew=!id;
-  let editing = null;
-  const d = isNew
-    ? {id:null, bank:'华人银行', order_no:'', currency:'HKD', principal:'', period:'6M',
-       rate:'', start_date:S.today, end_date:'', note:''}
-    : null;
-  const old = isNew?d:null;
+  const isNew = !id;
+  /* 编辑：先把这条记录取回来，再开弹窗。
+     原实现是「先开空弹窗、再 await 回填、回填时调用了后面才声明的 updIt」，
+     const 在临时死区里调用会抛异常，导致输入监听与提交监听全都没绑上，
+     点保存走表单默认提交刷新页面，所以本金/利率永远改不动。 */
+  let rec = null;
+  if(!isNew){
+    try{
+      const list = await api('/api/deposits' + (isAllCo() ? '' : '?company_id=' + S.company));
+      rec = list.find(v=>v.id===id) || null;
+    }catch(err){ alert('读取定期记录失败：'+err.message); return; }
+    if(!rec){ alert('这条定期记录找不到了，可能已被删除，请刷新后重试。'); return; }
+  }
+  const v = rec || {bank:'华人银行', order_no:'', currency:'HKD', principal:'',
+                    period:'6M', rate:'', start_date:S.today, end_date:'', note:''};
   openModal(modalHead(isNew?'新增定期存款':'编辑定期存款')+`
-    <form id="depForm" data-did="${id||''}">
+    <form id="depForm" data-did="${rec?rec.id:''}">
       <div class="form-grid">
-        <div class="field"><label>银行</label><input class="inp" name="bank" value="${esc(old?old.bank:'')}" placeholder="华人银行"></div>
-        <div class="field"><label>定单号</label><input class="inp" name="order_no" value="${esc(old?old.order_no:'')}"></div>
-        <div class="field"><label>币别</label><input class="inp" name="currency" value="${esc(old?old.currency:'HKD')}"></div>
-        <div class="field"><label>本金</label><input class="inp" type="number" step="0.01" name="principal" value="${old?old.principal:''}"></div>
-        <div class="field"><label>定存期（如 6M / 3M / 12M / 1Y）</label><input class="inp" name="period" value="${esc(old?old.period:'')}"></div>
-        <div class="field"><label>年利率（如 0.024 = 2.4%）</label><input class="inp" type="number" step="0.0001" name="rate" value="${old?old.rate:''}"></div>
-        <div class="field"><label>开始日期</label><input class="inp" type="date" name="start_date" value="${old?old.start_date:''}"></div>
-        <div class="field"><label>到期日 <span class="hint">（按存期自动推算，可改）</span></label><input class="inp" type="date" name="end_date" value="${old?old.end_date:''}"></div>
-        <div class="field full"><label>备注</label><input class="inp" name="note" value="${esc(old?old.note:'')}"></div>
+        <div class="field"><label>银行</label><input class="inp" name="bank" value="${esc(v.bank)}" placeholder="华人银行"></div>
+        <div class="field"><label>定单号</label><input class="inp" name="order_no" value="${esc(v.order_no)}"></div>
+        <div class="field"><label>币别</label><input class="inp" name="currency" value="${esc(v.currency)}"></div>
+        <div class="field"><label>本金</label><input class="inp" type="number" step="0.01" name="principal" value="${esc(v.principal)}"></div>
+        <div class="field"><label>定存期（如 6M / 3M / 12M / 1Y）</label><input class="inp" name="period" value="${esc(v.period)}"></div>
+        <div class="field"><label>年利率（小数，如 0.024 = 2.4%）</label><input class="inp" type="number" step="0.0001" name="rate" value="${esc(v.rate)}"></div>
+        <div class="field"><label>开始日期</label><input class="inp" type="date" name="start_date" value="${esc(v.start_date)}"></div>
+        <div class="field"><label>到期日 <span class="hint">（按存期自动推算，可改）</span></label><input class="inp" type="date" name="end_date" value="${esc(v.end_date)}"></div>
+        <div class="field full"><label>备注</label><input class="inp" name="note" value="${esc(v.note)}"></div>
       </div>
       <div class="plan-sum mt">总天数：<b id="depDays">0</b> 天　·　预计到期利息：<b id="depIt" class="big">0.00</b></div>
       <div class="modal-actions">
@@ -1919,22 +1927,16 @@ async function openDepModal(id){
         <button type="submit" class="btn primary">保存</button>
       </div>
     </form>`);
-  if(!isNew){
-    const list = await api('/api/deposits' + (isAllCo() ? '' : '?company_id=' + S.company));
-    const x = list.find(v=>v.id===id);
-    if(x){
-      editing = x;
-      const f=$('#depForm');
-      f.bank.value=x.bank; f.order_no.value=x.order_no; f.currency.value=x.currency;
-      f.principal.value=x.principal; f.period.value=x.period; f.rate.value=x.rate;
-      f.start_date.value=x.start_date; f.end_date.value=x.end_date; f.note.value=x.note;
-      f.dataset.did=x.id; updIt();
-    }
-  }
   const form = $('#depForm');
-  // 到期日：用户未手改时，随"开始日期/定存期"自动推算
-  let endTouched = !!(form.end_date.value);
-  form.end_date.addEventListener('change', ()=>{ endTouched = true; });
+  // 重算总天数与到期利息（必须先于任何调用定义）
+  const updIt = ()=>{
+    const days = dayDiff(form.end_date.value, form.start_date.value);
+    $('#depDays').textContent = days>0 ? days : 0;
+    $('#depIt').textContent = fmt(depInterest());
+  };
+  // 到期日：用户未手改时，随「开始日期 / 定存期」自动推算
+  let endTouched = !!form.end_date.value;
+  form.end_date.addEventListener('change', ()=>{ endTouched = true; updIt(); });
   const autoEnd = ()=>{
     if(endTouched) return;
     const e = addMonths(form.start_date.value, parsePeriodMonths(form.period.value));
@@ -1942,23 +1944,23 @@ async function openDepModal(id){
   };
   form.start_date.addEventListener('change', ()=>{ autoEnd(); updIt(); });
   form.period.addEventListener('change', ()=>{ autoEnd(); updIt(); });
-  const updIt=()=>{
-    const days = dayDiff(form.end_date.value, form.start_date.value);
-    $('#depDays').textContent = days>0 ? days : 0;
-    $('#depIt').textContent = fmt(depInterest());
-  };
   form.addEventListener('input', updIt);
   autoEnd(); updIt();
   form.addEventListener('submit', async ev=>{
     ev.preventDefault();
     const fd = new FormData(ev.target);
     const body = Object.fromEntries(fd.entries());
-    body.company_id = editing ? editing.company_id : S.company;
+    body.company_id = rec ? rec.company_id : S.company;
+    const btn = ev.target.querySelector('button[type="submit"]');
+    if(btn){ btn.disabled = true; btn.textContent = '保存中…'; }
     try{
-      if(form.dataset.did) await jput('/api/deposits/'+form.dataset.did, body);
+      if(rec) await jput('/api/deposits/'+rec.id, body);
       else await jpost('/api/deposits', body);
       closeModal(); renderDeposits();
-    }catch(err){ alert(err.message); }
+    }catch(err){
+      if(btn){ btn.disabled = false; btn.textContent = '保存'; }
+      alert(err.message);
+    }
   });
 }
 
