@@ -305,6 +305,33 @@ def validate_entry_payload(data, partial=False):
     return None, f
 
 
+def pend_date(pending, d):
+    """未兑现 / 未到账的款项，日期强制同步为今天。
+    这类款项挂在「待兑付」里等银行过账，日期跟着开票日走会越拖越旧，
+    所以只要处于待兑付状态，账上日期一律写今天（改备注、改金额都按此口径）。"""
+    return date.today().isoformat() if pending else d
+
+
+_pend_sync_day = None
+
+
+def sync_pending_dates(db):
+    """每天第一次被调用时，把全部待兑付的日期统一刷成今天。
+    跨天不重启也能自动跟上（bootstrap 是前端每次打开必调的入口）。"""
+    global _pend_sync_day
+    today = date.today().isoformat()
+    if _pend_sync_day == today:
+        return 0
+    with _write_lock:
+        cur = db.execute('UPDATE entries SET date=? WHERE pending=1 AND date<>?',
+                         (today, today))
+        db.commit()
+    _pend_sync_day = today
+    if cur.rowcount:
+        print(f'[pend] {cur.rowcount} 笔未兑现/未到账的日期已同步为 {today}')
+    return cur.rowcount
+
+
 # ---------------------------------------------------------------- static
 @app.get('/')
 def index():
@@ -315,6 +342,7 @@ def index():
 @app.get('/api/bootstrap')
 def bootstrap():
     db = get_db()
+    sync_pending_dates(db)      # 待兑付的日期每天归一到今天
     companies = [rowdict(r) for r in db.execute(
         'SELECT * FROM companies ORDER BY sort, id')]
     accounts = [rowdict(r) for r in db.execute(
@@ -501,6 +529,7 @@ def add_entry():
         return bad(err)
     db = get_db()
     items = data.get('items') or []
+    f['date'] = pend_date(f['pending'], f['date'])   # 未兑现 ⇒ 日期绑定今天
     items_total = round(sum(abs(float(it.get('amount') or 0)) for it in items), 2)
     if items_total > 0 and not f['debit'] and not f['credit']:
         return bad('这笔有多笔明细，请先填收入或支出金额来确定方向')
@@ -538,6 +567,7 @@ def upd_entry(eid):
         return bad(err)
     merged = dict(row)
     merged.update(f)
+    merged['date'] = pend_date(merged['pending'], merged['date'])   # 未兑现 ⇒ 日期绑定今天
     if 'items' in data:
         items_total = round(sum(abs(float(it.get('amount') or 0))
                                 for it in (data.get('items') or [])), 2)
@@ -624,6 +654,8 @@ def merge_entries_db(db, ids, date_v='', desc_v=''):
     if date_v and not DATE_RE.match(date_v):
         raise ValueError('日期格式应为 YYYY-MM-DD')
     date_v = date_v or rows[0]['date']
+    pend_v = 1 if all(r['pending'] for r in rows) else 0
+    date_v = pend_date(pend_v, date_v)   # 合并后仍是待兑付 ⇒ 日期绑定今天
     desc_v = (desc_v or '').strip() or rows[0]['description'] or f'合并 {len(rows)} 笔'
     same = lambda k: rows[0][k] if len({(r[k] or '') for r in rows}) == 1 else ''
     tag_ids = {r['tag_id'] for r in db.execute(
@@ -643,7 +675,7 @@ def merge_entries_db(db, ids, date_v='', desc_v=''):
         'VALUES(?,?,?,?,?,?,?,?,?,?,?)',
         (rows[0]['account_id'], date_v, same('check_no'), desc_v, '',
          total if is_in else 0, 0 if is_in else total,
-         1 if all(r['pending'] for r in rows) else 0,
+         pend_v,
          same('project'), '', now_iso()))
     nid = cur.lastrowid
     sync_entry_items(db, nid, items)
@@ -723,9 +755,15 @@ def note_reminders():
 def toggle_pending(eid):
     data = request.get_json(force=True)
     db = get_db()
-    db.execute('UPDATE entries SET pending=? WHERE id=?',
-               (1 if data.get('pending') else 0, eid))
-    db.commit()
+    on = 1 if data.get('pending') else 0
+    with _write_lock:
+        if on:
+            # 标记为未兑现 / 未到账的同时把日期同步到今天
+            db.execute('UPDATE entries SET pending=1, date=? WHERE id=?',
+                       (date.today().isoformat(), eid))
+        else:
+            db.execute('UPDATE entries SET pending=0 WHERE id=?', (eid,))
+        db.commit()
     return jsonify({'ok': True})
 
 

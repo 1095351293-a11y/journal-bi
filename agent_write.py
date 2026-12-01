@@ -1257,6 +1257,7 @@ def apply_proposal(pid, edits=None, ack=False):
                 if err:
                     fails.append(f'第 {i + 1} 行：{err}')
                     continue
+                f['date'] = A.pend_date(f['pending'], f['date'])  # 未兑现 ⇒ 日期绑定今天
                 cur = db.execute(
                     'INSERT INTO entries(account_id,date,check_no,description,'
                     'party,debit,credit,pending,project,note,created_at) '
@@ -1327,6 +1328,7 @@ def apply_proposal(pid, edits=None, ack=False):
                 if err:
                     fails.append('#%s：%s' % (it['entry_id'], err))
                     continue
+                f['date'] = A.pend_date(f['pending'], f['date'])  # 未兑现 ⇒ 日期绑定今天
                 old_tags = [r['id'] for r in db.execute(
                     'SELECT tag_id AS id FROM entry_tags WHERE entry_id=?',
                     (it['entry_id'],))]

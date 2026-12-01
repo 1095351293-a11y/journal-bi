@@ -97,6 +97,7 @@ button{font-family:inherit}
 .inp,select,textarea{border:1px solid var(--line);border-radius:8px;padding:7px 10px;font-size:13px;
   background:#fff;color:var(--txt);font-family:inherit;outline:none}
 .inp:focus,select:focus{border-color:var(--blue);box-shadow:0 0 0 2px rgba(37,99,235,.12)}
+.inp.locked{background:#f1f5f9;color:#475569;cursor:not-allowed}
 .field label{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}
 .field input,.field select{width:100%}
 

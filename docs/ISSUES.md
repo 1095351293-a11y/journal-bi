@@ -5,6 +5,33 @@
 
 ---
 
+## 2026-12-01
+
+### 19. 未兑现 / 未到账的日期一直停在开票日，越拖越旧
+
+- **现象**：待兑付的支票挂在「未兑现 / 未到账」段里等银行过账，日期还是开票那天的（11-05、11-10…），过几天再看还是一堆旧日期，分不清哪笔是「今天要处理的」；改个备注、改个金额，日期也不会动。
+- **原因**：`date` 完全是用户填什么就存什么，`pending` 只是另一个独立字段，两者没有任何联动；标记未兑现的 `PUT /api/entries/<id>/pending` 也只改 `pending` 不动日期。
+- **解决**：定一条硬规则——**只要处于待兑付状态，账上日期一律等于今天**，写入层强制，三条写入路径统一：
+  - `pend_date(pending, d)`（`app.py`）：`pending` 为真直接返回今天，新增 / 编辑 / 合并三条路径都过一遍；
+  - `toggle_pending()`：标记为未兑现的同时把 `date` 写成今天；
+  - `sync_pending_dates()`：`/api/bootstrap` 每天第一次被调用时，把全部 `pending=1` 的日期刷成今天（带日期记忆，一天最多写一次），跨天不重启也能自动跟上；
+  - Agent 写入（`agent_write.py` 的创建 / 修改两处）同样过 `pend_date`；
+  - 前端：新增 / 编辑弹窗里勾上「未兑现 / 未到账」，日期框立即锁成今天并置灰只读，标签旁给出「未兑现/未到账，自动用今天」；取消勾选恢复原来填的日期；提交时再强制一次。
+- **涉及**：`app.py`（`pend_date`、`sync_pending_dates`、`bootstrap`、`add_entry`、`upd_entry`、`toggle_pending`、合并）、`agent_write.py`、`static/app.js`（`openEntryModal`）、`static/style.css`（`.inp.locked`）
+- **验证**：副本库接口自测 6 项全过（新增未兑现 = 今天、改备注仍今天、已入账保留原日期、标记未兑现 = 今天、取消未兑现不回退、已入账可自由改日期）；Edge 无头浏览器实操：勾选后日期 `2026-12-01` 且 `readOnly=true`，保存后库里也是今天。存量 19 笔已归一（备份 `data/backups/journal_20261201_1149_penddate.db`）。
+- **提交**：本次
+
+### 20. 改完一笔流水，日记账刷回第一行
+
+- **现象**：日记账滚到下面改某一笔（尤其是最后一笔），一点保存整页重画，滚动条「啪」地回到表格顶部，得重新滚下去找刚才那笔。
+- **原因**：保存后走 `reloadJournal()` → `renderJournal()` 整块替换 `#content` 的 HTML，`.tbl-wrap` 是新建的 DOM 节点，`scrollTop` 天然归零；`refreshAfterWrite()` 里本来有保滚动位置的逻辑，但保存流水这条路径没走它。
+- **解决**：`reloadJournal(focusId)` 先记下 `.tbl-wrap` 的 `scrollTop` 和窗口 `scrollY`，重画后立刻恢复，并在下一帧（行高稳定后）再补一次；传 `focusId` 时用 `scrollIntoView({block:'nearest'})` 把刚改的那笔拉进视野——本来就在视野里就不动，不会平白跳走。保存成功后传 `saved.id`，删除 / 合并不传。
+- **涉及**：`static/app.js`（`reloadJournal`、`openEntryModal` 保存回调）
+- **验证**：Edge 无头浏览器实测 510 行流水，滚到最底（`scrollTop 39337`）改最后一笔并保存，重画后 `scrollTop 38689`（只微调到最后一行完整可见），未回到顶部；控制台无报错。
+- **提交**：本次
+
+---
+
 ## 2026-11-23
 
 ### 18.「做账 / 是的 / 记录」还是被判成只读轮次，用户被迫反复「补一句动作」

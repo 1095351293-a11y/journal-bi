@@ -368,6 +368,7 @@ async function doRemSave(r){
   }
   const cleared = !(payload.note||'').trim() && payload.tag_ids.length === 0;
   remDraft = null;
+  invalidateCaches();     // 未兑现的日期会被后端同步成今天，日记账缓存要作废
   await loadReminders();
   const still = (S.reminders||[]).some(x=>x.id === r.id);
   renderReminderModal();
@@ -1462,7 +1463,7 @@ function openEntryModal(entryId){
   openModal(modalHead(isNew?'新增流水':`编辑流水 #${e.id}`) + `
     <form id="entryForm" data-eid="${e.id||''}">
       <div class="form-grid">
-        <div class="field"><label>日期 *</label><input class="inp" type="date" name="date" value="${e.date}" required></div>
+        <div class="field"><label>日期 *<span class="hint" id="entDateTip" style="font-weight:400"></span></label><input class="inp" type="date" name="date" id="entDate" value="${e.date}" required></div>
         <div class="field"><label>单据号 / 支票号码</label><input class="inp" name="check_no" value="${esc(e.check_no)}" placeholder="支票号、银行单据号…"></div>
         <div class="field full"><label>摘要 *</label><input class="inp" name="description" value="${esc(e.description)}" required placeholder="例如：付 2026年9月员工工资（梁烈）"></div>
         <div class="field"><label>对方单位</label><input class="inp" name="party" value="${esc(e.party)}"></div>
@@ -1508,6 +1509,33 @@ function openEntryModal(entryId){
     </form>`);
 
   const form = $('#entryForm');
+
+  /* ---------- 未兑现 ⇒ 日期强制同步今天 ----------
+     勾上「未兑现 / 未到账」，日期立即锁成今天且不可改（后端同样会强制写今天，
+     防止只改备注时日期又飘回旧值）；取消勾选则恢复原来填的日期。 */
+  (function pendLockDate(){
+    const chk = $('#pendChk'), di = $('#entDate'), tip = $('#entDateTip');
+    if(!chk || !di) return;
+    const today = S.today || new Date().toISOString().slice(0,10);
+    let saved = di.value;                     // 勾选前的日期，取消勾选时还原
+    const apply = ()=>{
+      if(chk.checked){
+        if(!di.readOnly) saved = di.value;
+        di.value = today;
+        di.readOnly = true;
+        di.classList.add('locked');
+        if(tip){ tip.textContent = '　未兑现/未到账，自动用今天'; }
+      }else{
+        di.readOnly = false;
+        di.classList.remove('locked');
+        if(tip) tip.textContent = '';
+        if(saved) di.value = saved;
+      }
+    };
+    di.addEventListener('input', ()=>{ if(!chk.checked) saved = di.value; });
+    chk.addEventListener('change', apply);
+    apply();                                  // 编辑本来就未兑现的流水时，打开即显示今天
+  })();
 
   /* ---------- 多笔合记：小明细编辑 ---------- */
   const itemBox = $('#itemEditor'), itemTip = $('#itemSumTip');
@@ -1660,7 +1688,8 @@ function openEntryModal(entryId){
     }
     const body = {
       account_id: e.account_id,
-      date: fd.get('date'), check_no: fd.get('check_no').trim(),
+      // 未兑现 / 未到账的款项，日期一律记今天（与后端 pend_date 口径一致）
+      date: form.pending.checked ? (S.today || fd.get('date')) : fd.get('date'), check_no: fd.get('check_no').trim(),
       description: fd.get('description').trim(), party: fd.get('party').trim(),
       project: fd.get('project').trim(), note: (fd.get('note')||'').trim(),
       debit, credit, pending: form.pending.checked,
@@ -1679,7 +1708,7 @@ function openEntryModal(entryId){
         if(stagedFiles.length) await uploadFiles(saved.id, stagedFiles);
       }
       closeModal();
-      await reloadJournal();
+      await reloadJournal(saved && saved.id ? saved.id : (e.id || null));
       loadReminders();
     }catch(err){ alert(err.message); }
   });
@@ -1706,10 +1735,29 @@ async function uploadFiles(eid, files){
   await api(`/api/entries/${eid}/attachments`, {method:'POST', body:fd});
 }
 
-async function reloadJournal(){
+/* 保存/删除后重画日记账：保住表格滚动位置，改最后一笔不会弹回第一行；
+   传 focusId 时把刚改的那一行拉进视野（block:'nearest' —— 本来就在视野里就不动） */
+async function reloadJournal(focusId){
+  const wrap = $('#content .tbl-wrap');
+  const scTop = wrap ? wrap.scrollTop : 0;
+  const winTop = window.scrollY || document.documentElement.scrollTop || 0;
   S.jr.loaded = false;
   await refreshBootstrap();
-  if(S.view==='journal') await renderJournal();
+  if(S.view==='journal'){
+    await renderJournal();
+    const restore = ()=>{
+      const w = $('#content .tbl-wrap');
+      if(w && scTop) w.scrollTop = scTop;
+      if(winTop) window.scrollTo(0, winTop);
+    };
+    restore();
+    requestAnimationFrame(()=>{               // 行高在下一帧才稳定，补一次
+      restore();
+      if(!focusId) return;
+      const tr = document.querySelector(`#jrTable tr[data-id="${focusId}"]`);
+      if(tr) tr.scrollIntoView({block:'nearest'});
+    });
+  }
 }
 
 /* ---------- 资金规划 ---------- */
@@ -4452,6 +4500,7 @@ document.addEventListener('click', async e=>{
         el.disabled = true;
         try{ await jput('/api/entries/'+id+'/pending', {pending: next}); }
         catch(err){ el.disabled = false; alert('修改失败：'+err.message); break; }
+        invalidateCaches();     // 待兑付的日期会被后端同步成今天，日记账缓存要作废
         await loadReminders();
         const r = (S.reminders||[]).find(x=>x.id === id);
         if(r){ modalBox.innerHTML = reminderDetailHTML(r); bindRemNote(r); }
