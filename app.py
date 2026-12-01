@@ -2265,21 +2265,6 @@ def export_excel():
                           if (a['kind'] or 'bank') == 'cash'
                           and a['id'] not in dep_ids]
         cash_kind_ids = {a['id'] for a in cash_kind_accs}
-        bank_accs = [a for a in accs
-                     if a['id'] not in dep_ids and a['id'] not in cash_kind_ids]
-        bank_mop = sum(stats[a['id']]['end_true'] * fx(a['currency']) for a in bank_accs)
-        cash_kind_mop = sum(stats[a['id']]['end_true'] * fx(a['currency'])
-                            for a in cash_kind_accs)
-        dep_acc_mop = sum(stats[a['id']]['end_true'] * fx(a['currency']) for a in dep_accs)
-        dep_mop = sum(d['principal'] * fx(d['currency']) for d in my_deps)
-        # 计入资产的定期部分：有定期户 → 定期户余额（存单已并入）；
-        # 没导出定期户时，只有「定期存款」页也一起导出才计入存单本金
-        dep_asset_mop = (dep_acc_mop if dep_accs
-                         else (dep_mop if incl_dep else 0.0))
-        asset_mop = bank_mop + dep_asset_mop + cash_kind_mop
-        # 定期相关内容是否属于本次导出范围（否则目录里不显示，免得和合计对不上）
-        show_dep = bool(my_deps) and (bool(dep_accs) or incl_dep)
-        n_flow = sum(stats[a['id']]['n'] for a in accs)
 
         def merge_text(rr, c1, c2, value, font=None, fill=None, align=None):
             if c2 > c1:
@@ -2446,39 +2431,6 @@ def export_excel():
             r += 1
         r += 1
 
-        # ---------- 定期存款汇总（只在定期内容属于本次导出范围时出现）
-        dates = sorted(d['end_date'] for d in my_deps
-                       if DATE_RE.match(d['end_date'] or ''))
-        if show_dep:
-            r = section(r, '💰 定期存款　（按存单到期日，不受日期范围筛选）', span=5)
-            lk = ws.cell(r - 1, 6, '→ 定期明细' if incl_dep else '（未导出明细）')
-            lk.alignment = Alignment(horizontal='left', vertical='center')
-            if incl_dep:
-                set_internal_link(lk, '定期存款')
-            else:
-                lk.font = Font(size=11, color='94A3B8')
-            r = table_header(r, [(1, 2, '笔数'), (3, 4, '本金（折MOP）'),
-                                 (5, 5, '最近到期日'), (6, 6, '已到期'),
-                                 (7, 7, '30天内到期'), (8, NC, '备注')])
-            today = date.today()
-            due = soon = 0
-            for ds in dates:
-                left = (datetime.strptime(ds, '%Y-%m-%d').date() - today).days
-                if left < 0:
-                    due += 1
-                elif left <= 30:
-                    soon += 1
-            r = data_row(r, [
-                (1, 2, len(my_deps), 'int'),
-                (3, 4, round(dep_mop, 2), 'money'),
-                (5, 5, dates[0] if dates else '—', 'date'),
-                (6, 6, due, 'int'),
-                (7, 7, soon, 'int'),
-                (8, NC, '已含在定期户余额内，不重复计入' if dep_accs
-                 else '本金为折 MOP，明细见「定期存款」工作表', 'text'),
-            ])
-            r += 1
-
         # ---------- 现金盘点（有库存现金账户时才出现）
         incl_cash = bool(cash_kind_accs)
         if incl_cash:
@@ -2521,34 +2473,6 @@ def export_excel():
                         dc = ws.cell(r - 1, 5)
                         dc.font = Font(bold=True, size=11, color='C0392B')
                 r += 1
-
-        # ---------- 标签标记统计（按日期范围）
-        tag_cond, tag_params = [], []
-        if frm:
-            tag_cond.append(' AND e.date>=?')
-            tag_params.append(frm)
-        if to:
-            tag_cond.append(' AND e.date<=?')
-            tag_params.append(to)
-        acc_ids = [a['id'] for a in accs]
-        ph = ','.join('?' for _ in acc_ids) or 'NULL'
-        tag_rows = db.execute(
-            "SELECT t.name, COUNT(e.id) n "
-            "FROM tags t "
-            "LEFT JOIN entry_tags et ON et.tag_id=t.id "
-            "LEFT JOIN entries e ON e.id=et.entry_id "
-            f"  AND e.account_id IN ({ph}) AND COALESCE(e.pending,0)=0" +
-            ''.join(tag_cond) +
-            " GROUP BY t.id ORDER BY t.id",
-            acc_ids + tag_params).fetchall()
-        if tag_rows:
-            r = section(r, '🏷️ 标签标记统计', span=3)
-            r = table_header(r, [(1, 3, '标签'), (4, 4, '标记笔数'),
-                                 (5, NC, '说明')])
-            for t in tag_rows:
-                r = data_row(r, [(1, 3, t['name'], 'text'),
-                                 (4, 4, t['n'], 'int'),
-                                 (5, NC, '', 'text')])
 
         for i, w in enumerate([6, 34, 8, 20, 24, 20, 15, 15, 10, 17, 16], 1):
             ws.column_dimensions[get_column_letter(i)].width = w
