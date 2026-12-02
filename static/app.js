@@ -2063,7 +2063,7 @@ async function renderOrgs(){
       </div>
       <table class="tbl"><thead><tr>
         <th>类型</th><th>账户名称</th><th>币别</th><th>银行</th><th>账号</th>
-        <th class="num">当前余额（实际）</th><th class="num">期初余额</th>
+        <th class="num">当前余额（实际）</th>
         <th class="num">流水数</th><th></th></tr></thead><tbody>
         ${accs.map(a=>{
           const b = bal[a.id] || {};
@@ -2072,13 +2072,13 @@ async function renderOrgs(){
           const actual = b.actual;
           return `<tr data-action="goto-journal" data-id="${a.id}">
             <td style="white-space:nowrap">${isCash?'💵 现金':'🏦 银行'}</td>
-            <td>${esc(a.name)}</td><td>${esc(a.currency)}</td><td>${esc(a.bank)}</td><td class="mono-no">${esc(a.account_no)||'<span class="muted">—</span>'}</td>
+            <td>${esc(a.name)}</td>
+            <td>${esc(a.currency)}</td><td>${esc(a.bank)}</td><td class="mono-no">${esc(a.account_no)||'<span class="muted">—</span>'}</td>
             <td class="num" style="font-weight:700${typeof actual==='number'&&actual<0?';color:#dc2626':''}">${typeof actual==='number'?fmt(actual):'—'}</td>
-            <td class="num muted">${fmt(r2(a.opening))}${a.opening_date?`<div class="small muted">${esc(a.opening_date)}</div>`:''}</td>
             <td class="num">${n}</td>
             <td><button class="btn sm" data-action="acc-edit" data-id="${a.id}">编辑</button>
                 <button class="btn sm danger" data-action="acc-del" data-id="${a.id}">删除</button></td></tr>`;
-        }).join('') || '<tr><td colspan="9" class="empty-hint">暂无账户</td></tr>'}
+        }).join('') || '<tr><td colspan="8" class="empty-hint">暂无账户</td></tr>'}
       </tbody></table>
     </div>`;
   }).join('') || '<div class="card empty-hint">还没有公司，点右上角"新建公司"</div>'}`;
