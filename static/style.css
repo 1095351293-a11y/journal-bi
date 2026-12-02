@@ -299,8 +299,8 @@ input[type=color]{width:34px;height:30px;border:1px solid var(--line);border-rad
    AI 查账助手
 ================================================================ */
 :root{--agent-w:400px}
-/* 面板做成「浮窗」：四边留 10px、圆角 + 大阴影，浮在内容之上而不参与排版，
-   左侧布局完全不变形；被它挡住的部分，把左边缘往左拖窄或点 ✕ 收起即可 */
+/* 面板：固定贴右的独立栏（四边留 10px、圆角 + 阴影），
+   打开时主区域让出等宽空间，内容实时变窄重排，绝不叠在内容上 */
 .agent-dock{position:fixed;top:10px;right:10px;bottom:10px;height:auto;width:var(--agent-w);
   display:flex;flex-direction:column;background:var(--card);
   border:1px solid var(--line);border-radius:14px;overflow:hidden;
@@ -308,16 +308,18 @@ input[type=color]{width:34px;height:30px;border:1px solid var(--line);border-rad
   transform:translateX(calc(100% + 24px));
   transition:transform .24s cubic-bezier(.4,0,.2,1);z-index:40}
 .agent-dock.open{transform:none}
-/* 布局策略（按窗口宽度自动切）：
-   ≥1500px：并排——左侧内容让位，表格右侧列完整可见
-   <1500px：浮层——左侧排版一动不动，面板浮在内容之上 */
-body.agent-open #main{margin-right:0;min-width:0}
-@media (min-width:1500px){
-  body.agent-open #main{margin-right:calc(var(--agent-w) + 20px);
-    transition:margin-right .24s cubic-bezier(.4,0,.2,1)}
-  body.agent-open.side-open #main{margin-right:calc(var(--agent-w) + 230px)}
-  body.agent-open #main .card,body.agent-open #main .tbl-wrap{max-width:100%}
-}
+/* 布局策略：始终并排——面板占独立空间，左侧内容实时变窄重排，
+   绝不压在内容上（面板宽度可拖，拖窄左侧立刻变宽；收起后恢复原宽） */
+body.agent-open #main{margin-right:calc(var(--agent-w) + 20px);min-width:0;
+  transition:margin-right .24s cubic-bezier(.4,0,.2,1)}
+body.agent-open.side-open #main{margin-right:calc(var(--agent-w) + 230px)}
+body.agent-open #main .card,body.agent-open #main .tbl-wrap{max-width:100%}
+/* 变窄后各区块的「适应」规则：卡片自动降列、表格横向滚动、顶栏搜索框收缩 */
+body.agent-open .grid-cards{grid-template-columns:repeat(auto-fill,minmax(240px,1fr))}
+body.agent-open #globalSearch{width:clamp(140px,20vw,340px)}
+body.agent-open #topbar{padding:14px 16px;gap:10px}
+body.agent-open #content{padding:18px 16px}
+body.agent-open .tbl{min-width:640px}
 .agent-mask{display:none}
 body.agent-resizing .agent-dock,body.agent-resizing #main{transition:none}
 body.agent-resizing{cursor:col-resize;user-select:none}

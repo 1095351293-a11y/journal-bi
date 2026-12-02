@@ -3671,8 +3671,14 @@ function agentBindDrop(){
 const AGENT_W_KEY = 'journal_agent_width';
 const agentIsNarrow = () => window.innerWidth <= 900;
 function agentWidth(){
-  const w = +(localStorage.getItem(AGENT_W_KEY) || 0);
-  return (w >= 320 && w <= 900) ? w : 400;
+  const saved = +(localStorage.getItem(AGENT_W_KEY) || 0);
+  const vw = window.innerWidth;
+  // 默认宽度随窗口收缩：宽屏 400，中等 360，较窄 320
+  const base = (saved >= 300 && saved <= 900) ? saved
+             : (vw <= 1180 ? 320 : vw <= 1440 ? 360 : 400);
+  // 无论如何给左侧内容留出至少 420px，避免主区被压成细条
+  const maxW = Math.max(300, vw - 420);
+  return Math.max(300, Math.min(base, maxW));
 }
 function agentApplyWidth(w){
   document.documentElement.style.setProperty('--agent-w', Math.round(w) + 'px');
