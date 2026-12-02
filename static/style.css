@@ -299,21 +299,30 @@ input[type=color]{width:34px;height:30px;border:1px solid var(--line);border-rad
    AI 查账助手
 ================================================================ */
 :root{--agent-w:400px}
-.agent-dock{position:fixed;top:0;right:0;height:100vh;width:var(--agent-w);
+/* 面板做成「浮窗」：四边留 10px、圆角 + 大阴影，浮在内容之上而不参与排版，
+   左侧布局完全不变形；被它挡住的部分，把左边缘往左拖窄或点 ✕ 收起即可 */
+.agent-dock{position:fixed;top:10px;right:10px;bottom:10px;height:auto;width:var(--agent-w);
   display:flex;flex-direction:column;background:var(--card);
-  border-left:1px solid var(--line);box-shadow:-4px 0 16px rgba(15,23,42,.06);
-  transform:translateX(calc(var(--agent-w) + 40px));
+  border:1px solid var(--line);border-radius:14px;overflow:hidden;
+  box-shadow:0 18px 48px rgba(15,23,42,.20),0 2px 8px rgba(15,23,42,.06);
+  transform:translateX(calc(100% + 24px));
   transition:transform .24s cubic-bezier(.4,0,.2,1);z-index:40}
 .agent-dock.open{transform:none}
-/* 打开时主区域让位而不是被盖住：内容跟着变窄重排，表格自己横向滚动 */
-body.agent-open #main{margin-right:var(--agent-w);min-width:0;
-  transition:margin-right .24s cubic-bezier(.4,0,.2,1)}
-body.agent-open #main .card,body.agent-open #main .tbl-wrap{max-width:100%}
+/* 布局策略（按窗口宽度自动切）：
+   ≥1500px：并排——左侧内容让位，表格右侧列完整可见
+   <1500px：浮层——左侧排版一动不动，面板浮在内容之上 */
+body.agent-open #main{margin-right:0;min-width:0}
+@media (min-width:1500px){
+  body.agent-open #main{margin-right:calc(var(--agent-w) + 20px);
+    transition:margin-right .24s cubic-bezier(.4,0,.2,1)}
+  body.agent-open.side-open #main{margin-right:calc(var(--agent-w) + 230px)}
+  body.agent-open #main .card,body.agent-open #main .tbl-wrap{max-width:100%}
+}
 .agent-mask{display:none}
 body.agent-resizing .agent-dock,body.agent-resizing #main{transition:none}
 body.agent-resizing{cursor:col-resize;user-select:none}
 body.agent-open #navAgent{background:var(--blue);color:#fff;font-weight:600}
-.agent-grip{position:absolute;left:-3px;top:0;width:7px;height:100%;
+.agent-grip{position:absolute;left:0;top:0;width:6px;height:100%;
   cursor:col-resize;z-index:2}
 .agent-grip:hover{background:rgba(37,99,235,.15)}
 .agent-head{display:flex;align-items:center;justify-content:space-between;gap:10px;
@@ -521,7 +530,6 @@ body.agent-open .agent-fab{opacity:0;pointer-events:none;transform:scale(.8)}
   transition:flex-basis .2s ease,width .2s ease}
 .agent-dock.side-open .agent-side{flex-basis:210px;width:210px}
 .agent-dock.side-open{width:calc(var(--agent-w) + 210px)}
-body.agent-open.side-open #main{margin-right:calc(var(--agent-w) + 210px)}
 .ag-side-head{display:flex;gap:6px;padding:10px 10px 8px;border-bottom:1px solid var(--line);
   flex:0 0 auto}
 .ag-side-head .btn{flex:1;justify-content:center}
