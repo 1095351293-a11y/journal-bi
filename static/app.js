@@ -565,38 +565,6 @@ async function renderDashboard(){
   const d = await api('/api/dashboard' + (isAllCo() ? '' : '?company_id=' + S.company));
   const comp = compById(S.company);
   const rate = a => accRate(a);
-  const cashAccs  = d.accounts.filter(a=>(a.kind||'bank')==='cash');
-  const cashMop   = cashAccs.reduce((s,a)=>s+a.book*rate(a),0);
-  const totalBook = d.accounts.reduce((s,a)=>s+a.book*rate(a),0);
-  const totalBank = d.accounts.filter(a=>(a.kind||'bank')!=='cash')
-                    .reduce((s,a)=>s+a.bank_bal*rate(a),0);
-  const pendOut   = d.accounts.reduce((s,a)=>s+a.pending_credit*rate(a),0);
-  const pendIn    = d.accounts.reduce((s,a)=>s+a.pending_debit*rate(a),0);
-  const depTotal  = d.deposits.reduce((s,x)=>s+x.principal*rateOf(x.currency),0);
-  // 名称含「定期」的账户，其余额本身就是存单本金，不能再叠加存单本金，否则资产翻倍
-  const depAccs   = d.accounts.filter(a=>/定期/.test(a.name||''));
-  const depAccSum = depAccs.reduce((s,a)=>s+a.book*rate(a),0);
-  const assetBook = totalBank + cashMop + (depAccs.length ? 0 : depTotal);
-
-  // 月度收支（折 MOP，近 6 个月）
-  const accMap = Object.fromEntries(S.accounts.map(a=>[a.id,a]));
-  const m = {};
-  for(const r of d.monthly){
-    const a = accMap[r.account_id]; if(!a) continue;
-    const o = m[r.month] ?? (m[r.month]={in:0,out:0});
-    o.in += r.debit*rate(a); o.out += r.credit*rate(a);
-  }
-  const months = Object.keys(m).sort().slice(-6);
-  const mrows = months.map(k=>({month:k, in:m[k].in, out:m[k].out}));
-
-  const tagNames = Object.fromEntries(S.tags.map(t=>[t.id,t]));
-  const alertTags = Object.entries(d.tag_counts).map(([id,n])=>({...tagNames[id]||{}, id:+id, n}))
-                          .filter(t=>t.n>0 && t.name);
-  // 定期到期提醒（已到期 + 30天内到期）
-  const depAlerts = d.deposits.map(x=>({...x, st:depStatus(x)}))
-                    .filter(x=>x.st.level>0).sort((a,b)=>a.st.left-b.st.left);
-  const nextDue = d.deposits.map(x=>({...x, st:depStatus(x)}))
-                  .filter(x=>x.st.level===0 && x.st.left>=0).sort((a,b)=>a.st.left-b.st.left)[0];
 
   const accCard = a => {
     const isCash = (a.kind||'bank')==='cash';
@@ -633,55 +601,10 @@ async function renderDashboard(){
       }).join('') || '<div class="card empty-hint">还没有账户</div>')
     : `<div class="grid-cards">${d.accounts.map(accCard).join('') || '<div class="card empty-hint">该公司还没有账户，去"公司与账户"添加</div>'}</div>`;
 
+  // 看板只留「账户余额」卡片；顶部 KPI 概览、提醒条与收支柱状图已按要求去掉
   c.innerHTML = `
-  <div class="kpis">
-    <div class="kpi"><div class="k-label">总资产（折 MOP）</div>
-      <div class="k-value">MOP ${fmtI(assetBook)}</div>
-      <div class="k-sub">银行实际 ${fmtI(totalBank)}${cashMop?` ＋ 库存现金 ${fmtI(cashMop)}`:''}${depAccs.length
-        ? `（其中定期户 ${fmtI(depAccSum)}，与存单不重复）`
-        : (depTotal?` ＋ 定期 ${fmtI(depTotal)}`:'')}</div></div>
-    <div class="kpi"><div class="k-label">银行余额（实际，未扣未兑现支票）</div>
-      <div class="k-value green">MOP ${fmtI(totalBank)}</div>
-      <div class="k-sub">账面 ${fmtI(totalBook-cashMop)} ＋ 未兑现支票 ${fmtI(pendOut)} － 未到账收入 ${fmtI(pendIn)}</div></div>
-    <div class="kpi"><div class="k-label">库存现金（${cashAccs.length} 个现金账户）</div>
-      <div class="k-value amber">MOP ${fmtI(cashMop)}</div>
-      <div class="k-sub">${cashAccs.length
-        ? cashAccs.map(a=>`${esc(a.currency)} ${fmt(a.book)}`).join('　')
-          + (d.cash?.last_count?`　最近盘点 ${esc(d.cash.last_count.count.count_date)}`:'')
-        : '还没有现金账户'}　<a href="#" data-action="goto" data-view="cash">盘点 →</a></div></div>
-    <div class="kpi"><div class="k-label">未兑现支票（待银行扣款）</div>
-      <div class="k-value amber">MOP ${fmtI(pendOut)}</div>
-      <div class="k-sub">另有未到账收入 MOP ${fmtI(pendIn)}</div></div>
-    <div class="kpi"><div class="k-label">定期存款（${d.deposits.length} 笔）</div>
-      <div class="k-value">MOP ${fmtI(depTotal)}</div>
-      <div class="k-sub">${depAlerts.length?`<b class="red">${depAlerts.filter(x=>x.st.level===2).length} 笔已到期</b>${depAlerts.some(x=>x.st.level===1)?`　<b class="amber">${depAlerts.filter(x=>x.st.level===1).length} 笔即将到期</b>`:''}`:(nextDue?`最近到期：${esc(nextDue.end_date)}（${nextDue.st.left} 天后）`:'全部存续中')}　<a href="#" data-action="goto" data-view="deposits">明细 →</a></div></div>
-  </div>
-
-  ${alertTags.length?`<div class="card mb"><div class="row spread"><b>🏷️ 状态标记提醒</b>
-    <span class="hint">点击查看对应流水</span></div>
-    <div class="mt">${alertTags.map(t=>`<span class="tagchip" style="background:${t.color};cursor:pointer" data-action="tag-alert" data-id="${t.id}">${esc(t.name)} × ${t.n}</span>`).join('')}</div></div>`:''}
-
-  ${depAlerts.length?`<div class="card mb alert-bar" style="display:block">
-    <div class="row spread"><b>⏰ 定期存款到期提醒</b>
-    <span class="hint">点击任一行查看定期明细并办理转存</span></div>
-    <div class="mt">
-    ${depAlerts.map(x=>`<div class="plan-item" data-action="goto" data-view="deposits" style="cursor:pointer">
-      <span class="tagchip" style="background:${x.st.level===2?'#dc2626':'#f59e0b'}">${x.st.level===2?'已到期':'即将到期'}</span>
-      <span style="white-space:nowrap;font-weight:600">${esc(x.end_date)}</span>
-      <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(x.bank)} ${esc(x.order_no)} · ${esc(x.currency)} ${fmt(x.principal)}</span>
-      <span class="num muted">${x.st.level===2?`已过期 ${-x.st.left} 天`:`${x.st.left} 天后到期`}</span>
-      <b class="num">到期利息 ${fmt(depInterestOf(x))}</b>
-    </div>`).join('')}
-    </div></div>`:''}
-
   <div class="section-title">🏦 ${esc(isAllCo()?'全部公司':(comp?.name||''))} · 账户余额</div>
   ${cardsHTML}
-
-  <div class="section-title">📈 近 ${mrows.length} 个月收支（折 MOP）</div>
-  <div class="card">${barChart(mrows)}
-    <div class="chart-legend"><span><span class="legend-dot" style="background:#10b981"></span>收入（借方）</span>
-    <span><span class="legend-dot" style="background:#ef4444"></span>支出（贷方）</span></div>
-  </div>
 
   <div class="section-title">💰 定期存款概览</div>
   <div class="card" style="padding:0">
@@ -690,7 +613,6 @@ async function renderDashboard(){
       <th class="num">年利率</th><th>到期日</th><th class="num">到期利息</th><th>状态</th>
     </tr></thead><tbody>
     ${d.deposits.map(x=>{
-      const days = depDays(x);
       const it = depInterestOf(x);
       const st = depStatus(x);
       return `<tr class="${st.row}"><td>${esc(x.bank)}</td><td>${esc(x.order_no)}</td><td>${esc(x.currency)}</td>
@@ -701,26 +623,6 @@ async function renderDashboard(){
     }).join('') || '<tr><td colspan="9" class="empty-hint">无定期存款记录</td></tr>'}
     </tbody></table>
   </div>`;
-}
-
-function barChart(rows){
-  const W=680,H=230,padL=58,padB=26,padT=16,gap=8,bw=26;
-  if(!rows.length) return '<div class="empty-hint">暂无流水数据</div>';
-  const max = Math.max(1,...rows.flatMap(r=>[r.in,r.out]));
-  const slot=(W-padL)/rows.length;
-  const y=v=>padT+(H-padT-padB)*(1-v/max);
-  let s='';
-  for(let i=0;i<=4;i++){const v=max*i/4,yy=y(v);
-    s+=`<line x1="${padL}" x2="${W-8}" y1="${yy}" y2="${yy}" stroke="#e2e8f0"/>
-        <text x="${padL-8}" y="${yy+4}" text-anchor="end" font-size="10" fill="#94a3b8">${fmtI(v)}</text>`;}
-  rows.forEach((r,i)=>{
-    const cx=padL+slot*i+slot/2;
-    const x1=cx-gap-bw,x2=cx+gap;
-    s+=`<rect x="${x1}" y="${y(r.in)}" width="${bw}" height="${Math.max(0,H-padB-y(r.in))}" rx="3" fill="#10b981"><title>收入 MOP ${fmt(r.in)}</title></rect>
-        <rect x="${x2}" y="${y(r.out)}" width="${bw}" height="${Math.max(0,H-padB-y(r.out))}" rx="3" fill="#ef4444"><title>支出 MOP ${fmt(r.out)}</title></rect>
-        <text x="${cx}" y="${H-8}" text-anchor="middle" font-size="11" fill="#475569">${r.month.replace('-','/')}${i===rows.length-1?'':''}</text>`;
-  });
-  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto">${s}</svg>`;
 }
 
 /* ================================================================
