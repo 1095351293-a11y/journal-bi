@@ -1454,9 +1454,13 @@ def dashboard():
             (a['id'],)).fetchone()
         book = a['opening'] + agg['d'] - agg['c']
         bank = book + agg['pc'] - agg['pd']
+        # 注意：'bank' 在 accounts 表里是「开户行名称」，计算出来的银行余额必须用
+        # 另一个键（bank_bal），否则会把行名覆盖成浮点数，前端就显示出
+        # 「310561.69999999995」这种位数过多的数字。
         accounts.append({**rowdict(a),
-                         'book': book, 'bank': bank,
-                         'pending_debit': agg['pd'], 'pending_credit': agg['pc'],
+                         'book': round(book, 2), 'bank_bal': round(bank, 2),
+                         'pending_debit': round(agg['pd'], 2),
+                         'pending_credit': round(agg['pc'], 2),
                          'entry_count': agg['n']})
     if cid:
         monthly = [rowdict(r) for r in db.execute(
@@ -1515,6 +1519,33 @@ def dashboard():
                     'cash': {'by_currency': cash_by_cur,
                              'account_count': len(cash_accs),
                              'last_count': cash_last}})
+
+
+@app.get('/api/account_balances')
+def account_balances():
+    """每个账户的「当前余额」：book＝账面（含未兑现/未到账），
+    actual＝实际余额（银行实际到账口径；现金账户两者相同）。
+    公司与账户页用它显示最新余额，不必逐户打开流水。"""
+    db = get_db()
+    rows = db.execute(
+        "SELECT a.id, a.opening, a.kind, "
+        "COALESCE(SUM(e.debit),0) d, COALESCE(SUM(e.credit),0) c, "
+        "COALESCE(SUM(CASE WHEN e.pending=1 THEN e.debit END),0) pd, "
+        "COALESCE(SUM(CASE WHEN e.pending=1 THEN e.credit END),0) pc, "
+        "COUNT(e.id) n "
+        "FROM accounts a LEFT JOIN entries e ON e.account_id=a.id "
+        "GROUP BY a.id").fetchall()
+    out = {}
+    for r in rows:
+        book = round(float(r['opening'] or 0) + r['d'] - r['c'], 2)
+        actual = round(book - r['pd'] + r['pc'], 2)
+        is_cash = (r['kind'] or 'bank') == 'cash'
+        out[r['id']] = {'book': book,
+                        'bank_bal': actual,
+                        'actual': book if is_cash else actual,
+                        'pending': round(actual - book, 2),
+                        'entry_count': r['n']}
+    return jsonify({'balances': out})
 
 
 # ---------------------------------------------------------------- search

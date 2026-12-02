@@ -6,6 +6,22 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = n => (Number(n)||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
 const fmtI = n => (Number(n)||0).toLocaleString('en-US',{maximumFractionDigits:0});
+/* 金额一律归到 2 位再进输入框/接口，避免 16718.060000002 这种浮点尾巴 */
+const r2 = n => Math.round((Number(n)||0)*100)/100;
+
+/* 复制到剪贴板：http 内网环境也能用（clipboard API 失效时退回 execCommand） */
+async function copyText(t){
+  const s = String(t ?? '');
+  try{ await navigator.clipboard.writeText(s); return true; }catch(e){}
+  try{
+    const ta = document.createElement('textarea');
+    ta.value = s; ta.setAttribute('readonly','');
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0';
+    document.body.appendChild(ta); ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove(); return ok;
+  }catch(e){ return false; }
+}
 
 async function api(path, opts={}){
   const r = await fetch(path, opts);
@@ -553,7 +569,7 @@ async function renderDashboard(){
   const cashMop   = cashAccs.reduce((s,a)=>s+a.book*rate(a),0);
   const totalBook = d.accounts.reduce((s,a)=>s+a.book*rate(a),0);
   const totalBank = d.accounts.filter(a=>(a.kind||'bank')!=='cash')
-                    .reduce((s,a)=>s+a.bank*rate(a),0);
+                    .reduce((s,a)=>s+a.bank_bal*rate(a),0);
   const pendOut   = d.accounts.reduce((s,a)=>s+a.pending_credit*rate(a),0);
   const pendIn    = d.accounts.reduce((s,a)=>s+a.pending_debit*rate(a),0);
   const depTotal  = d.deposits.reduce((s,x)=>s+x.principal*rateOf(x.currency),0);
@@ -589,8 +605,8 @@ async function renderDashboard(){
         <div class="row spread">
           <b>${isCash?'💵 ':''}${esc(a.name)}</b><span class="cur-chip">${esc(a.currency)}</span>
         </div>
-        <div class="small muted" style="margin:3px 0 8px">${esc(a.bank)} ${esc(a.account_no)}</div>
-        <div style="font-size:21px;font-weight:700" class="num ${isCash?'':'green'}">${fmt(a.bank)}</div>
+        ${a.account_no?`<div class="small muted acct-no" style="margin:3px 0 8px" title="账号">${esc(a.account_no)}</div>`:'<div style="height:8px"></div>'}
+        <div style="font-size:21px;font-weight:700" class="num ${isCash?'':'green'}">${fmt(a.bank_bal)}</div>
         <div class="small muted num">${isCash?'账面余额':'银行余额（实际）'}</div>
         <div class="small mt">
           ${a.pending_credit>0?`未兑现支票<b class="num amber" style="float:right">－${fmt(a.pending_credit)}</b><br>`:''}
@@ -1124,6 +1140,27 @@ function paintJrPick(){
   if(box) box.outerHTML = jrPickHTML();
 }
 
+/* 日记账顶部的「当前账户」条：公司 · 账户名 · 币别 · 账号（可一键复制） */
+function jrAccBar(a){
+  if(!a) return '';
+  const co = compById(a.company_id);
+  const isCash = (a.kind||'bank')==='cash';
+  const no = String(a.account_no||'').trim();
+  return `
+  <div class="jr-acc-bar">
+    <span class="jab-ico">${isCash?'💵':'🏦'}</span>
+    ${co?`<span class="jab-co">${esc(co.name)}</span><span class="jab-dot">·</span>`:''}
+    <b class="jab-name">${esc(a.name)}</b>
+    <span class="cur-chip">${esc(a.currency)}</span>
+    ${no
+      ? `<span class="jab-lbl">账号</span><span class="jab-no" title="点击复制账号" data-action="copy-acct" data-no="${esc(no)}">${esc(no)}</span>
+         <button class="btn sm jab-copy" data-action="copy-acct" data-no="${esc(no)}" title="复制账号">📋 复制账号</button>`
+      : `<span class="jab-lbl">${isCash?'现金账户（无账号）':'未填账号'}</span>
+         ${isCash?'':`<button class="btn sm jab-copy" data-action="acc-edit" data-id="${a.id}" title="在「公司与账户」里补充账号">补账号</button>`}`}
+    ${a.bank?`<span class="jab-bank">${esc(a.bank)}</span>`:''}
+  </div>`;
+}
+
 async function renderJournal(){
   const c = $('#content');
   if(!S.company){ c.innerHTML='<div class="card empty-hint">请先新建公司</div>'; return; }
@@ -1238,6 +1275,7 @@ async function renderJournal(){
     <button class="btn primary" data-action="entry-add">＋ 新增流水</button>
   </div>
   ${jrSelectMode?`<div class="hint mb pick-bar">🔗 <b>多选合并</b>：勾选同一个账户、同一方向（都是收入或都是支出）的几笔，点「合并选中」。合并后账上只留一笔合计金额，每笔原样成为小明细，<b>导出时按小笔逐行展开</b>。已选 <b>${jrSelected.size}</b> 笔${jrSelTip()}</div>`:''}
+  ${jrAccBar(acc)}
   <div class="hint mb">按日期自动排序；表格分两段——<b>已入账</b>在上、<b>未兑现/未到账</b>在下。已入账段的余额与期初期末均为实际余额（不含未兑现/未到账款项）；<b>下方待兑付段固定列出该账户全部月份的未兑现/未到账</b>，不随日期范围收窄（不在本期的会标「非本期」）；勾选支票/待到账，可实时看到扣除后的余额。</div>
   <div class="tbl-wrap">
     <table class="tbl" id="jrTable">
@@ -1468,8 +1506,8 @@ function openEntryModal(entryId){
         <div class="field full"><label>摘要 *</label><input class="inp" name="description" value="${esc(e.description)}" required placeholder="例如：付 2026年9月员工工资（梁烈）"></div>
         <div class="field"><label>对方单位</label><input class="inp" name="party" value="${esc(e.party)}"></div>
         <div class="field"><label>资金计划项目</label><input class="inp" name="project" value="${esc(e.project)}"></div>
-        <div class="field"><label>收入（借方）${esc(acc.currency)}</label><input class="inp" type="number" step="0.01" min="0" name="debit" value="${e.debit||''}" placeholder="0.00"></div>
-        <div class="field"><label>支出（贷方）${esc(acc.currency)}</label><input class="inp" type="number" step="0.01" min="0" name="credit" value="${e.credit||''}" placeholder="0.00"></div>
+        <div class="field"><label>收入（借方）${esc(acc.currency)}</label><input class="inp" type="number" step="0.01" min="0" name="debit" value="${e.debit?r2(e.debit):''}" placeholder="0.00"></div>
+        <div class="field"><label>支出（贷方）${esc(acc.currency)}</label><input class="inp" type="number" step="0.01" min="0" name="credit" value="${e.credit?r2(e.credit):''}" placeholder="0.00"></div>
         <div class="field full">
           <label style="display:flex;align-items:center;justify-content:space-between">
             <span>🧩 多笔合记 / 小明细<span class="muted small" style="font-weight:400">　多笔钱记成一笔时用，导出会按小笔逐行展开</span></span>
@@ -2001,8 +2039,11 @@ async function renderTags(){
 /* ================================================================
    公司与账户
 ================================================================ */
-function renderOrgs(){
+async function renderOrgs(){
   const c = $('#content');
+  // 最新余额（独立接口，进页面就取一次，公司/账户再多也只查一次）
+  let bal = {};
+  try{ bal = (await api('/api/account_balances')).balances || {}; }catch(e){ bal = {}; }
   c.innerHTML = `
   <div class="toolbar">
     <span class="hint">每个公司可建多个不同币种的账户；删除公司会连带删除其账户、流水与凭证附件，请谨慎操作</span>
@@ -2021,18 +2062,23 @@ function renderOrgs(){
         </span>
       </div>
       <table class="tbl"><thead><tr>
-        <th>类型</th><th>账户名称</th><th>币别</th><th>银行</th><th>账号</th><th class="num">期初余额</th>
+        <th>类型</th><th>账户名称</th><th>币别</th><th>银行</th><th>账号</th>
+        <th class="num">当前余额（实际）</th><th class="num">期初余额</th>
         <th class="num">流水数</th><th></th></tr></thead><tbody>
         ${accs.map(a=>{
-          const n = S.jr.accId===a.id && S.jr.loaded ? S.jr.entries.length : null;
+          const b = bal[a.id] || {};
+          const n = b.entry_count ?? (S.jr.accId===a.id && S.jr.loaded ? S.jr.entries.length : 0);
           const isCash = a.kind==='cash';
+          const actual = b.actual;
           return `<tr data-action="goto-journal" data-id="${a.id}">
             <td style="white-space:nowrap">${isCash?'💵 现金':'🏦 银行'}</td>
-            <td>${esc(a.name)}</td><td>${esc(a.currency)}</td><td>${esc(a.bank)}</td><td>${esc(a.account_no)}</td>
-            <td class="num">${fmt(a.opening)}</td><td class="num">${n??'—'}</td>
+            <td>${esc(a.name)}</td><td>${esc(a.currency)}</td><td>${esc(a.bank)}</td><td class="mono-no">${esc(a.account_no)||'<span class="muted">—</span>'}</td>
+            <td class="num" style="font-weight:700${typeof actual==='number'&&actual<0?';color:#dc2626':''}">${typeof actual==='number'?fmt(actual):'—'}</td>
+            <td class="num muted">${fmt(r2(a.opening))}${a.opening_date?`<div class="small muted">${esc(a.opening_date)}</div>`:''}</td>
+            <td class="num">${n}</td>
             <td><button class="btn sm" data-action="acc-edit" data-id="${a.id}">编辑</button>
                 <button class="btn sm danger" data-action="acc-del" data-id="${a.id}">删除</button></td></tr>`;
-        }).join('') || '<tr><td colspan="8" class="empty-hint">暂无账户</td></tr>'}
+        }).join('') || '<tr><td colspan="9" class="empty-hint">暂无账户</td></tr>'}
       </tbody></table>
     </div>`;
   }).join('') || '<div class="card empty-hint">还没有公司，点右上角"新建公司"</div>'}`;
@@ -2062,8 +2108,8 @@ async function openAccModal(companyId, accId){
             <option value="cash" ${a.kind==='cash'?'selected':''}>💵 库存现金</option>
           </select></div>
         <div class="field"><label>币别 *</label><input class="inp" name="currency" value="${esc(a.currency)}" placeholder="MOP / HKD / CNY / USD…"></div>
-        <div class="field"><label>期初余额</label><input class="inp" type="number" step="0.01" name="opening" value="${a.opening||''}"></div>
-        <div class="field"><label>期初日期（现金用）</label><input class="inp" type="date" name="opening_date" value="${esc(a.opening_date||'')}"></div>
+        <div class="field"><label>期初余额</label><input class="inp" type="number" step="0.01" name="opening" value="${a.opening===''||a.opening==null?'':r2(a.opening)}"></div>
+        <div class="field"><label>期初日期</label><input class="inp" type="date" name="opening_date" value="${esc(a.opening_date||'')}"></div>
         <div class="field"><label>银行</label><input class="inp" name="bank" value="${esc(a.bank)}" placeholder="澳门华人银行 / 现金库"></div>
         <div class="field"><label>账号</label><input class="inp" name="account_no" value="${esc(a.account_no)}"></div>
       </div>
@@ -4381,6 +4427,18 @@ document.addEventListener('click', async e=>{
         await refreshBootstrap(); $('#companySelect').value = S.company;
         S.jr={accId:+el.dataset.id,account:null,entries:[],loaded:false,from:'',to:'',preset:'thisMonth',q:'',status:'',tagId:''};
         switchView('journal'); break;
+      }
+      case 'copy-acct': {
+        const no = el.dataset.no || '';
+        if(!no) break;
+        const ok = await copyText(no);
+        const btn = el.classList.contains('jab-copy') ? el : $('#content .jab-copy');
+        if(btn){
+          const old = btn.textContent;
+          btn.textContent = ok ? '✓ 已复制' : '✗ 复制失败，请手动选中';
+          setTimeout(()=>{ btn.textContent = old; }, 1400);
+        }
+        break;
       }
       case 'goto-entry': {
         const accId=+el.dataset.acc;

@@ -688,6 +688,24 @@ body.agent-open.side-open #main{margin-right:calc(var(--agent-w) + 210px)}
 .apick-tick{flex:0 0 auto;font-size:12px}
 .apick-empty{padding:14px;text-align:center;color:var(--muted);font-size:12px}
 
+/* ---------- 日记账「当前账户」条（账号可复制） ---------- */
+.jr-acc-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  background:var(--card);border:1px solid var(--line);border-radius:10px;
+  padding:8px 12px;margin-bottom:10px;font-size:13px}
+.jab-ico{flex:0 0 auto;font-size:14px}
+.jab-co{color:var(--muted);font-size:12px}
+.jab-dot{color:#cbd5e1}
+.jab-name{font-weight:700;color:var(--txt)}
+.jab-lbl{color:var(--muted);font-size:12px;margin-left:4px}
+.jab-no{font-family:Consolas,"Courier New",monospace;font-size:13px;letter-spacing:.4px;
+  background:#f1f5f9;border:1px dashed #cbd5e1;border-radius:6px;padding:2px 8px;
+  cursor:copy;user-select:all}
+.jab-no:hover{background:#e8eef6;border-color:#94a3b8}
+.jab-copy{margin-left:-2px}
+.jab-bank{margin-left:auto;color:var(--muted);font-size:12px}
+.acct-no{font-family:Consolas,"Courier New",monospace;letter-spacing:.3px}
+.mono-no{font-family:Consolas,"Courier New",monospace;letter-spacing:.3px;white-space:nowrap;color:#475569}
+
 /* 看板：全部公司时按公司分组的标题 */
 .co-group-head{display:flex;align-items:baseline;gap:10px;margin:14px 0 8px;
   font-size:14px;font-weight:700;color:#334155}
