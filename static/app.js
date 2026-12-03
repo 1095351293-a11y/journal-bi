@@ -1243,14 +1243,14 @@ function journalRow(e, sec){
       <td class="chk-cell">${chkCell}</td>
       <td style="white-space:nowrap">${esc(e.date)}${outOfRange?'<span class="cur-chip" title="不在上方所选日期范围内">非本期</span>':''}</td>
       <td style="white-space:nowrap">${esc(e.check_no)}</td>
-      <td class="desc-cell">${esc(e.description)}${combo?`<span class="item-badge" data-action="entry-items" data-id="${e.id}" title="这笔是多笔合记，点开看小明细">${open?'▾':'▸'} 🧩 ${nItem} 笔</span>`:''}${e.party?`<div class="party">对方：${esc(e.party)}</div>`:''}${e.project?`<div class="party">项目：${esc(e.project)}</div>`:''}</td>
+      <td class="desc-cell">${esc(e.description)}${e.transfer_id?`<span class="item-badge tr-badge" title="资金调拨${e.transfer_peer?'，与流水 #'+e.transfer_peer+' 成对记账':'（调出到集团外部）'}">🔄 调拨</span>`:''}${combo?`<span class="item-badge" data-action="entry-items" data-id="${e.id}" title="这笔是多笔合记，点开看小明细">${open?'▾':'▸'} 🧩 ${nItem} 笔</span>`:''}${e.party?`<div class="party">对方：${esc(e.party)}</div>`:''}${e.project?`<div class="party">项目：${esc(e.project)}</div>`:''}</td>
       <td class="num green">${e.debit?fmt(e.debit):''}</td>
       <td class="num red">${e.credit?fmt(e.credit):''}</td>
       <td class="num">${e.pending?'<span class="muted">—</span>':fmt(e._bbal)}</td>
       <td style="max-width:220px">${tagChips(e.tags)}${e.note?`<div class="party" style="margin-top:3px">📝 ${esc(e.note)}</div>`:''}</td>
       <td>${e.attachments.length?`<button class="attach-btn" data-action="entry-att" data-id="${e.id}">📎${e.attachments.length}</button>`:''}</td>
       <td>${badge(e)}</td>
-      <td><button class="btn sm danger" data-action="entry-del" data-id="${e.id}">删除</button></td>
+      <td><button class="btn sm danger" data-action="entry-del" data-id="${e.id}"${e.transfer_id?' data-tr="1"':''}>删除</button></td>
     </tr>` + (open ? itemRows(e, sec) : '');
 }
 
@@ -1400,9 +1400,36 @@ function openEntryModal(entryId){
     description: it.description||'', party: it.party||'', amount: it.amount||''
   }));
   const acc = accById(e.account_id) || S.jr.account;
+  // 资金调拨：同一公司账户之间搬钱，保存时同时记「调出方支出 + 调入方收入」
+  const isTrEntry = !!e.transfer_id;
+  const trFromAcc = acc;
+  const trOpts = (()=>{
+    const same = S.accounts.filter(a=>a.id!==trFromAcc.id && a.company_id===trFromAcc.company_id);
+    const byCo = {};
+    S.accounts.filter(a=>a.company_id!==trFromAcc.company_id).forEach(a=>{
+      (byCo[a.company_id] = byCo[a.company_id] || []).push(a);
+    });
+    let h = '<option value="0">🏦 集团（外部）— 只记调出这一笔支出</option>';
+    if(same.length) h += `<optgroup label="本公司其他账户">` + same.map(a=>
+      `<option value="${a.id}">${esc(a.name)}（${esc(a.currency)}）</option>`).join('') + `</optgroup>`;
+    Object.keys(byCo).forEach(cid=>{
+      const co = compById(+cid);
+      h += `<optgroup label="${esc(co?co.name:'其他公司')}">` + byCo[cid].map(a=>
+        `<option value="${a.id}">${esc(a.name)}（${esc(a.currency)}）</option>`).join('') + `</optgroup>`;
+    });
+    return h;
+  })();
+  const modeSeg = isNew ? `
+    <div class="ent-mode" id="entModeSeg">
+      <button type="button" class="ent-mode-btn on" data-emode="normal">📝 普通流水</button>
+      <button type="button" class="ent-mode-btn" data-emode="transfer">🔄 资金调拨</button>
+      <span class="hint" id="entModeTip">同一公司的两个账户之间搬钱（含港币⇄人民币），保存时两笔同时入账</span>
+    </div>` : (isTrEntry
+      ? `<div class="ent-mode"><span class="badge tr-badge">🔄 资金调拨 · 与对方账户成对记账</span></div>` : '');
   openModal(modalHead(isNew?'新增流水':`编辑流水 #${e.id}`) + `
     <form id="entryForm" data-eid="${e.id||''}">
-      <div class="form-grid">
+      ${modeSeg}
+      <div class="form-grid" id="nfGroup">
         <div class="field"><label>日期 *<span class="hint" id="entDateTip" style="font-weight:400"></span></label><input class="inp" type="date" name="date" id="entDate" value="${e.date}" required></div>
         <div class="field"><label>单据号 / 支票号码</label><input class="inp" name="check_no" value="${esc(e.check_no)}" placeholder="支票号、银行单据号…"></div>
         <div class="field full"><label>摘要 *</label><input class="inp" name="description" value="${esc(e.description)}" required placeholder="例如：付 2026年9月员工工资（梁烈）"></div>
@@ -1441,14 +1468,86 @@ function openEntryModal(entryId){
           <div id="attZone">${attZoneHTML(e)}</div>
         </div>
       </div>
+      <div class="form-grid" id="tfGroup" style="display:none">
+        <div class="field"><label>日期 *</label><input class="inp" type="date" name="tr_date" id="trDate" value="${e.date}"></div>
+        <div class="field"><label>摘要</label><input class="inp" name="tr_desc" id="trDesc" value="${isTrEntry?esc(e.description||'资金调拨'):'资金调拨'}"></div>
+        <div class="field full">
+          <label>账户对调：卖出账户 → 买入账户</label>
+          <div class="tr-route">
+            <div class="tr-acc">
+              <span class="muted small">卖出</span>
+              <b>${esc(trFromAcc.name)}</b>
+              <span class="cur-chip">${esc(trFromAcc.currency)}</span>
+            </div>
+            <span class="tr-arrow">→</span>
+            <select class="inp" name="tr_to" id="trTo">${trOpts}</select>
+          </div>
+          <div class="hint" id="trRouteTip" style="margin-top:6px"></div>
+        </div>
+        <div class="field"><label>卖出金额 * <span class="cur-chip">${esc(trFromAcc.currency)}</span></label>
+          <input class="inp" type="number" step="0.01" min="0" name="tr_amount" id="trAmount" placeholder="0.00"></div>
+        <div class="field"><label>买入金额 <span class="cur-chip" id="trInCur"></span></label>
+          <input class="inp" type="number" step="0.01" min="0" name="tr_to_amount" id="trToAmount" placeholder="0.00"></div>
+        <div class="field full"><label>备注（可选）</label>
+          <textarea class="inp" name="tr_note" id="trNote" rows="2" placeholder="例如：港币换人民币、提取备用金、上缴集团资金池…"></textarea></div>
+        <div class="field full">
+          <div class="hint">保存后：卖出账户记 <b>支出</b>，买入账户记 <b>收入</b>，两笔同时入账并自动配对；删掉任一笔，另一笔会跟着删。</div>
+        </div>
+      </div>
       <div class="modal-actions">
-        ${!isNew?'<button type="button" class="btn danger left" data-action="entry-del" data-id="'+e.id+'">删除此流水</button>':''}
+        ${!isNew?'<button type="button" class="btn danger left" data-action="entry-del" data-id="'+e.id+'"'+(e.transfer_id?' data-tr="1"':'')+'>删除此流水</button>':''}
         <button type="button" class="btn" data-action="modal-close">取消</button>
         <button type="submit" class="btn primary">保存</button>
       </div>
     </form>`);
 
   const form = $('#entryForm');
+
+  /* ---------- 资金调拨模式（新增时可切换） ---------- */
+  let entMode = 'normal';
+  const syncTrTo = ()=>{
+    const to = +($('#trTo')?.value || 0);
+    const toAcc = to ? accById(to) : null;
+    const inCur = $('#trInCur'), toAmt = $('#trToAmount'), amt = $('#trAmount'), tip = $('#trRouteTip');
+    if(!inCur || !toAmt || !amt) return;
+    inCur.textContent = toAcc ? toAcc.currency : '';
+    if(!toAcc){
+      toAmt.value = ''; toAmt.disabled = true;
+      if(tip) tip.innerHTML = '调入方在集团外部：只记本账户这一笔支出，不生成对方流水。';
+      return;
+    }
+    toAmt.disabled = false;
+    const same = toAcc.currency === trFromAcc.currency;
+    if(tip) tip.innerHTML = same
+      ? '同币种，买入金额自动等于卖出金额（也可手改）。'
+      : `跨币种（${esc(trFromAcc.currency)} → ${esc(toAcc.currency)}）：先填卖出金额，再填买入金额，两边按各自币种同时入账。`;
+    if(same) toAmt.value = amt.value;
+  };
+  const setEntMode = m=>{
+    entMode = m;
+    const g1 = $('#nfGroup'), g2 = $('#tfGroup');
+    if(g1) g1.style.display = (m==='normal') ? '' : 'none';
+    if(g2) g2.style.display = (m==='transfer') ? '' : 'none';
+    $$('.ent-mode-btn').forEach(b=>b.classList.toggle('on', b.dataset.emode===m));
+    // 隐藏的普通表单不应该参与必填校验（否则调拨模式提交被拦下且无法聚焦）
+    if(form.description) form.description.required = (m==='normal');
+    if(form.date) form.date.required = (m==='normal');
+    if(form.tr_amount) form.tr_amount.required = (m==='transfer');
+    if(m==='transfer') syncTrTo();
+  };
+  const seg = $('#entModeSeg');
+  if(seg) seg.addEventListener('click', ev=>{
+    const b = ev.target.closest('[data-emode]'); if(!b) return;
+    setEntMode(b.dataset.emode);
+  });
+  if($('#trTo')){
+    $('#trTo').addEventListener('change', syncTrTo);
+    $('#trAmount').addEventListener('input', ()=>{
+      const to = +($('#trTo').value || 0), toAcc = to ? accById(to) : null;
+      if(toAcc && toAcc.currency === trFromAcc.currency) $('#trToAmount').value = $('#trAmount').value;
+    });
+    syncTrTo();
+  }
 
   /* ---------- 未兑现 ⇒ 日期强制同步今天 ----------
      勾上「未兑现 / 未到账」，日期立即锁成今天且不可改（后端同样会强制写今天，
@@ -1612,6 +1711,28 @@ function openEntryModal(entryId){
   function bindZone(){ /* zone re-rendered, dropzone listeners rebound below */ }
   form.addEventListener('submit', async ev=>{
     ev.preventDefault();
+    if(entMode==='transfer'){
+      const ta = +($('#trTo').value || 0);
+      const amt = parseFloat($('#trAmount').value) || 0;
+      if(!(amt>0)){ alert('请填写调拨金额'); return; }
+      const toAmt = ta ? (parseFloat($('#trToAmount').value) || amt) : 0;
+      const body = {
+        from_account_id: e.account_id,
+        to_account_id: ta,
+        date: $('#trDate').value,
+        amount: amt,
+        to_amount: toAmt,
+        description: ($('#trDesc').value || '').trim() || '资金调拨',
+        note: ($('#trNote').value || '').trim(),
+      };
+      try{
+        await jpost('/api/transfers', body);
+        closeModal();
+        await reloadJournal();
+        loadReminders();
+      }catch(err){ alert(err.message); }
+      return;
+    }
     const fd = new FormData(form);
     let debit = parseFloat(fd.get('debit'))||0, credit = parseFloat(fd.get('credit'))||0;
     if(debit>0 && credit>0){ alert('收入与支出只能填一项'); return; }
@@ -4562,7 +4683,10 @@ document.addEventListener('click', async e=>{
       }
       case 'entry-del': {
         e.stopPropagation();
-        if(!confirm('确定删除这笔流水？其附件也会一并删除。')) break;
+        const msg = el.dataset.tr
+          ? '这是资金调拨流水，删除后另一账户配对的流水也会一起删除。确定继续？'
+          : '确定删除这笔流水？其附件也会一并删除。';
+        if(!confirm(msg)) break;
         await jdel('/api/entries/'+el.dataset.id);
         closeModal(); await reloadJournal(); loadReminders();
         break;

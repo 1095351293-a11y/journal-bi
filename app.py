@@ -30,7 +30,7 @@ UPLOAD_DIR = os.path.join(DATA_DIR, 'uploads')
 DB_PATH = os.path.join(DATA_DIR, 'journal.db')
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
-PORT = 8765
+PORT = int(os.environ.get('JOURNAL_PORT') or 8765)
 app = Flask(__name__, static_folder=os.path.join(BASE_DIR, 'static'), static_url_path='')
 app.config['MAX_CONTENT_LENGTH'] = 200 * 1024 * 1024  # 200MB
 
@@ -67,7 +67,9 @@ CREATE TABLE IF NOT EXISTS entries(
   check_no TEXT DEFAULT '', description TEXT DEFAULT '', party TEXT DEFAULT '',
   debit REAL NOT NULL DEFAULT 0, credit REAL NOT NULL DEFAULT 0,
   pending INTEGER NOT NULL DEFAULT 0, project TEXT DEFAULT '',
-  created_at TEXT);
+  created_at TEXT,
+  transfer_id TEXT DEFAULT '',      -- 资金调拨组标记：同一次调拨的两条流水共用
+  transfer_peer INTEGER DEFAULT 0); -- 资金调拨的对方流水 id（0 = 无，或对方在集团外部）
 -- 组合分录明细：一笔流水可拆成多笔小明细（父记录金额＝明细合计）
 -- 明细金额为绝对值，方向（收/支）继承父记录的 debit/credit；导出时按小笔展开成多行
 CREATE TABLE IF NOT EXISTS entry_items(
@@ -151,6 +153,11 @@ def _migrate():
         con.execute("ALTER TABLE accounts ADD COLUMN kind TEXT NOT NULL DEFAULT 'bank'")
     if 'opening_date' not in acols:
         con.execute("ALTER TABLE accounts ADD COLUMN opening_date TEXT DEFAULT ''")
+    # 资金调拨：同一次调拨的两条流水用 transfer_id 关联，transfer_peer 存对方流水 id
+    if 'transfer_id' not in cols:
+        con.execute("ALTER TABLE entries ADD COLUMN transfer_id TEXT DEFAULT ''")
+    if 'transfer_peer' not in cols:
+        con.execute("ALTER TABLE entries ADD COLUMN transfer_peer INTEGER DEFAULT 0")
     con.commit()
     con.close()
 
@@ -555,6 +562,81 @@ def add_entry():
     return jsonify(serialize_entries(db, [row])[0])
 
 
+@app.post('/api/transfers')
+def add_transfer():
+    """资金调拨：一次操作同时记两条流水（调出方支出 + 调入方收入）。
+
+    - 同一公司内账户之间搬钱（银行→现金、币种兑换、提取备用金、上缴集团资金池）
+    - to_account_id = 0 表示钱调出到集团外部，只记调出方一笔支出
+    - 跨币种时 to_amount 可与 amount 不同（如付葡币换港币）
+    """
+    data = request.get_json(force=True) or {}
+    try:
+        faid = int(data.get('from_account_id') or 0)
+        taid = int(data.get('to_account_id') or 0)
+    except (TypeError, ValueError):
+        return bad('账户参数不正确')
+    if not faid:
+        return bad('请选择调出账户')
+    try:
+        amount = round(float(data.get('amount') or 0), 2)
+    except (TypeError, ValueError):
+        return bad('调拨金额格式不正确')
+    if amount <= 0:
+        return bad('调拨金额必须大于 0')
+    d = str(data.get('date') or '')
+    if not DATE_RE.match(d):
+        return bad('日期格式应为 YYYY-MM-DD')
+    if taid and taid == faid:
+        return bad('调出账户与调入账户不能相同')
+    db = get_db()
+    facc = db.execute('SELECT * FROM accounts WHERE id=?', (faid,)).fetchone()
+    if not facc:
+        return bad('调出账户不存在', 404)
+    tacc = None
+    if taid:
+        tacc = db.execute('SELECT * FROM accounts WHERE id=?', (taid,)).fetchone()
+        if not tacc:
+            return bad('调入账户不存在', 404)
+    raw_to = data.get('to_amount')
+    try:
+        to_amount = round(float(amount if raw_to in (None, '') else raw_to), 2)
+    except (TypeError, ValueError):
+        return bad('调入金额格式不正确')
+    if taid and to_amount <= 0:
+        return bad('调入金额必须大于 0')
+    desc = str(data.get('description') or '').strip() or '资金调拨'
+    note = str(data.get('note') or '').strip()
+    party = str(data.get('party') or '').strip()
+    pending = 1 if data.get('pending') else 0
+    d = pend_date(pending, d)
+    tid = 'T' + datetime.now().strftime('%Y%m%d%H%M%S') + uuid.uuid4().hex[:6]
+
+    def ins(account_id, debit, credit):
+        cur = db.execute(
+            'INSERT INTO entries(account_id,date,check_no,description,party,'
+            'debit,credit,pending,project,note,created_at,transfer_id,transfer_peer) '
+            'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            (account_id, d, '', desc, party, debit, credit, pending, '', note,
+             now_iso(), tid, 0))
+        return cur.lastrowid
+
+    with _write_lock:
+        out_id = ins(faid, 0, amount)          # 调出方：支出
+        in_id = 0
+        if taid:
+            in_id = ins(taid, to_amount, 0)    # 调入方：收入
+            db.execute('UPDATE entries SET transfer_peer=? WHERE id=?', (in_id, out_id))
+            db.execute('UPDATE entries SET transfer_peer=? WHERE id=?', (out_id, in_id))
+        else:
+            db.execute('UPDATE entries SET transfer_peer=0 WHERE id=?', (out_id,))
+        db.commit()
+    rows = db.execute('SELECT * FROM entries WHERE id IN (?,?)', (out_id, in_id)).fetchall()
+    got = {r['id']: serialize_entries(db, [r])[0] for r in rows}
+    return jsonify({'ok': True, 'transfer_id': tid,
+                    'out': got.get(out_id), 'in': got.get(in_id) or None})
+
+
 @app.put('/api/entries/<int:eid>')
 def upd_entry(eid):
     data = request.get_json(force=True)
@@ -588,6 +670,17 @@ def upd_entry(eid):
                             total if merged['credit'] else 0, eid))
         if 'tag_ids' in data:
             set_entry_tags(db, eid, data.get('tag_ids'))
+        # 资金调拨：日期始终跟随；两边原本同额时金额也同步（跨币种两边不同额则只同步日期）
+        tpeer = row['transfer_peer'] if 'transfer_peer' in row.keys() else 0
+        if row['transfer_id'] and tpeer:
+            peer = db.execute('SELECT * FROM entries WHERE id=?', (tpeer,)).fetchone()
+            if peer:
+                if abs((peer['debit'] or 0) - (row['credit'] or 0)) < 0.005:
+                    db.execute('UPDATE entries SET date=?, debit=?, credit=? WHERE id=?',
+                               (merged['date'], merged['credit'], merged['debit'], tpeer))
+                else:
+                    db.execute('UPDATE entries SET date=? WHERE id=?',
+                               (merged['date'], tpeer))
         db.commit()
     row = db.execute('SELECT * FROM entries WHERE id=?', (eid,)).fetchone()
     return jsonify(serialize_entries(db, [row])[0])
@@ -709,21 +802,32 @@ def merge_entries():
                     'entry': serialize_entries(db, [row])[0]})
 
 
+def _purge_entry(db, eid):
+    """删一笔流水及其标签 / 明细 / 附件文件（不 commit）"""
+    for r in db.execute('SELECT * FROM attachments WHERE entry_id=?', (eid,)):
+        p = os.path.join(UPLOAD_DIR, r['stored'])
+        if os.path.exists(p):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+    db.execute('DELETE FROM entry_tags WHERE entry_id=?', (eid,))
+    db.execute('DELETE FROM entry_items WHERE entry_id=?', (eid,))
+    db.execute('DELETE FROM attachments WHERE entry_id=?', (eid,))
+    db.execute('DELETE FROM entries WHERE id=?', (eid,))
+
+
 @app.delete('/api/entries/<int:eid>')
 def del_entry(eid):
     db = get_db()
+    row = db.execute('SELECT * FROM entries WHERE id=?', (eid,)).fetchone()
     with _write_lock:
-        for r in db.execute('SELECT * FROM attachments WHERE entry_id=?', (eid,)):
-            p = os.path.join(UPLOAD_DIR, r['stored'])
-            if os.path.exists(p):
-                try:
-                    os.remove(p)
-                except OSError:
-                    pass
-        db.execute('DELETE FROM entry_tags WHERE entry_id=?', (eid,))
-        db.execute('DELETE FROM entry_items WHERE entry_id=?', (eid,))
-        db.execute('DELETE FROM attachments WHERE entry_id=?', (eid,))
-        db.execute('DELETE FROM entries WHERE id=?', (eid,))
+        # 资金调拨的两条流水是一体的：删一边，另一边跟着删
+        if row and row['transfer_id']:
+            for p in db.execute('SELECT id FROM entries WHERE transfer_id=? AND id<>?',
+                                (row['transfer_id'], eid)).fetchall():
+                _purge_entry(db, p['id'])
+        _purge_entry(db, eid)
         db.commit()
     return jsonify({'ok': True})
 
