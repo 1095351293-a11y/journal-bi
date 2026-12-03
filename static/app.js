@@ -1426,10 +1426,20 @@ function openEntryModal(entryId){
       <span class="hint" id="entModeTip">同一公司的两个账户之间搬钱（含港币⇄人民币），保存时两笔同时入账</span>
     </div>` : (isTrEntry
       ? `<div class="ent-mode"><span class="badge tr-badge">🔄 资金调拨 · 与对方账户成对记账</span></div>` : '');
+  const aiBlock = isNew ? '<div class="field full">'
+    + '<label style="display:flex;align-items:center;justify-content:space-between;gap:8px">'
+    + '<span>🤖 上传单据，AI 帮你填</span>'
+    + '<span class="hint" style="font-weight:400">发票 / 收据 / 回单 / 银行水单，图片或 PDF</span></label>'
+    + '<div id="aiDrop" class="ai-drop"><span class="ai-drop-ico">📄</span>'
+    + '<span>点击选择，或把单据拖到这里</span></div>'
+    + '<input type="file" id="aiFile" accept="image/*,.pdf" hidden>'
+    + '<div id="aiState" class="ai-state" style="display:none"></div>'
+    + '</div>' : '';
   openModal(modalHead(isNew?'新增流水':`编辑流水 #${e.id}`) + `
     <form id="entryForm" data-eid="${e.id||''}">
       ${modeSeg}
       <div class="form-grid" id="nfGroup">
+        ${aiBlock}
         <div class="field"><label>日期 *<span class="hint" id="entDateTip" style="font-weight:400"></span></label><input class="inp" type="date" name="date" id="entDate" value="${e.date}" required></div>
         <div class="field"><label>单据号 / 支票号码</label><input class="inp" name="check_no" value="${esc(e.check_no)}" placeholder="支票号、银行单据号…"></div>
         <div class="field full"><label>摘要 *</label><input class="inp" name="description" value="${esc(e.description)}" required placeholder="例如：付 2026年9月员工工资（梁烈）"></div>
@@ -1677,6 +1687,72 @@ function openEntryModal(entryId){
   });
   // 附件：编辑态直接上传；新增态先暂存
   let stagedFiles = [];
+
+  /* ---------- 上传单据，AI 识别后自动填表（只填不写库，保存仍由人点） ---------- */
+  (function aiParseEntry(){
+    const drop = $('#aiDrop'), picker = $('#aiFile'), state = $('#aiState');
+    if(!drop || !picker || !state) return;
+    const say = (html, cls)=>{
+      state.style.display = html ? 'block' : 'none';
+      state.className = 'ai-state' + (cls ? ' ' + cls : '');
+      state.innerHTML = html || '';
+    };
+    const setIf = (name, v)=>{
+      const el = form[name];
+      if(!el || v === undefined || v === null || v === '') return;
+      el.value = v;
+    };
+    async function run(f){
+      if(!f) return;
+      if(f.size > 25 * 1024 * 1024){ say('文件超过 25MB，请压缩后再传。', 'err'); return; }
+      drop.classList.add('busy');
+      say('<span class="spin"></span> 正在识别「' + esc(f.name) + '」…', 'info');
+      try{
+        const fd = new FormData();
+        fd.append('file', f, f.name || 'receipt.png');
+        fd.append('account_id', String(e.account_id || ''));
+        const r = await fetch('/api/agent/parse-entry', {method:'POST', body: fd});
+        const d = await r.json();
+        if(!d.ok) throw new Error(d.error || '识别失败');
+        const fl = d.fields || {};
+        setIf('date', fl.date);
+        setIf('description', fl.description);
+        setIf('party', fl.party);
+        setIf('check_no', fl.check_no);
+        setIf('note', fl.note);
+        const amtIn = +(fl.debit || 0), amtOut = +(fl.credit || 0);
+        if(amtIn > 0 || amtOut > 0){
+          form.debit.value = amtIn > 0 ? amtIn.toFixed(2) : '';
+          form.credit.value = amtOut > 0 ? amtOut.toFixed(2) : '';
+        }
+        paintItemSum();
+        stagedFiles.push(f);                       // 同一张单据留作凭证附件
+        const sl = $('#stagedList');
+        if(sl) sl.innerHTML = stagedListHTML();
+        if(!fl.description && !amtIn && !amtOut){
+          say('没认出有效内容。可以手填，或换一张更清晰的单据。', 'warn');
+        }else{
+          const dir = amtIn > 0 ? '收入' : '支出';
+          const v = amtIn > 0 ? amtIn : amtOut;
+          say(`已识别：<b>${esc(fl.description || '（无摘要）')}</b>　${dir} <b>${fmt(v)}</b>`
+              + (fl.party ? `　对方：${esc(fl.party)}` : '')
+              + '<br>核对下面各字段，确认无误后点「保存」入账。', 'ok');
+        }
+      }catch(err){
+        say('识别失败：' + esc(err.message) + '<br>可以直接手填，不影响保存。', 'err');
+      }finally{
+        drop.classList.remove('busy');
+      }
+    }
+    drop.addEventListener('click', ()=>picker.click());
+    drop.addEventListener('dragover', ev=>{ ev.preventDefault(); drop.classList.add('drag'); });
+    drop.addEventListener('dragleave', ()=>drop.classList.remove('drag'));
+    drop.addEventListener('drop', ev=>{
+      ev.preventDefault(); drop.classList.remove('drag');
+      run(ev.dataTransfer?.files?.[0]);
+    });
+    picker.addEventListener('change', ()=>{ run(picker.files?.[0]); picker.value = ''; });
+  })();
   const dz = $('#dropzone');
   if(dz){
     dz.addEventListener('click', ()=>$('#attInput').click());

@@ -1232,6 +1232,120 @@ def test_agent():
         return jsonify({'ok': False, 'error': str(exc)}), 200
 
 
+# ---------------------------------------------------------------- 单据识别（新增流水用）
+ENTRY_PARSE_PROMPT = """你是记账助手。用户上传了一张业务单据（发票 / 收据 / 付款回单 / 银行水单 / 报销单），
+请把它整理成一笔银行日记账流水。
+
+当前账户：{acc}
+今天日期：{today}
+
+只输出一个 JSON 对象，不要解释、不要 markdown 代码块：
+{{"date":"YYYY-MM-DD","description":"摘要","party":"对方单位","check_no":"单据号","debit":0,"credit":0,"note":"备注"}}
+
+规则：
+1. date 用单据上的业务日期，看不出来就用今天；必须是 YYYY-MM-DD。
+2. description 是这笔钱干什么，12 字以内，动词开头，例如「付XX公司货款」「收XX服务费」。
+3. party 填对方单位全称，看不出来留空字符串。
+4. check_no 填发票号 / 回单号 / 支票号，没有就留空。
+5. 判断方向：钱从当前账户付出去 → credit 填金额、debit 填 0；钱收进当前账户 → debit 填金额、credit 填 0。
+   两者只能有一个大于 0。金额只写数字，不带币种、千分位和多余符号。
+6. note 写补充信息（如「含税」「月结」），没有就留空。
+7. 单据看不清或不是财务单据时，字段全部留空，note 写「无法识别」。
+"""
+
+
+def _json_of(text):
+    """从模型输出里抠出第一个 JSON 对象（容忍 ```json 包裹与前后废话）"""
+    s = str(text or '').strip()
+    s = re.sub(r'^```[a-zA-Z]*\s*', '', s)
+    s = re.sub(r'```\s*$', '', s)
+    m = re.search(r'\{[\s\S]*\}', s)
+    if not m:
+        return None
+    try:
+        return json.loads(m.group(0))
+    except ValueError:
+        return None
+
+
+@bp.post('/api/agent/parse-entry')
+def parse_entry():
+    """新增流水：上传单据 → 模型识别出流水字段。
+
+    只负责「把单子读成表单」，不写库——写不写、怎么改，用户自己点保存决定。
+    """
+    fs = request.files.get('file')
+    if not fs or not fs.filename:
+        return jsonify({'ok': False, 'error': '没有收到文件'}), 400
+    cfg = load_config()
+    base = cfg.get('base_url') or ''
+    if not base or not cfg.get('model'):
+        return jsonify({'ok': False, 'error':
+                        '还没配置 AI 模型，请到「设置 → AI 模型」填 Base URL 和模型名'}), 200
+    if not (cfg.get('api_key') or '').strip() and 'localhost' not in base and '127.0.0.1' not in base:
+        return jsonify({'ok': False, 'error': '还没填 API Key，请到「设置 → AI 模型」填写'}), 200
+    try:
+        aid = int(request.form.get('account_id') or 0)
+    except (TypeError, ValueError):
+        aid = 0
+    acc = None
+    if aid:
+        acc = one('SELECT a.name, a.currency, c.name AS company_name FROM accounts a '
+                  'JOIN companies c ON c.id = a.company_id WHERE a.id = ?', (aid,))
+    acc_label = (f"{acc['company_name']} · {acc['name']}（{acc['currency']}）"
+                 if acc else '（未指定，按单据自身判断）')
+
+    try:
+        from agent_files import save_upload, load_att
+        meta = save_upload(fs)
+    except Exception as exc:
+        return jsonify({'ok': False, 'error': f'{type(exc).__name__}: {exc}'}), 200
+
+    from agent_core import build_user_content, vision_capable
+    if meta.get('kind') == 'image' and not vision_capable(cfg):
+        return jsonify({'ok': False, 'fid': meta.get('fid'), 'error':
+                        f"当前模型（{cfg.get('model')}）读不了图片。到「设置 → AI 模型」勾选"
+                        f"「模型支持读图」，或换 qwen-vl-max / gpt-4o / glm-4v 这类视觉模型；"
+                        f"也可以直接把 PDF 传上来。"}), 200
+
+    att = load_att(meta['fid']) or meta
+    prompt = ENTRY_PARSE_PROMPT.format(acc=acc_label, today=date.today().isoformat())
+    content = build_user_content(prompt, [att], cfg)
+    cfg['timeout'] = max(45, int(cfg.get('timeout') or 90))
+    try:
+        resp = llm_chat(cfg, [{'role': 'user', 'content': content}], None)
+        text = (_msg_of(resp).get('content') or '').strip()
+    except Exception as exc:
+        return jsonify({'ok': False, 'fid': meta.get('fid'), 'error': str(exc)}), 200
+
+    obj = _json_of(text) or {}
+
+    def _s(k, n):
+        return str(obj.get(k) or '').strip()[:n]
+
+    def _n(k):
+        try:
+            return round(float(str(obj.get(k) or 0).replace(',', '').replace('，', '')), 2)
+        except (TypeError, ValueError):
+            return 0.0
+
+    day = _s('date', 10)
+    if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day):
+        day = date.today().isoformat()
+    debit, credit = abs(_n('debit')), abs(_n('credit'))
+    if debit > 0 and credit > 0:                 # 两个都给了：取金额大的那个方向
+        if debit >= credit:
+            credit = 0.0
+        else:
+            debit = 0.0
+    fields = {'date': day, 'description': _s('description', 40), 'party': _s('party', 60),
+              'check_no': _s('check_no', 40), 'debit': debit, 'credit': credit,
+              'note': _s('note', 60)}
+    return jsonify({'ok': True, 'fid': meta.get('fid'), 'name': meta.get('name'),
+                    'kind': meta.get('kind'), 'url': meta.get('url'),
+                    'fields': fields, 'raw': text[:600]})
+
+
 @bp.post('/api/agent/chat')
 def agent_chat():
     data = request.get_json(force=True) or {}
