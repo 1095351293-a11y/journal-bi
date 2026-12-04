@@ -158,6 +158,43 @@ function jbcDupList(hits){
     <div class="jbc-dup-f">确认不是同一笔再写；如果确实是同一笔，用下面的按钮改成更新那一条。</div>
   </div>`;
 }
+
+/* 金额或方向变了 = 这笔账的实质变了，不是「改个摘要」那种小修 */
+const jbpHardDiff = (snap, nd) => !!snap && (String(snap.dir) !== String(nd.dir)
+  || Math.abs((+snap.amount || 0) - (+nd.amount || 0)) > 0.005);
+
+/* 更新模式：把「原记录」和「这次要写的」并排摆出来，只列有差异的行。
+   只写一句「会覆盖 #N 原来的内容」等于没说 —— 人根本不知道那几个数字要变成什么。
+   财务凭证覆盖不可逆，必须让他看见：原 15,891.39 收入 → 现在要写成 6,471 支出。 */
+function jbcOverwrite(snap, nd){
+  if(!snap) return '';
+  const accName = id => { const a = accById(+id); return a ? a.name : ('账户' + id); };
+  const amt = (dir, v) => (dir === 'in' ? '收入 ' : '支出 ') + fmt(+v || 0);
+  const rows = [
+    ['账户',   accName(snap.account_id), accName(nd.account_id)],
+    ['日期',   snap.date,               nd.date],
+    ['方向金额', amt(snap.dir, snap.amount), amt(nd.dir, nd.amount)],
+    ['收款人', snap.party,              nd.party],
+    ['摘要',   snap.description,        nd.description],
+    ['票号',   snap.check_no,           nd.check_no],
+  ];
+  const diff = rows.filter(r => String(r[1] || '').trim() !== String(r[2] || '').trim());
+  const hard = jbpHardDiff(snap, nd);
+  if(!diff.length){
+    return '<div class="jbc-note">内容跟原记录完全一样，保存等于按原样再存一遍，不会新增。</div>';
+  }
+  return `<div class="jbc-ow${hard ? ' hard' : ''}">
+    <div class="jbc-ow-t">${hard ? '⚠ 这是另一笔账了，不是改摘要' : '会改动下面这些栏位'}</div>
+    <table class="jbc-ow-tb">
+      <thead><tr><th>栏位</th><th>原记录 #${snap.id}</th><th>这次要写成</th></tr></thead>
+      <tbody>${diff.map(r => `<tr><td class="k">${esc(r[0])}</td>
+        <td class="old">${esc(r[1] || '—')}</td>
+        <td class="new">${esc(r[2] || '—')}</td></tr>`).join('')}</tbody>
+    </table>
+    <div class="jbc-ow-f">点「确认」会覆盖 #${snap.id}，账上还是这一笔、不会新增；
+      如果你其实想记一笔新的，点「取消」，再点左边「重置」。</div>
+  </div>`;
+}
 document.addEventListener('keydown', e=>{
   if(e.altKey && !e.ctrlKey && (e.key === 'a' || e.key === 'A')){
     e.preventDefault(); agentToggle(); return;
@@ -1532,7 +1569,6 @@ function openEntryModal(entryId){
     + '<span class="hint" id="aiSendHint">选好文件、写好备注，再点左边按钮发送</span>'
     + '</div>'
     + '<div id="aiState" class="ai-state" style="display:none"></div>'
-    + '<div id="aiItems" class="ai-items" style="display:none"></div>'
     + '</div>' : '';
   openModal(modalHead(isNew?'新增流水':`编辑流水 #${e.id}`) + `
     <form id="entryForm" data-eid="${e.id||''}">
@@ -1555,15 +1591,14 @@ function openEntryModal(entryId){
         </div>
         <div class="field full" id="entPayBox" style="display:none">
           <label style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-            <span>🖨 打印资料<span class="muted small" style="font-weight:400">　汇款人 / 收款人选档案就整组带出来；手续费扣款账号这类按公司记住</span></span>
+            <span>🖨 打印资料<span class="muted small" style="font-weight:400">　选过的名字会带出地址账号；改了只对这笔有效</span></span>
             <span class="hint" id="entPayState" style="font-weight:400"></span>
           </label>
           <div class="pay-pick">
             <div class="pay-pick-col">
-              <label>汇款人 <span class="muted small">下拉选已有的，或直接输入新的</span></label>
+              <label>汇款人 <span class="muted small">输入或下拉选</span></label>
               <div class="pay-pick-row">
                 <input class="inp" id="entRemitter" list="dlRemitter" autocomplete="off" placeholder="选或输入汇款人">
-                <button type="button" class="btn small" id="entRemitterSave" title="把下面填的汇款人资料存进档案，下次直接下拉选">存入档案</button>
               </div>
               <datalist id="dlRemitter"></datalist>
               <input type="hidden" id="entRemitterId" value="${e.remitter_id||0}">
@@ -1572,7 +1607,6 @@ function openEntryModal(entryId){
               <label>收款人 <span class="muted small">选中会顺手填「对方单位」</span></label>
               <div class="pay-pick-row">
                 <input class="inp" id="entBeneficiary" list="dlBeneficiary" autocomplete="off" placeholder="选或输入收款人">
-                <button type="button" class="btn small" id="entBeneficiarySave" title="把下面填的收款人资料存进档案，下次直接下拉选">存入档案</button>
               </div>
               <datalist id="dlBeneficiary"></datalist>
               <input type="hidden" id="entBeneficiaryId" value="${e.beneficiary_id||0}">
@@ -1645,7 +1679,7 @@ function openEntryModal(entryId){
       <div class="modal-actions">
         ${!isNew?'<button type="button" class="btn danger left" data-action="entry-del" data-id="'+e.id+'"'+(e.transfer_id?' data-tr="1"':'')+'>删除此流水</button>':''}
         <button type="button" class="btn" data-action="modal-close">取消</button>
-        <button type="submit" class="btn primary">保存</button>
+        <button type="submit" class="btn primary">${isNew ? '上传流水' : '保存修改'}</button>
       </div>
     </form>`);
 
@@ -1664,8 +1698,8 @@ function openEntryModal(entryId){
           fieldsBox = $('#entPayFields'), stateEl = $('#entPayState');
     if(!pm || !tp || !box || !fieldsBox) return;
     const coId = (accById(e.account_id) || {}).company_id || (isAllCo() ? 0 : S.company) || 0;
-    const remIn = $('#entRemitter'), remId = $('#entRemitterId'), remSave = $('#entRemitterSave'),
-          benIn = $('#entBeneficiary'), benId = $('#entBeneficiaryId'), benSave = $('#entBeneficiarySave'),
+    const remIn = $('#entRemitter'), remId = $('#entRemitterId'),
+          benIn = $('#entBeneficiary'), benId = $('#entBeneficiaryId'),
           dlRem = $('#dlRemitter'), dlBen = $('#dlBeneficiary');
     let tpls = null, timer = null, curTpl = '', manual = [];
     const arch = { remitter: [], beneficiary: [] };
@@ -1732,35 +1766,11 @@ function openEntryModal(entryId){
         const v = a[el.dataset.payslot];
         if(v !== undefined && v !== null && String(v) !== '') el.value = String(v);
       });
-      say('已带出「' + a.name + '」的档案资料', 'ok');
-    }
-
-    /* 表单 → 档案：点「存入档案」时把这一方当前填的收进档案库 */
-    async function saveArch(kind){
-      const inEl = kind === 'remitter' ? remIn : benIn;
-      const name = String(inEl.value || '').trim();
-      if(!name){ say('先填' + (kind === 'remitter' ? '汇款人' : '收款人') + '名称', 'bad'); inEl.focus(); return; }
-      const body = { kind, company_id: kind === 'remitter' ? coId : 0, name };
-      let n = 0;
-      $$('[data-paykind="' + kind + '"]', fieldsBox).forEach(el => {
-        const v = el.value.trim();
-        if(v){ body[el.dataset.payslot] = v; n++; }
-      });
-      if(!n){ say('这一方还没填任何资料，不用存', 'bad'); return; }
-      try{
-        const r = await jpost('/api/payees', body);
-        if(!r || !r.ok) throw new Error((r && r.error) || '存失败');
-        await loadArch(kind);
-        const idEl = kind === 'remitter' ? remId : benId;
-        if(idEl) idEl.value = r.item.id;
-        say((r.updated ? '已更新档案「' : '已新建档案「') + name + '」，下次直接下拉选', 'ok');
-      }catch(err){
-        say('存档案失败：' + err.message, 'bad');
-      }
+      say('已带出「' + a.name + '」的地址账号', 'ok');
     }
 
     /* ---------- 表单渲染 ---------- */
-    const GROUP = { remitter: '汇款方（存档案）', beneficiary: '收款方（存档案）', '': '其它（按公司记住）' };
+    const GROUP = { remitter: '汇款方', beneficiary: '收款方', '': '其它（按公司记住）' };
     async function loadManual(){
       curTpl = tp.value;
       if(!curTpl){
@@ -1807,7 +1817,7 @@ function openEntryModal(entryId){
         else if(inEl && !inEl.value && idEl.value) idEl.value = 0;
       });
       const n = Object.keys(saved).length;
-      say(n ? `已带出上次填的 ${n} 栏，改了会自动存` : '选档案就整组带出；其它栏填完自动保存');
+      say(n ? `已带出上次填的 ${n} 栏` : '');
     }
 
     function collect(){
@@ -1825,9 +1835,8 @@ function openEntryModal(entryId){
       if(!Object.keys(values).length) return;      /* 全空就不碰服务端，别把上次存的清掉 */
       try{
         await jput('/api/print/pay-profile', { company_id: coId, tpl_id: curTpl, values });
-        say('已自动保存，下次自动带出', 'ok');
       }catch(err){
-        say('自动保存失败：' + err.message, 'bad');
+        say('按公司记住失败：' + err.message, 'bad');
       }
     }
     const touch = ()=>{ clearTimeout(timer); timer = setTimeout(saveNow, 900); };
@@ -1845,38 +1854,14 @@ function openEntryModal(entryId){
         if(idEl && !findArch(kind, el.value) && idEl.value) idEl.value = 0;
       });
     });
-    if(remSave) remSave.addEventListener('click', ()=>saveArch('remitter'));
-    if(benSave) benSave.addEventListener('click', ()=>saveArch('beneficiary'));
-
     /* 弹窗关掉前把没发出去的改动落盘（防抖还没到点就关了） */
     window.__entPayFlush = ()=>{ clearTimeout(timer); saveNow(); };
 
-    /* 提交记账前调用：把两方填的资料落成档案（没填名字或没填资料就跳过）。
-       已选中的档案如果被改过，也会一并更新 —— 不更新的话改动只活到弹窗关闭。 */
+    /* 提交前只做一件事：把「按公司记住」的栏位落盘。
+       汇款人/收款人档案是只读的 —— 选了带出，改了只对当前这笔有效，不回写档案。 */
     window.__entPaySync = async ()=>{
       clearTimeout(timer);
       await saveNow();
-      for(const kind of ['remitter', 'beneficiary']){
-        const inEl = kind === 'remitter' ? remIn : benIn;
-        const idEl = kind === 'remitter' ? remId : benId;
-        if(!inEl || !idEl) continue;
-        const name = String(inEl.value || '').trim();
-        if(!name) continue;
-        const body = { kind, company_id: kind === 'remitter' ? coId : 0, name };
-        let n = 0;
-        $$('[data-paykind="' + kind + '"]', fieldsBox).forEach(el => {
-          const v = el.value.trim();
-          if(v){ body[el.dataset.payslot] = v; n++; }
-        });
-        if(!n) continue;
-        try{
-          const r = await jpost('/api/payees', body);
-          if(r && r.ok && r.item){
-            idEl.value = r.item.id;
-            say((r.updated ? '已更新档案「' : '已建档「') + name + '」', 'ok');
-          }
-        }catch(_){ /* 存不上就照旧按当前 id 记，不挡记账 */ }
-      }
     };
 
     (async ()=>{
@@ -2071,55 +2056,16 @@ function openEntryModal(entryId){
          勾选要入账的，确认后一次性写库（走 /api/entries/batch，全成或全不成）。 */
   (function aiParseEntry(){
     const drop = $('#aiDrop'), picker = $('#aiFile'), state = $('#aiState'),
-          noteEl = $('#aiNote'), itemsBox = $('#aiItems');
+          noteEl = $('#aiNote');
     if(!drop || !picker || !state) return;
 
-    const PAGE = 6;            // 汇总弹窗每页几行
-    let rows = [];             // 候选流水：{date,description,party,check_no,note,dir,amount,src,on}
+    let rows = [];             // 候选流水：{date,description,party,check_no,note,dir,amount,src,on,dup}
     const say = (html, cls)=>{
       state.style.display = html ? 'block' : 'none';
       state.className = 'ai-state' + (cls ? ' ' + cls : '');
       state.innerHTML = html || '';
     };
-    const setIf = (name, v)=>{
-      const el = form[name];
-      if(!el || v === undefined || v === null || v === '') return;
-      el.value = v;
-    };
     const r2n = v => Math.round((parseFloat(v) || 0) * 100) / 100;
-
-    /* 单笔时把表单直接填好，人改完点保存即可 */
-    function fillForm(r){
-      setIf('date', r.date);
-      setIf('description', r.description);
-      setIf('party', r.party);
-      setIf('check_no', r.check_no);
-      setIf('note', r.note);
-      if(r.amount > 0){
-        form.debit.value = r.dir === 'in' ? r.amount.toFixed(2) : '';
-        form.credit.value = r.dir === 'out' ? r.amount.toFixed(2) : '';
-      }
-      try{ paintItemSum(); }catch(_){}
-    }
-
-    function paintItems(){
-      if(!itemsBox) return;
-      if(!rows.length){ itemsBox.style.display = 'none'; itemsBox.innerHTML = ''; return; }
-      itemsBox.style.display = 'block';
-      const head = rows.slice(0, 4).map(r=>`
-        <div class="ai-item">
-          <span class="ai-item-d">${esc((r.date || '').slice(5))}</span>
-          <span class="ai-item-t">${esc(r.description || r.party || r.src || '（无摘要）')}</span>
-          <span class="ai-item-a ${r.dir === 'in' ? 'in' : 'out'}">${r.dir === 'in' ? '+' : '−'}${fmt(r.amount)}</span>
-        </div>`).join('');
-      itemsBox.innerHTML = `<div class="ai-item-head">已识别 <b>${rows.length}</b> 笔，待确认</div>`
-        + head
-        + (rows.length > 4 ? `<div class="ai-item-more">…另有 ${rows.length - 4} 笔</div>` : '')
-        + `<div class="ai-item-btns">
-             <button type="button" class="btn sm primary" data-ai-act="batch">查看并确认 ${rows.length} 笔</button>
-             <button type="button" class="btn sm" data-ai-act="clear">清空</button>
-           </div>`;
-    }
 
     /* ---- 待发送队列：选文件/拖进来/粘贴都只是排队，点「发送」才真的调模型 ---- */
     let queue = [];
@@ -2191,25 +2137,21 @@ function openEntryModal(entryId){
           amount: r2n(+x.debit || +x.credit || 0),
           on: true
         }));
-        rows = rows.concat(got);
-
-        if(rows.length === 1){
-          fillForm(rows[0]);
-          list.forEach(f => stagedFiles.push(f));     // 单笔：单据顺手留作凭证
-          const sl = $('#stagedList'); if(sl) sl.innerHTML = stagedListHTML();
-        }
-        paintItems();
+        /* 重新识别 = 整批重来，不在旧结果上叠加（改过一次再让 AI 重认，不会记成两套） */
+        rows = got;
 
         const bad = d.errors || [];
         if(!got.length){
           say('没认出有效内容。换张更清晰的单据，或在备注里写一句这是什么。', 'warn');
-        }else{
-          say(`认出 <b>${got.length}</b> 笔。` + (rows.length > 1
-              ? ' 点下面「查看并确认」，逐笔核对后一次入账。'
-              : ' 核对左边各字段，无误后点「保存」。')
-              + (bad.length ? `<br><span class="ai-warn">${bad.length} 张没认出来：${esc(bad[0])}</span>` : ''),
-              'ok');
+          return;
         }
+        /* 单据留作这笔流水的凭证 */
+        list.forEach(f => stagedFiles.push(f));
+        const sl = $('#stagedList'); if(sl) sl.innerHTML = stagedListHTML();
+        say(`认出 <b>${got.length}</b> 笔，正在打开核对表…`
+            + (bad.length ? `<br><span class="ai-warn">${bad.length} 张没认出来：${esc(bad[0])}</span>` : ''),
+            'ok');
+        openBatch();
       }catch(err){
         say('识别失败：' + esc(err.message) + '<br>可以直接手填，不影响保存。', 'err');
       }finally{
@@ -2238,175 +2180,158 @@ function openEntryModal(entryId){
     window.__aiPaste = onPaste;
     document.addEventListener('paste', onPaste);
 
-    /* ---- 汇总确认弹窗：翻页 + 逐格改 + 勾选入账 ---- */
+    /* ---- 审核弹层：AI 判断的结果全摆在这一张表上 ----
+       一条线：上传单据 → AI 判断 → 这里逐格改 → 选收支/支付方式 → 上传流水。
+       只有这一层窗：打开时后台查重，命中就在行上标黄，不拦人；
+       按钮始终只有一个名字：上传流水。点它直接写库，不再弹二次确认。 */
     function openBatch(){
       if(!rows.length) return;
+      document.querySelectorAll('.aib-overlay').forEach(x => x.remove());   /* 重识别时只留最新一层 */
       const acc = accById(e.account_id);
       const cur = acc ? acc.currency : '';
-      let pg = 0;
+      const PM_KEY = 'jbPayMethod:' + (e.account_id || 0);
+      let payMethod = localStorage.getItem(PM_KEY) || '';
+      let tpl = '';
       const wrap = document.createElement('div');
       wrap.className = 'aib-overlay';
       document.body.appendChild(wrap);
 
-      const cnt = () => rows.filter(r => r.on).length;
-      const sum = () => rows.reduce((s, r) => s + (r.on ? (+r.amount || 0) : 0), 0);
-      const pages = () => Math.max(1, Math.ceil(rows.length / PAGE));
+      const cnt  = () => rows.filter(r => r.on).length;
+      const dupN = () => rows.filter(r => r.on && r.dup).length;
+      const sum  = () => rows.reduce((s, r) => s + (r.on ? (+r.amount || 0) : 0), 0);
+      /* 按钮只有一个名字：上传流水。改笔数、重识别都不换词 */
+      const okText = () => '上传流水' + (cnt() ? `（${cnt()} 笔）` : '');
+      const bodyOf = (list) => (list || []).map(r => ({
+        account_id: e.account_id, date: r.date,
+        description: r.description || r.party || 'AI 识别流水',
+        party: r.party || '', check_no: r.check_no || '',
+        project: '', note: r.note || '', pending: 0,
+        debit:  r.dir === 'in'  ? r2n(r.amount) : 0,
+        credit: r.dir === 'out' ? r2n(r.amount) : 0
+      }));
+
+      /* 模板按支付方式自动配一套名字对得上的（支票 → 支票模板，汇款 → 汇款单） */
+      const KW = { check: ['支票', '本票', '提款'],
+                   remit: ['汇款', '匯款', '电汇', '電滙', '匯款單', '汇款单'] };
+      let tpls = [];
+      function pickTpl(){
+        tpl = '';
+        if(!payMethod || !tpls.length) return;
+        const kws = KW[payMethod] || [];
+        const t = tpls.find(x => kws.some(k => String(x.name || '').includes(k)));
+        if(t) tpl = t.id;
+      }
 
       function sync(){
         const s = wrap.querySelector('.aib-sum');
-        if(s) s.innerHTML = `合计 <b>${fmt(sum())}</b> ${esc(cur)}`;
+        if(s){
+          s.innerHTML = `合计 <b>${fmt(sum())}</b> ${esc(cur)}`
+            + (dupN() ? ` · <i class="aib-dupn">其中 ${dupN()} 笔疑似已记过</i>` : '');
+        }
         const ok = wrap.querySelector('[data-aib="ok"]');
-        if(ok){ ok.textContent = `确认入账 ${cnt()} 笔`; ok.disabled = !cnt(); }
+        if(ok){ ok.textContent = okText(); ok.disabled = !cnt(); }
         const all = wrap.querySelector('[data-aib="all"]');
         if(all) all.checked = cnt() === rows.length && rows.length > 0;
       }
 
+      /* 查重结果只贴标，不重建整张表（否则滚动位置会跳回顶部） */
+      function markDup(){
+        rows.forEach((r, i) => {
+          const rowEl = wrap.querySelector(`[data-row="${i}"]`);
+          if(!rowEl) return;
+          const hits = (r.on && r.dup && r.dup.length) ? r.dup : null;
+          rowEl.classList.toggle('dup', !!hits);
+          const cell = rowEl.querySelector('[data-dupcell]');
+          if(cell){
+            cell.innerHTML = hits
+              ? `<i class="aib-dup" title="${esc(hits.map(h => '#' + h.id + ' ' + h.date + ' ' + (h.description || h.party || '')).join('\n'))}">像 #${hits[0].id}，可能已记过</i>`
+              : '';
+          }
+        });
+        sync();
+      }
+
       function paint(){
-        const p2 = pages();
-        if(pg >= p2) pg = p2 - 1;
-        const part = rows.slice(pg * PAGE, pg * PAGE + PAGE);
         wrap.innerHTML = `
         <div class="aib">
           <div class="aib-hd">
-            <b>AI 识别的 ${rows.length} 笔流水</b>
+            <b>AI 判断出 ${rows.length} 笔，核对后上传</b>
             <span class="aib-sub">入账账户：${esc(acc ? acc.name : '—')}${cur ? ' · ' + esc(cur) : ''}</span>
             <button type="button" class="aib-x" data-aib="close" title="关闭">✕</button>
           </div>
           <div class="aib-bar">
-            <label class="aib-chk"><input type="checkbox" data-aib="all" ${cnt() === rows.length ? 'checked' : ''}> 全选</label>
+            <label class="aib-chk"><input type="checkbox" data-aib="all"> 全选</label>
             <span class="aib-sum"></span>
-            <span class="aib-pg">
-              <button type="button" class="btn sm" data-aib="prev" ${pg === 0 ? 'disabled' : ''}>‹ 上页</button>
-              <span class="aib-pgn">${pg + 1} / ${p2}</span>
-              <button type="button" class="btn sm" data-aib="next" ${pg >= p2 - 1 ? 'disabled' : ''}>下页 ›</button>
-            </span>
+            <label class="aib-pm">支付方式
+              <select class="inp" data-aib="pm">
+                <option value="">不指定</option>
+                <option value="check">支票</option>
+                <option value="remit">汇款</option>
+              </select>
+            </label>
           </div>
           <div class="aib-body">
             <div class="aib-tr aib-th">
               <span></span><span>日期</span><span>摘要</span><span>对方单位</span>
-              <span>收支</span><span>金额</span><span>单据号</span>
+              <span>收支</span><span>金额（${esc(cur)}）</span><span>单据号</span>
             </div>
-            ${part.map((r, i) => {
-              const gi = pg * PAGE + i;
-              return `<div class="aib-tr${r.on ? '' : ' off'}${r.dup ? ' dup' : ''}" data-row="${gi}">
-                <span><input type="checkbox" data-aib="on" data-i="${gi}" ${r.on ? 'checked' : ''}></span>
-                <span><input class="inp aib-i" type="date" data-i="${gi}" data-k="date" value="${esc(r.date || '')}"></span>
-                <span><input class="inp aib-i" data-i="${gi}" data-k="description" value="${esc(r.description || '')}" placeholder="摘要">${r.dup ? `<i class="aib-dup" title="${esc(r.dup.map(h => '#' + h.id + ' ' + h.date + ' ' + (h.description || h.party || '')).join('\n'))}">疑似重复 ${r.dup.length}</i>` : ''}</span>
-                <span><input class="inp aib-i" data-i="${gi}" data-k="party" value="${esc(r.party || '')}" placeholder="对方"></span>
-                <span><select class="inp aib-i" data-i="${gi}" data-k="dir">
+            ${rows.map((r, i) => `<div class="aib-tr${r.on ? '' : ' off'}" data-row="${i}">
+                <span><input type="checkbox" data-aib="on" data-i="${i}" ${r.on ? 'checked' : ''}></span>
+                <span><input class="inp aib-i" type="date" data-i="${i}" data-k="date" value="${esc(r.date || '')}"></span>
+                <span><input class="inp aib-i" data-i="${i}" data-k="description" value="${esc(r.description || '')}" placeholder="摘要"><span data-dupcell></span></span>
+                <span><input class="inp aib-i" data-i="${i}" data-k="party" value="${esc(r.party || '')}" placeholder="对方"></span>
+                <span><select class="inp aib-i" data-i="${i}" data-k="dir">
                   <option value="out" ${r.dir === 'out' ? 'selected' : ''}>支出</option>
                   <option value="in" ${r.dir === 'in' ? 'selected' : ''}>收入</option></select></span>
-                <span><input class="inp aib-i aib-amt" type="number" step="0.01" min="0" data-i="${gi}" data-k="amount" value="${r.amount || ''}"></span>
-                <span><input class="inp aib-i" data-i="${gi}" data-k="check_no" value="${esc(r.check_no || '')}" placeholder="—"></span>
-              </div>`;
-            }).join('')}
+                <span><input class="inp aib-i aib-amt" type="number" step="0.01" min="0" data-i="${i}" data-k="amount" value="${r.amount || ''}"></span>
+                <span><input class="inp aib-i" data-i="${i}" data-k="check_no" value="${esc(r.check_no || '')}" placeholder="—"></span>
+              </div>`).join('')}
           </div>
           <div class="aib-ft">
-            <span class="aib-tip">可逐格改；不勾的不入账。</span>
+            <span class="aib-tip">格子直接改；收支下拉换方向；不勾的不上传。</span>
             <button type="button" class="btn" data-aib="close">取消</button>
-            <button type="button" class="btn primary" data-aib="ok">确认入账</button>
+            <button type="button" class="btn primary" data-aib="ok">${okText()}</button>
           </div>
         </div>`;
+        const pm = wrap.querySelector('[data-aib="pm"]');
+        if(pm) pm.value = payMethod;
         sync();
+        markDup();
+      }
+
+      /* 打开就静默查一遍：像已有的流水只在行上标黄，不挡上传 */
+      async function checkDup(){
+        try{
+          const chk = await jpost('/api/entries/dup-check', { items: bodyOf(rows) });
+          (chk.items || []).forEach(it => {
+            if(it && it.hits && it.hits.length) rows[it.index].dup = it.hits;
+          });
+          markDup();
+        }catch(err){ console.warn('查重失败', err); }
       }
 
       async function doSave(){
         const picked = rows.filter(r => r.on && r.amount > 0);
-        if(!picked.length){ tipFlash('勾上的流水金额都得大于 0', true); return; }
+        if(!picked.length){ tipFlash('勾上的流水金额都要大于 0', true); return; }
         const bad = picked.find(r => !/^\d{4}-\d{2}-\d{2}$/.test(r.date));
         if(bad){ tipFlash(`「${bad.description || '有一笔'}」日期不对，先补上`, true); return; }
         const ok = wrap.querySelector('[data-aib="ok"]');
-        if(ok){ ok.disabled = true; ok.textContent = '查重中…'; }
+        if(ok){ ok.disabled = true; ok.textContent = '上传中…'; }
         try{
-          const body = picked.map(r => ({
-            account_id: e.account_id, date: r.date,
-            description: r.description || r.party || 'AI 识别流水',
-            party: r.party || '', check_no: r.check_no || '',
-            project: '', note: r.note || '', pending: 0,
-            debit: r.dir === 'in' ? r2n(r.amount) : 0,
-            credit: r.dir === 'out' ? r2n(r.amount) : 0
-          }));
-
-          /* ① 查重：命中就在行上标红，命中哪几条一并摆出来 */
-          let dupOf = {};                       /* 行下标 → 候选数组 */
-          try{
-            const chk = await jpost('/api/entries/dup-check', { items: body });
-            (chk.items || []).forEach(it => {
-              if(it && it.hits && it.hits.length) dupOf[it.index] = it.hits;
-            });
-          }catch(err){
-            console.warn('查重失败', err);
-          }
-          rows.forEach(r => { r.dup = null; });
-          Object.keys(dupOf).forEach(i => {
-            const idx = rows.indexOf(picked[+i]);
-            if(idx >= 0) rows[idx].dup = dupOf[+i];
+          const d = await jpost('/api/entries/batch', {
+            entries: bodyOf(picked), pay_method: payMethod, print_tpl: tpl,
           });
-          paint();
-          const sus = Object.keys(dupOf).length;
-          if(sus){
-            /* ② 有疑似：不直接写。逐笔列出来，人能取消打勾跳过，也能点取消回去改数 */
-            const list = Object.keys(dupOf).map(i => {
-              const r = picked[+i], h = dupOf[i][0];
-              return `<label class="jbc-pick">
-                <input type="checkbox" data-jbs="${+i}" checked>
-                <span class="jbc-pick-b">第 ${+i + 1} 笔「${esc(r.description || r.party || '—')}」${fmt(r.amount)}</span>
-                <span class="jbc-pick-c">像 #${h.id} ${esc(h.date)} ${esc(h.description || h.party || '')}（${Math.round(h.score * 100)}%）</span>
-              </label>`;
-            }).join('');
-            const rr = await jbConfirm({
-              title: `有 ${sus} 笔可能已经记过`,
-              html: `<div class="jbc-note">打勾的照样入账，取消打勾就跳过它。想改内容就点「取消」，回到表格里逐格改。</div>
-                     <div class="jbc-picks">${list}</div>`,
-              okText: '按勾选入账',
-              collect: box => ({
-                skip: Array.from(box.querySelectorAll('[data-jbs]'))
-                  .filter(x => !x.checked).map(x => +x.dataset.jbs),
-              }),
-            });
-            if(rr.act === 'cancel'){
-              if(ok){ ok.disabled = false; ok.textContent = `确认入账 ${cnt()} 笔`; }
-              return;
-            }
-            const skip = (rr.data && rr.data.skip) || [];
-            const keep = body.filter((_, i) => skip.indexOf(i) < 0);
-            if(!keep.length){
-              tipFlash('全被你跳过了，没有可入账的', true);
-              if(ok){ ok.disabled = false; ok.textContent = `确认入账 ${cnt()} 笔`; }
-              return;
-            }
-            const d2 = await jpost('/api/entries/batch', { entries: keep });
-            wrap.remove(); rows = []; paintItems(); closeModal();
-            await refreshAfterWrite();
-            jfFlash(`已入账 ${d2.count || keep.length} 笔` + (skip.length ? `，跳过 ${skip.length} 笔疑似重复` : ''));
-            return;
-          }
-          /* ③ 没疑点也要人再确认一眼：账户 + 笔数 + 合计 */
-          const tot = picked.reduce((a, r) => a + r.amount, 0);
-          const go = await jbConfirm({
-            title: `确认入账 ${picked.length} 笔？`,
-            html: `<div class="jbc-sum">
-                <div class="wide"><label>账户</label><b>${esc((accById(e.account_id) || {}).name || '')}</b></div>
-                <div><label>笔数</label><b>${picked.length}</b></div>
-                <div><label>合计</label><b>${fmt(tot)}</b></div>
-              </div>
-              <div class="jbc-note">没查到疑似重复。确认后一次性写库，中途失败整批都不写；想改哪格点「取消」回表格。</div>`,
-            okText: '确认入账',
-          });
-          if(go.act === 'cancel'){
-            if(ok){ ok.disabled = false; ok.textContent = `确认入账 ${cnt()} 笔`; }
-            return;
-          }
-
-          const d = await jpost('/api/entries/batch', { entries: body });
+          localStorage.setItem(PM_KEY, payMethod);
           wrap.remove();
-          rows = []; paintItems();
+          rows = [];
           closeModal();
           await refreshAfterWrite();
-          jfFlash(`已入账 ${d.count || body.length} 笔`);
+          const dups = picked.filter(r => r.dup && r.dup.length).length;
+          jfFlash(`已上传 ${d.count || picked.length} 笔`
+                  + (dups ? `，其中 ${dups} 笔和已有流水很像，留意一下` : ''));
         }catch(err){
-          if(ok){ ok.disabled = false; ok.textContent = `确认入账 ${cnt()} 笔`; }
-          tipFlash('入账失败：' + err.message, true);
+          if(ok){ ok.disabled = false; ok.textContent = okText(); }
+          tipFlash('上传失败：' + err.message, true);
         }
       }
 
@@ -2419,17 +2344,16 @@ function openEntryModal(entryId){
         if(ev.target === wrap){ wrap.remove(); return; }
         const b = ev.target.closest('[data-aib]');
         if(!b) return;
-        const act = b.dataset.aib;
-        if(act === 'close'){ wrap.remove(); return; }
-        if(act === 'prev'){ pg = Math.max(0, pg - 1); paint(); return; }
-        if(act === 'next'){ pg = Math.min(pages() - 1, pg + 1); paint(); return; }
-        if(act === 'ok'){ doSave(); }
+        if(b.dataset.aib === 'close'){ wrap.remove(); return; }
+        if(b.dataset.aib === 'ok'){ doSave(); }
       });
       wrap.addEventListener('change', ev=>{
         const t = ev.target;
         if(t.dataset.aib === 'all'){
           rows.forEach(r => { r.on = t.checked; });
-          paint();
+          wrap.querySelectorAll('[data-aib="on"]').forEach(x => { x.checked = t.checked; });
+          wrap.querySelectorAll('[data-row]').forEach((el, i) => el.classList.toggle('off', !rows[i].on));
+          markDup();
           return;
         }
         if(t.dataset.aib === 'on'){
@@ -2437,7 +2361,12 @@ function openEntryModal(entryId){
           rows[i].on = t.checked;
           const rowEl = wrap.querySelector(`[data-row="${i}"]`);
           if(rowEl) rowEl.classList.toggle('off', !t.checked);
-          sync();
+          markDup();
+          return;
+        }
+        if(t.dataset.aib === 'pm'){
+          payMethod = t.value;
+          pickTpl();
           return;
         }
         if(t.dataset.k){
@@ -2450,14 +2379,12 @@ function openEntryModal(entryId){
       });
 
       paint();
+      (async()=>{
+        try{ tpls = (await api('/api/print/templates')).items || []; }catch(_){ /* 没模板就只记支付方式 */ }
+        pickTpl();
+      })();
+      checkDup();
     }
-
-    itemsBox && itemsBox.addEventListener('click', ev=>{
-      const b = ev.target.closest('[data-ai-act]');
-      if(!b) return;
-      if(b.dataset.aiAct === 'batch') openBatch();
-      if(b.dataset.aiAct === 'clear'){ rows = []; paintItems(); say('已清空识别结果。', ''); }
-    });
 
     drop.addEventListener('click', ()=>picker.click());
     drop.addEventListener('dragover', ev=>{ ev.preventDefault(); drop.classList.add('drag'); });
@@ -6173,7 +6100,7 @@ async function renderPrint(){
       </div>
       <div class="jbp-msgbar" id="jbpMsg"></div>
 
-      <div class="jbp-sec">
+      <div class="jbp-sec list">
         <div class="jbp-t">① 选模板 · 选流水 <span class="muted small" id="jbpCnt"></span></div>
         <div class="jbp-tplrow">
           <select id="jbpTpl" class="inp">
@@ -6206,7 +6133,7 @@ async function renderPrint(){
           点下面的「保存这张票据」才存进模板。</div>
       </div>
 
-      <div class="jbp-sec">
+      <div class="jbp-sec cursec">
         <div class="jbp-t">② 当前票据 <span class="muted small" id="jbpWhy"></span></div>
         <div id="jbpCur" class="jbp-cur"></div>
         <button class="btn primary jbp-save" data-act="jbp-save" id="jbpSaveBtn"
@@ -6214,16 +6141,16 @@ async function renderPrint(){
         <div class="jbp-savehint" id="jbpSaveHint"></div>
       </div>
 
-      <div class="jbp-sec">
+      <div class="jbp-sec logw">
         <div class="jbp-t">过程记录</div>
         <div id="jbpLog" class="jbp-log"></div>
       </div>
 
       <div class="jbp-sec grow">
-        <div class="jbp-t">${JBP.src ? '③ 写回这笔流水' : '③ 存成一笔新流水'}</div>
+        <div class="jbp-t">③ 上传流水${JBP.src ? ' · 会覆盖 #' + JBP.src : ''}</div>
         <div id="jbpDraft" class="jbp-draft"></div>
         <div class="jbp-btns">
-          <button class="btn primary" data-act="jbp-write" id="jbpWriteBtn">${JBP.src ? '更新流水' : '写入流水'}</button>
+          <button class="btn primary" data-act="jbp-write" id="jbpWriteBtn">上传流水</button>
           <button class="btn" data-act="jbp-book" title="从票面内容反推账户与收支方向">AI 判断</button>
           <button class="btn" data-act="jbp-reset" title="清空带入状态，回到新建">重置</button>
         </div>
@@ -6231,7 +6158,7 @@ async function renderPrint(){
     </aside>
 
     <div class="jbp-main">
-      <iframe id="jbpFrame" class="jbp-frame" src="/print/editor.html?v=2.22.0" title="票据打印编辑器"></iframe>
+      <iframe id="jbpFrame" class="jbp-frame" src="/print/editor.html?v=2.23.0" title="票据打印编辑器"></iframe>
     </div>
   </div>`;
 
@@ -6281,6 +6208,9 @@ function jbpAccOptions(){
 
 async function jbpLoadList(){
   const box = $('#jbpList'); if(!box) return;
+  /* 请求令牌：改方向/日期/搜索会连发两三个请求，先发的后回来就会把新结果盖掉
+     （实测点「本月」后列表里混着区间外的流水）。只认最后一次。 */
+  const tok = (JBP.listTok = (JBP.listTok || 0) + 1);
   box.innerHTML = '<div class="jbp-empty">载入中…</div>';
   const qs = new URLSearchParams();
   if(JBP.q) qs.set('q', JBP.q);
@@ -6295,13 +6225,15 @@ async function jbpLoadList(){
     const d = await api('/api/print/link/entries?' + qs.toString());
     items = d.items || [];
   }catch(e){
+    if(tok !== JBP.listTok) return;
     box.innerHTML = `<div class="jbp-empty">取流水失败：${esc(e.message)}</div>`;
     return;
   }
+  if(tok !== JBP.listTok) return;            /* 已经有人发了更新的查询，这份作废 */
   JBP.entries = items;
   const cnt = $('#jbpCnt'); if(cnt) cnt.textContent = items.length + ' 笔';
   if(!items.length){
-    box.innerHTML = '<div class="jbp-empty">这个范围里没有流水。<br>换个账户或清空搜索试试。</div>';
+    box.innerHTML = '<div class="jbp-empty">这个范围里没有流水。<br>换个账户、方向或清空搜索、日期试试。</div>';
     return;
   }
   box.innerHTML = jbpGroupByCo(items).map(g => {
@@ -6314,7 +6246,7 @@ async function jbpLoadList(){
       const acc = e.account ? e.account.name : ('账户' + e.account_id);
       const ccy = e.account ? e.account.currency : '';
       const on = JBP.src === e.id ? ' on' : '';
-      return `<div class="jbp-item${on}" data-act="jbp-fill" data-id="${e.id}" title="按这条流水新建一张票据（不动原来选中的记录）">
+      return `<div class="jbp-item${on}" data-act="jbp-fill" data-id="${e.id}" title="按这条流水填票面；填完点保存会改掉这一笔（不新增）">
         <div class="jbp-it1">
           <span class="jbp-date">${esc(e.date)}</span>
           <b class="jbp-amt ${dir}">${esc(ccy)} ${fmt(amt)}</b>
@@ -6414,6 +6346,13 @@ async function jbpFill(id){
 
   /* 先把「从哪笔带过来」和写回草稿落定，面板立刻有反馈，不用等模型 */
   JBP.src = e.id;
+  /* 原记录快照：AI 判断 / 手改草稿之后，要靠它比对「这一笔到底被改成什么了」。
+     2026-12-04 踩过：草稿被 AI 按票面重写成另一笔账，src 还挂着旧 id，
+     点「更新」会把一笔 15,891.39 的收入盖成 6,471 的支出。快照就是用来挡这个的。 */
+  JBP.srcSnap = {
+    id: e.id, account_id: e.account_id, date: e.date, dir, amount: amt,
+    party: e.party || '', description: e.description || '', check_no: e.check_no || ''
+  };
   JBP.draft = {
     entry_id: e.id,
     account_id: e.account_id,
@@ -6608,7 +6547,7 @@ function jbpPaintDraft(){
     /* 没带入流水时，也可以直接拿票面内容建一笔新流水 */
     const t = jbpFromTicket();
     if(!t || (!t.amount && !t.party && !t.date)){
-      box.innerHTML = `<div class="jbp-empty">票面还是空的。<br>左边选一条流水带入，或在右侧票面上直接填，然后回到这里点「写入流水」。</div>`;
+      box.innerHTML = `<div class="jbp-empty">票面还是空的。<br>左边选一条流水带入，或在右侧票面上直接填，然后回到这里点「上传流水」。</div>`;
       return;
     }
     box.innerHTML = jbpDraftForm({
@@ -6712,11 +6651,15 @@ async function jbpWrite(){
       <div class="jbc-f"><label>票号</label>
         <input class="inp" data-jbf="check_no" value="${esc(d.check_no || '')}"></div>
     </div>`;
-  const r = await jbConfirm({
-    title: JBP.src ? `确认更新流水 #${JBP.src}？` : '确认写入这笔流水？',
-    html: form + jbcDupList(hits) + (JBP.src ? '<div class="jbc-note">这是更新：会覆盖 #' + JBP.src + ' 原来的内容，不会新增。</div>' : ''),
-    okText: JBP.src ? '确认更新' : '确认写入',
-    extra: hits.length && !JBP.src ? '改为更新那条已有的' : '',
+  const snap = JBP.src ? JBP.srcSnap : null;
+  const confirmP = jbConfirm({
+    title: snap ? `上传流水 · 会覆盖 #${snap.id}` : '上传流水',
+    html: form + jbcDupList(hits)
+      + (snap ? `<div id="jbcOwWrap">${jbcOverwrite(snap, d)}</div>`
+              : (JBP.src ? '<div class="jbc-note">这张票面之前传过，再传会覆盖 #' + JBP.src + ' 原来的内容，不会新增一笔。</div>' : '')),
+    okText: '上传流水',
+    danger: jbpHardDiff(snap, d),
+    extra: hits.length && !JBP.src ? '就用已有那条，别新增' : '',
     collect: box => {
       const g = k => {
         const el = box.querySelector(`[data-jbf="${k}"]`);
@@ -6727,6 +6670,38 @@ async function jbpWrite(){
                description: g('description').trim(), check_no: g('check_no').trim() };
     },
   });
+  /* 确认层里能直接改金额/方向，上面的对照表得跟着变 —— 别让人看着旧值点确认 */
+  let sync = null;
+  if(snap){
+    const wrap = $('#jbcOwWrap');
+    const okBtn = modalBox.querySelector('[data-jbc="ok"]');
+    sync = () => {
+      const g = k => { const el = modalBox.querySelector(`[data-jbf="${k}"]`); return el ? el.value : ''; };
+      const cur = { account_id: +g('account_id') || 0, date: g('date'), dir: g('dir'),
+                    amount: +g('amount') || 0, party: g('party').trim(),
+                    description: g('description').trim(), check_no: g('check_no').trim() };
+      if(wrap) wrap.innerHTML = jbcOverwrite(snap, cur);
+      if(okBtn){
+        const h = jbpHardDiff(snap, cur);
+        okBtn.textContent = '上传流水';
+        okBtn.classList.toggle('danger', h);
+        okBtn.classList.toggle('primary', !h);
+      }
+    };
+    modalBox.addEventListener('input', sync);
+    modalBox.addEventListener('change', sync);
+    sync();
+  }
+  const r = await confirmP;
+  if(sync){
+    modalBox.removeEventListener('input', sync);
+    modalBox.removeEventListener('change', sync);
+  }
+  return jbpFinishWrite(r, d, body, hits);
+}
+
+/* 确认之后真正落库：更新就 PUT，新增就 POST，新建成功的当场绑上 id */
+async function jbpFinishWrite(r, d, body, hits){
   if(r.act === 'cancel') return;
   const nd = r.data || d;
   if(!nd.account_id){ jbpToast('账户没选', true); return; }
@@ -6745,22 +6720,26 @@ async function jbpWrite(){
   if(r.act === 'extra'){
     /* 人判定「就是同一笔」：改成更新那条，不留第二份 */
     JBP.src = hits[0].id;
-    jbpLog(`按你的选择改成更新已有流水 #${JBP.src}`);
+    jbpLog(`按你的选择，上传到已有流水 #${JBP.src}`);
   }
 
   JBP.busy = true;
-  const btn = $('#jbpWriteBtn'); if(btn){ btn.disabled = true; btn.textContent = '保存中…'; }
+  const btn = $('#jbpWriteBtn'); if(btn){ btn.disabled = true; btn.textContent = '上传中…'; }
   try{
     let saved;
     if(JBP.src){
       saved = await jput('/api/entries/' + JBP.src, body);
-      jbpToast('已更新流水 #' + JBP.src);
+      jbpToast('已上传流水 #' + JBP.src);
     }else{
       saved = await jpost('/api/entries', body);
       JBP.src = saved.id;              /* 存完就绑上，后面再改是更新而不是又添一笔 */
-      jbpToast('已新增流水 #' + saved.id);
+      jbpToast('已上传流水 #' + saved.id);
     }
     JBP.draft = Object.assign({}, d, {entry_id: saved.id});
+    /* 快照跟着更新成刚写进去的值：否则再点一次「更新」，对照表还在拿旧值比 */
+    JBP.srcSnap = { id: saved.id, account_id: body.account_id, date: body.date,
+                    dir: nd.dir, amount: nd.amount, party: body.party,
+                    description: body.description, check_no: body.check_no };
     await refreshAfterWrite();
     if(S.view === 'print'){ await jbpLoadList(); jbpPaint(); }
   }catch(e){
@@ -6814,6 +6793,13 @@ async function jbpBook(){
       check_no: r.check_no, project: r.project
     });
     jbpPaint();
+    /* AI 是按当前票面反推的，很可能跟原来绑着的那笔完全不是一回事。
+       不提醒的话人会以为还在「更新同一笔」，照着点确认就把原记录盖了。 */
+    if(JBP.srcSnap && jbpHardDiff(JBP.srcSnap, { dir: r.dir, amount: r.amount })){
+      const dirTx = x => (x === 'in' ? '收入 ' : '支出 ');
+      jbpLog(`票面跟原记录 #${JBP.srcSnap.id} 不是同一笔：原 ${dirTx(JBP.srcSnap.dir)}${fmt(JBP.srcSnap.amount)}，`
+        + `票面是 ${dirTx(r.dir)}${fmt(r.amount)}。现在保存会覆盖原记录，要新增请先点「重置」`, 'bad');
+    }
     const acc = accById(r.account_id);
     jbpToast(`建议记到「${acc ? acc.name : r.account_id}」· ${r.dir === 'in' ? '收入' : '支出'} `
       + `${fmt(r.amount)}（${Math.round((r.confidence || 0) * 100)}% 把握${r.reason ? '，' + r.reason : ''}）`);
@@ -6878,7 +6864,10 @@ function jbpPaint(){
     }
   }
   const btn = $('#jbpWriteBtn');
-  if(btn) btn.textContent = JBP.src ? '更新流水' : '写入流水';
+  if(btn){
+    btn.textContent = '上传流水';                       /* 文案恒定：改票面、AI 重新判断都不换 */
+    btn.title = JBP.src ? '会覆盖已有流水 #' + JBP.src : '存成一笔新流水';
+  }
   jbpPaintSave();
   jbpPaintDraft();
   jbpPaintWhy();
@@ -6910,6 +6899,8 @@ function jbpBindOnce2(){
     if(S.view !== 'print') return;
     if(e.target.id === 'jbpAcc'){ JBP.accId = e.target.value; jbpLoadList(); return; }
     if(e.target.id === 'jbpDir'){ JBP.dir = e.target.value || 'out'; jbpLoadList(); return; }
+    if(e.target.id === 'jbpFrom'){ JBP.from = e.target.value; jbpLoadList(); return; }
+    if(e.target.id === 'jbpTo'){ JBP.to = e.target.value; jbpLoadList(); return; }
     if(e.target.id === 'jbpTpl'){ JBP.tplId = e.target.value; jbpPaint(); return; }
     if(e.target.id === 'jbpAI'){ JBP.useAI = e.target.checked; jbpPaint(); return; }
     if(e.target.dataset.jbp && e.target.tagName === 'SELECT'){
@@ -6934,8 +6925,16 @@ function jbpBindOnce2(){
     if(act === 'jbp-write'){ jbpWrite(); return; }
     if(act === 'jbp-book'){ jbpBook(); return; }
     if(act === 'jbp-save'){ jbpSave(); return; }
+    if(act === 'jbp-month'){
+      const [f, t] = presetRange('thisMonth');
+      JBP.from = f; JBP.to = t;
+      const fi = $('#jbpFrom'), ti = $('#jbpTo');
+      if(fi) fi.value = f; if(ti) ti.value = t;
+      jbpLoadList();
+      return;
+    }
     if(act === 'jbp-reset'){
-      JBP.src = null; JBP.draft = null;
+      JBP.src = null; JBP.draft = null; JBP.srcSnap = null;
       jbpPaint(); jbpLoadList();
       return;
     }

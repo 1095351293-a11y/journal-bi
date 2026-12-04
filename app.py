@@ -791,16 +791,21 @@ def add_entries_batch():
 
     db = get_db()
     ids = []
+    # 支付方式与打印模板：整批一个值（审核弹层顶部选），行内给了就以行内为准
+    pm_default = _pay_method(data.get('pay_method'))
+    tpl_default = str(data.get('print_tpl') or '')
     with _write_lock:
         try:
             for f, one_row in prepared:
                 cur = db.execute(
                     'INSERT INTO entries(account_id,date,check_no,description,party,'
-                    'debit,credit,pending,project,note,created_at) '
-                    'VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                    'debit,credit,pending,project,note,pay_method,print_tpl,created_at) '
+                    'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
                     (f['account_id'], f['date'], f['check_no'], f['description'],
                      f['party'], f['debit'], f['credit'], f['pending'], f['project'],
-                     f['note'], now_iso()))
+                     f['note'],
+                     _pay_method(one_row.get('pay_method') or pm_default),
+                     str(one_row.get('print_tpl') or tpl_default), now_iso()))
                 eid = cur.lastrowid
                 ids.append(eid)
                 items = one_row.get('items') or []

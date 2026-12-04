@@ -1015,7 +1015,15 @@ body.agent-open .agent-fab{opacity:0;pointer-events:none;transform:scale(.8)}
 .jbp-sec{padding:9px 10px;border-bottom:1px solid var(--line);flex:none}
 /* grow 块必须能缩：不给 min-height:0 时 flex 项按内容撑开，草稿区一长就把
    「写入流水」按钮顶出可视区（2026-12-04 实测 950px 屏下按钮全被切掉） */
-.jbp-sec.grow{flex:1 1 auto;min-height:150px;border-bottom:0;display:flex;flex-direction:column}
+.jbp-sec.grow{flex:1 1 auto;min-height:132px;border-bottom:0;display:flex;flex-direction:column}
+/* 纵向预算（2026-12-04 二次修）：② 里多了「保存这张票据」+ 提示条约 64px，
+   固定高度的 ① 列表把 ③ 的两个按钮顶出可视区。改成「① 的列表先缩、②③ 保底」，
+   窗口再小也一定能看见保存/写入按钮，必要时列表自己滚。 */
+.jbp-sec.list{flex:1 1 auto;min-height:186px;display:flex;flex-direction:column}
+.jbp-sec.list .jbp-t,.jbp-sec.list .jbp-tplrow,.jbp-sec.list .jbp-search,.jbp-sec.list .jbp-tip{flex:none}
+.jbp-sec.list .jbp-list{flex:1 1 auto;min-height:92px;max-height:none}
+.jbp-sec.cursec{flex:none}
+.jbp-sec.logw{flex:none}
 .jbp-t{font-size:12px;font-weight:600;color:var(--muted);margin-bottom:6px;display:flex;align-items:center;gap:6px}
 .jbp-tplrow{display:flex;gap:6px;align-items:center;margin-bottom:6px}
 .jbp-tplrow select{flex:1;min-width:0}
@@ -1026,6 +1034,11 @@ body.agent-open .agent-fab{opacity:0;pointer-events:none;transform:scale(.8)}
 /* 方向 + 账户同一行：都是窄下拉，各占一半 */
 .jbp-2sel{display:flex;gap:6px}
 .jbp-2sel select{flex:1;min-width:0}
+/* 日期范围：两个 date 输入挤一行，末位一个「本月」快捷 */
+.jbp-daterow{display:flex;align-items:center;gap:4px}
+.jbp-daterow .inp{flex:1;min-width:0;font-size:11.5px;padding:0 4px}
+.jbp-daterow .btn{flex:none;padding:0 7px;height:28px;font-size:11.5px}
+.jbp-dash{flex:none;color:var(--muted);font-size:11px}
 
 /* 34vh 太贪：850px 屏下会把 ③ 的「写入流水」按钮挤出可视区，压到 26vh 封顶 240px */
 .jbp-list{max-height:min(26vh,240px);overflow:auto;border:1px solid var(--line);border-radius:8px;background:#fff}
@@ -1151,6 +1164,7 @@ body.agent-open .agent-fab{opacity:0;pointer-events:none;transform:scale(.8)}
 .aib-chk{display:inline-flex;align-items:center;gap:4px;cursor:pointer}
 .aib-sum b{font-variant-numeric:tabular-nums;color:var(--blue)}
 .aib-pg{margin-left:auto;display:inline-flex;align-items:center;gap:6px}
+.aib-pm{margin-left:auto;display:inline-flex;align-items:center;gap:6px;color:var(--muted)}
 .aib-pgn{font-variant-numeric:tabular-nums;color:var(--muted);min-width:52px;text-align:center}
 .aib-body{flex:1;min-height:0;overflow:auto;padding:0 16px 8px}
 .aib-tr{display:grid;grid-template-columns:26px 118px 1.5fr 1.1fr 74px 106px 120px;
@@ -1181,7 +1195,7 @@ body.agent-open .agent-fab{opacity:0;pointer-events:none;transform:scale(.8)}
 /* 过程记录：点一次流水，AI 走了哪几步都留在面板上（不再靠一闪而过的提示） */
 #jbpWhy{font-weight:400;color:var(--muted);font-size:11.5px;max-width:190px;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.jbp-log{max-height:148px;overflow:auto;border:1px solid var(--line);border-radius:8px;
+.jbp-log{max-height:min(13vh,118px);overflow:auto;border:1px solid var(--line);border-radius:8px;
   background:#fff;padding:4px 7px;font-size:11.5px;line-height:1.55}
 .jbp-log-l{display:flex;gap:5px;padding:1.5px 0;border-bottom:1px dashed #f1f5f9}
 .jbp-log-l:last-child{border-bottom:0}
@@ -1240,3 +1254,7 @@ body.agent-open .agent-fab{opacity:0;pointer-events:none;transform:scale(.8)}
 .jbc-pick input{margin-top:2px}
 .jbc-pick-b{font-size:12.5px;font-weight:600;word-break:break-word}
 .jbc-pick-c{grid-column:2;font-size:11px;color:var(--muted);word-break:break-word}
+
+/* 审核弹层：支付方式下拉 + 疑似重复计数 */
+.aib-pm .inp{width:112px;padding:3px 6px;font-size:12.5px}
+.aib-dupn{font-style:normal;color:#b45309}
