@@ -41,3 +41,6 @@ desktop.ini
 .screenshots/
 .backup*/
 node_modules/
+
+# 测试依赖（cd tools && npm i 自己装）
+tools/node_modules/
