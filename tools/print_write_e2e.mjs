@@ -16,6 +16,19 @@ const BASE = process.env.JB_BASE || 'http://127.0.0.1:8766';
 const EDGE = process.env.JB_EDGE || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
 const SHOT = fileURLToPath(new URL('./_write_shot.png', import.meta.url));
 
+/* 硬闸门：这个脚本会真的往库里写流水（金额 987654.32、摘要带「确认层」）。
+   默认端口就是正式库，一旦有人把 JB_BASE 指过去就会污染真账。
+   所以只要目标不是隔离端口，就必须显式带 JB_ALLOW_REAL=1 才肯跑。 */
+const _port = (() => { try { return new URL(BASE).port || '80'; } catch { return ''; } })();
+const SAFE_PORTS = ['8766', '8767', '8768', '8769'];
+if (!SAFE_PORTS.includes(_port) && process.env.JB_ALLOW_REAL !== '1') {
+  console.error(`\n拒绝执行：目标 ${BASE} 看起来不是隔离实例。`);
+  console.error(`本脚本会写入真实流水（987654.32 / 确认层测试），不能打正式库。`);
+  console.error(`  · 正常用法：JOURNAL_DATA_DIR=<副本> JOURNAL_PORT=8766 NO_BROWSER=1 python app.py`);
+  console.error(`  · 确实要打这个地址，加 JB_ALLOW_REAL=1\n`);
+  process.exit(2);
+}
+
 const dbFile = process.env.JB_DB || '';
 let pass = true;
 const say = (ok, msg) => { console.log(`${ok ? '  ✓' : '  ✗'} ${msg}`); if (!ok) pass = false; };

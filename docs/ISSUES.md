@@ -786,3 +786,24 @@
   断言：点写入不立即发请求 → 确认层 7 字段可改 → 改金额/摘要后确认 → 库里是**改后**的值且没留旧值 → 同内容再写一次会提示疑似并给「改为更新」。当前 **PASS**。
 - **涉及**：`app.py`（`_sim/_score_dup/_dup_hits`、`/api/entries/dup-check`）、`static/app.js`（`jbConfirm/jbcDupList/jbpWrite/doSave`）、`static/style.css`（`.jbc-*`、`.aib-tr.dup`）、`tools/print_write_e2e.mjs`
 - **提交**：本次
+
+---
+
+### 22. 仓库里没有数据文件，但有两处「能造出假数据」的地方，加了闸门
+
+- **背景**：用户问「推上去的有没有真实数据 / 有没有虚假数据」。核查结论：`data/` 在远端只有 `.gitkeep`，全历史也只出现过这一个文件；真实库（6 家公司 / 29 账户 / 1860 笔）查「示例/演示/测试/确认层」字样全部 0 命中。**但代码里有两处能造出假数据，都有误伤真库的可能**，一并收紧：
+- **① `tools/gen_demo_data.py`**（公开仓库的演示数据生成器，虚构公司「示例贸易/示例科技/示例工程」）
+  - 默认行为安全：`journal.db` 已存在就跳过；
+  - 但 `--force` 原来是 `os.remove(DB_PATH)` **直接删真库**。改成先 `shutil.move` 到 `data/backups/demo_overwrite_<时间戳>/journal.db` 再重建，并打印备份路径。空文件才直接删。
+- **② `tools/print_write_e2e.mjs`**（写入确认层回归，会**真写流水**：金额 987654.32、摘要带「确认层」）
+  - 原来是 `JB_BASE` 默认 8766、但**没有任何硬闸门**——谁把 `JB_BASE` 指向 8765 就直接往真账里写测试流水。
+  - 加白名单：目标端口不在 `8766/8767/8768/8769` 且没设 `JB_ALLOW_REAL=1` 时，打印提示并 `exit 2`。
+- **验证**：
+  ```
+  JB_BASE=http://127.0.0.1:8765 node tools/print_write_e2e.mjs   # → 拒绝执行，退出码 2
+  JOURNAL_DATA_DIR=<临时> python tools/gen_demo_data.py --force   # → 先备份到 backups/demo_overwrite_<ts>/
+  ```
+  两条都实测通过；真实库里 `确认层/987654/示例/演示` 字样 0 命中，无残留。
+- **说明**：`print_seed/templates.json` 是另一回事——5 套**空模板骨架**（字段 8~45 个，预填值 0，记录 `values:{}`），只有版式没有内容，属于正常种子资源；`static/print-assets/*.jpg` 是空白票纸底图，不含公司名与账号。
+- **涉及**：`tools/gen_demo_data.py`、`tools/print_write_e2e.mjs`、`docs/ISSUES.md`
+- **提交**：本次

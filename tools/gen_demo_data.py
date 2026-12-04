@@ -260,7 +260,16 @@ def main():
     os.makedirs(DATA_DIR, exist_ok=True)
     os.makedirs(os.path.join(DATA_DIR, 'uploads'), exist_ok=True)
     if os.path.exists(DB_PATH):
-        os.remove(DB_PATH)
+        # --force 别直接删：真实库万一点错就没了。先挪进 backups 再重建。
+        if os.path.getsize(DB_PATH) > 0:
+            import shutil
+            stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+            bak_dir = os.path.join(DATA_DIR, 'backups', 'demo_overwrite_' + stamp)
+            os.makedirs(bak_dir, exist_ok=True)
+            shutil.move(DB_PATH, os.path.join(bak_dir, 'journal.db'))
+            print(f'原有库已备份到 {bak_dir}（不是删除）')
+        else:
+            os.remove(DB_PATH)
 
     con = sqlite3.connect(DB_PATH)
     try:
