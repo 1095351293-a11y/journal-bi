@@ -907,3 +907,47 @@
 **验证**：隔离实例 8766 + Edge headless——选「汇款」自动挑「华人银行汇款单」并出 15 个手填栏；填 2 栏后提示「已自动保存」；重开弹窗带出这 2 栏；另一家公司为空；
 选文件后按钮变「发送给 AI 识别（1 个文件）」且未开始识别；`pay_method` 传非法值被清空；打印页点带 `print_tpl` 的流水自动切到「中银汇款单」，规则填 6 栏 + 补公司资料 3 栏，无 console 报错
 **提交**：本次
+
+### 27. 汇款单要填的栏位太多；汇款人/收款人没有档案，每笔重敲；票面同名栏只填得上一处
+
+**现象**
+- 新增流水选「汇款」后，弹窗一次甩出 15 个手填栏（参考号、电滙勾选、71A OUR、服务费、收款人地址…），大半用不上
+- 汇款人地址、收款人地址、收款账号、收款银行、银行地址、SWIFT 这些每笔都要重敲一遍，同一家公司反复填
+- 华人银行汇款单的「请扣除账户」「手续费扣款账户」在票面有两处（客户联 + 银行联），打印时只填得上第一处
+- 华人单「匯款人地址①」其实落在「按賬戶留存地址」勾选框上（值一直是 ✔），却被当成地址栏
+- 中银汇款单「收款人地区」的 map 配成了 `party`，会把收款人名字印进地区栏
+
+**原因**
+- `tpl-fields` 只按「map 为空或 '-'」机械列出全部非联动栏位，没有白名单
+- 票面这些栏位在库里没有任何地方存，只能每次手填；公司级 `pay_profiles.json` 又会把上一次填的收款人资料带到下一笔，串数据
+- 编辑器 `setValues` 内部走 `name2id(字段名→id)`，同名字段只能命中第一个；按 id 传会被 `remapValues` 静默丢弃
+- 栏位坐标是早期手工摆的，没对过底图线位
+
+**解决**
+- **白名单**：`print_tpl.DEFAULT_PAY_FIELDS`（可被 `data/print/pay_fields.json` 覆盖）按模板 id 指定要出的栏位 + 显示名；配了白名单的模板只出这些（带 map 的也出），没配的退回老口径。华人单 15 → 13 栏、中银单 12 → 14 栏（但全是收款方/汇款方资料，不再有勾选框和参考号）
+- **汇款人 / 收款人档案库**（新模块 `payee.py`）
+  - 表 `payees(kind=remitter|beneficiary, company_id, name, address1/2, account, tel, bank, bank_address1/2, swift, city, country, bank_country, note)`
+  - 路由 `GET/POST /api/payees`、`PUT/DELETE /api/payees/<id>`；POST 同 `kind+company_id+name` 已存在就整份覆盖
+  - `payee.slot_of(field)` 按字段名关键词判这栏归哪一方的哪个槽位（`PROFILE_ONLY` 先排除手续费/服务费这类）
+  - `GET /api/print/payee-fill?tpl_id=&remitter_id=&beneficiary_id=` 把档案翻成 `{字段id: 值}`，弹窗和打印页共用同一套
+  - `get_payee(pid, kind)` 强制校验 kind —— 两方 id 是同一张表混着发的，不校验会把汇款人当收款人用（已踩过）
+- **流水挂档案**：`entries` 加 `remitter_id` / `beneficiary_id`（`_migrate`），`add_entry`/`upd_entry` 都写。
+  打印时优先级：规则 → 公司资料 → **档案**（档案是「这一笔」的，压过公司级最后一次填的）
+- **弹窗**：汇款人 / 收款人两个 `datalist` 输入框 + 「存入档案」按钮；选中档案整组带出，收款人名字同步到「对方单位」；
+  表单按「汇款方（存档案）/ 收款方（存档案）/ 其它（按公司记住）」分三组；**提交记账时自动建档或更新档案**
+  （`window.__entPaySync`），不落档案的话这些栏位一关弹窗就丢
+- **同名栏都填**：编辑器新增 `setValuesById` op（按字段 id 逐个赋值），桥 `applyFill` 先按名字 `setValues` 再按 id 补一遍
+- **票面栏位整理**（`tools/fix_remit_addr_fields.py`，坐标用 PIL 扫底图暗线量出来的，不是肉眼估）：
+  华人单地址框 157.87~169.08mm，补「匯款人地址1 / 匯款人地址2」两行；原「匯款人地址①」改名
+  「按賬戶留存地址（勾選）」并留在勾选框上（方块实测 x 27.14~30.39 / y 153.55~156.66，原位是对的）；
+  中银单「匯款人地址」格被「按賬戶留存地址」提示占满，没空白可写，不加栏位；中银单「收款人地区」map 改 `-`
+- **自动建档**（`tools/seed_payees.py`）：从模板记录里已填的票面资料 + 本票「抬頭人」建了 6 个汇款人、6 个收款人；
+  流水里的 `party` 混着「员工报销/工资/个人名」，默认不灌（`--with-parties` 才灌）
+
+**涉及**：`payee.py`（新）、`app.py`、`print_tpl.py`、`static/app.js`、`static/style.css`、`static/index.html`、
+`static/print/editor.html`、`static/print/jb-bridge.js`、`tools/seed_payees.py`、`tools/fix_remit_addr_fields.py`（版本 2.22.0）
+**验证**：隔离实例 8766 + Edge headless——选「汇款」自动挑「华人银行汇款单」出 13 栏分三组；选汇款人/收款人档案后
+11 栏自动带出、对方单位同步、隐藏 id 正确；手填新收款人直接提交 → 自动建档且流水带上 `beneficiary_id`；
+打印页点该流水：规则 6 栏 + 公司资料 2 栏 + 档案 11 栏，两处「请扣除账户」都填上；渲染截图确认 ✔ 落在勾选框内、
+地址两行落在地址框内不重叠；错配 id（把汇款人 id 当收款人）返回空；正式服务 8765 只读复核通过
+**提交**：本次

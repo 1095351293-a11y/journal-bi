@@ -24,6 +24,14 @@
   button.danger-ghost{background:#fff;color:#dc2626;border:1px solid #fecaca;}
   button.danger-ghost:hover{background:#fef2f2;border-color:#fca5a5;}
   button.sm{height:24px;padding:0 8px;font-size:12px;}
+  /* 「保存票据」：绿底，未保存时呼吸提示。整条工具栏里唯一一个绿按钮，扫一眼就能找到 */
+  button.save-rec{background:#16a34a;color:#fff;border:1px solid #15803d;font-weight:700;height:28px;}
+  button.save-rec:hover{background:#15803d;}
+  button.save-rec.dirty{animation:saveRecPulse 1.7s ease-in-out infinite;}
+  @keyframes saveRecPulse{
+    0%,100%{box-shadow:0 0 0 0 rgba(22,163,74,.55);}
+    50%{box-shadow:0 0 0 5px rgba(22,163,74,0);}
+  }
 
   /* 画布优先：只有一条细细的悬浮工具条压在画布上方，不占用画布空间 */
   #topDock{position:fixed;left:8px;right:8px;top:6px;z-index:200;background:rgba(255,255,255,.95);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);border:1px solid #dde5f0;border-radius:10px;box-shadow:0 4px 16px rgba(15,23,42,.10);}
@@ -251,6 +259,7 @@
     <button class="ghost sm" id="recNew" title="新增空白记录">＋</button>
     <button class="ghost sm" id="recDup" title="复制当前记录">复制</button>
     <button class="danger-ghost sm" id="recDel" title="删除当前记录">✕</button>
+    <button class="save-rec" id="recSave" title="把当前这张票据存到服务器（不点保存，刷新就没了）">保存票据</button>
     <div class="bar-sep"></div>
     <button class="tool-btn" id="addTextBtn" title="点一下，然后在底图上点哪里就在哪里建文字框；也可以直接双击底图空白处">＋ 文字框</button>
     <button class="tool-btn" id="addCheckBtn" title="点一下，然后在底图上点哪里就在哪里放勾选框 ✔">＋ 勾选</button>
@@ -676,6 +685,7 @@
     recNew:document.getElementById('recNew'),
     recDup:document.getElementById('recDup'),
     recDel:document.getElementById('recDel'),
+    recSave:document.getElementById('recSave'),
     tplSel:document.getElementById('tplSel'),
     tplName:document.getElementById('tplName'),
     tplUpload:document.getElementById('tplUpload'),
@@ -1882,6 +1892,14 @@
   els.recNew.addEventListener('click', function(){ addRecord(false); });
   els.recDup.addEventListener('click', function(){ addRecord(true); });
   els.recDel.addEventListener('click', function(){ deleteRecord(); });
+  /* 「保存票据」：并入日记账后由 jb-bridge 的 save 接手（存本地 + 推服务端），
+     单开这个 html 时退化成原来的 saveState() */
+  if(els.recSave) els.recSave.addEventListener('click', function(){
+    if(window.__JB__ && window.__JB__.save){ window.__JB__.save(); return; }
+    saveState();
+    var st = document.getElementById('saveStatus');
+    if(st) st.innerHTML = '<span style="color:#15803d">✓ 已保存</span>';
+  });
 
   /* ---- 模板切换 / 上传 / 导出导入 UI ---- */
   function renderTemplateUI(){
@@ -3635,15 +3653,26 @@
         commit(t, i);
         return {deleted: f.name};
       },
-      /* 新增记录。values 按字段名给值（自动大写字段给数字原文） */
+      /* 新增记录。values 按字段名给值（自动大写字段给数字原文）
+         2026-12-04 修：以前只 push 进数组、不改 active，外层「点流水 → 新建记录 → 填值」
+         结果全填到原来那条上（用户看到的「把记录 12 覆盖了」）。push 完必须把
+         active 指到新记录，commit 里的 applyTemplate 才会照新记录重画。 */
       addRecord: function(p){
         var i = needTpl(p && p.tpl);
         var t = begin(p && p.tpl);
         var m = name2id(t.fields);
-        var rec = {name:(p && p.name) ? p.name : ('记录 ' + (t.records.length + 1)), values: remapValues(p && p.values, m)};
+        var rec = {name:(p && p.name) ? String(p.name) : ('记录 ' + (t.records.length + 1)), values: remapValues(p && p.values, m)};
         t.records.push(rec);
+        t.active = t.records.length - 1;
         commit(t, i);
-        return {index: t.records.length - 1, name: rec.name};
+        return {index: t.active, name: rec.name};
+      },
+      /* 立刻落盘（服务端同步由 __JB__.dirty 接手）。外层「保存这张票据」按钮调它，
+         不点保存就一直只在内存里，刷新即丢 —— 见 jb-bridge.js 的 holdSync。 */
+      save: function(){
+        var ok = saveState();
+        var r = records[active] || {};
+        return {ok: (ok !== false), active: active, name: r.name || ''};
       },
       /* 修改记录名称/内容 */
       updateRecord: function(p){
@@ -3685,6 +3714,21 @@
       /* 设置单个字段值 */
       setValue: function(p){
         return ops.setValues({tpl: p && p.tpl, values: (function(o){ o[p.field] = p.value; return o; })({})});
+      },
+      /* 按字段 id 赋值。setValues 走「字段名」，同名字段（客户联/银行联两处同名栏）
+         只会填到第一个；这里按 id 逐个填，两处都能拿到值。 */
+      setValuesById: function(p){
+        var i = needTpl(p && p.tpl);
+        var t = begin(p && p.tpl);
+        var ok = {};
+        t.fields.forEach(function(f){ ok[f.id] = 1; });
+        var v = {};
+        Object.keys((p && p.values) || {}).forEach(function(k){ if(ok[k]) v[k] = p.values[k]; });
+        var rec = t.records[t.active];
+        rec.values = Object.assign({}, rec.values, v);
+        applyValueMap(t.fields, v);
+        commit(t, i);
+        return rec.values;
       },
       /* 换底图：只替换底图，字段坐标 / 记录 / 纸型全部不动（文字位置不变） */
       setBg: function(p){
@@ -3849,6 +3893,6 @@
   })();
 })();
 </script>
-<script src="jb-bridge.js?v=2.19.6"></script>
+<script src="jb-bridge.js?v=2.22.0"></script>
 </body>
 </html>

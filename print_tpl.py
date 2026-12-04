@@ -794,6 +794,80 @@ def _unknown_names(tpl, values):
 # 下次新增流水选到同一个模板就直接带出来。放在 data/print/ 下，不入 git。
 
 PAY_PROFILE_PATH = os.path.join(PRINT_DIR, 'pay_profiles.json')
+PAY_FIELDS_PATH = os.path.join(PRINT_DIR, 'pay_fields.json')
+
+# 「新增流水」弹窗里要让用户填哪些栏位。默认按模板 id 配白名单：
+# 配了的模板只出白名单里的栏位（不管它有没有 map —— 白名单里带 map 的照样出，
+# 填的值在打印时会盖掉规则填的）；没配的模板退回老口径（map 空或 '-' 的全出）。
+# 想改不用动代码：往 data/print/pay_fields.json 写同结构的字典即可覆盖。
+# 条目里的 name 是模板里的字段名（繁体/简体照抄），label 是表单上显示的名字。
+# 归哪一方档案（汇款人/收款人）不用在这儿写，由 payee.slot_of() 按字段名判。
+DEFAULT_PAY_FIELDS = {
+    'tmwbhxefvu92ae': [            # 华人银行汇款单
+        {'name': '50 匯款人', 'label': '汇款人'},
+        {'name': '匯款人地址1', 'label': '汇款人地址1'},
+        {'name': '匯款人地址2', 'label': '汇款人地址2'},
+        {'name': '匯款人電話', 'label': '汇款人电话'},
+        {'name': '请扣除账户', 'label': '扣款账号'},
+        {'name': '手续费扣款账户', 'label': '手续费扣款账号'},
+        {'name': '59 收款人姓名', 'label': '收款人'},
+        {'name': '59 收款人賬號', 'label': '收款账号'},
+        {'name': '59 收款人地址①', 'label': '收款人地址1'},
+        {'name': '收款人地址2', 'label': '收款人地址2'},
+        {'name': '57 收款銀行', 'label': '银行'},
+        {'name': '57 銀行地址', 'label': '银行地址'},
+        {'name': 'swift', 'label': 'swift'},
+    ],
+    'tmwvqb53k4lbp5': [            # 中银汇款单（票面「匯款人地址」格被提示占满，地址不印）
+        {'name': '汇款人', 'label': '汇款人'},
+        {'name': '付款账号', 'label': '扣款账号'},
+        {'name': '手续费扣款账号', 'label': '手续费扣款账号'},
+        {'name': '收款人', 'label': '收款人'},
+        {'name': '收款账号', 'label': '收款账号'},
+        {'name': '收款人 地址1', 'label': '收款人地址1'},
+        {'name': '收款人 地址2', 'label': '收款人地址2'},
+        {'name': '收款人城市', 'label': '收款人城市'},
+        {'name': '收款人地区', 'label': '收款人国家/地区'},
+        {'name': '收款银行', 'label': '银行'},
+        {'name': '收款银行地址1', 'label': '银行地址1'},
+        {'name': '收款银行地址2', 'label': '银行地址2'},
+        {'name': '国家', 'label': '银行国家'},
+        {'name': 'swift', 'label': 'swift'},
+    ],
+}
+
+
+def _load_pay_fields():
+    """白名单配置：内置默认 + data/print/pay_fields.json 覆盖（按模板 id 整份替换）。"""
+    cfg = {k: list(v) for k, v in DEFAULT_PAY_FIELDS.items()}
+    try:
+        with open(PAY_FIELDS_PATH, encoding='utf-8') as fh:
+            d = json.load(fh)
+        if isinstance(d, dict):
+            for k, v in d.items():
+                if isinstance(v, list):
+                    cfg[str(k)] = v
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        print('[print] 支付栏位白名单读取失败，用内置默认', e)
+    return cfg
+
+
+def _group_by_name(fields):
+    """同名字段合并成一项（票面常有「客户联 + 银行联」两处同名栏），
+    表单只出一个输入框，存的时候展开写进每个 id。"""
+    out, idx = [], {}
+    for f in fields:
+        nm = str(f.get('name') or '')
+        if nm in idx:
+            out[idx[nm]]['ids'].append(f['id'])
+            continue
+        idx[nm] = len(out)
+        out.append({'id': f['id'], 'ids': [f['id']], 'name': nm,
+                    'size': f.get('size'), 'kind': f.get('kind') or ''})
+    return out
+
 
 
 def _load_pay_profiles():
@@ -851,21 +925,85 @@ def pay_profile_put():
 
 @bp.get('/tpl-fields/<tid>')
 def tpl_fields(tid):
-    """给「新增流水」弹窗用：这套模板哪些栏位必须手填（流水里没有、规则也带不出来）。
-    只回 name/id/map/auto，字段坐标什么的用不上。"""
+    """给「新增流水」弹窗用：这套模板要用户补填哪些栏位。
+
+    - 配了白名单（DEFAULT_PAY_FIELDS / data/print/pay_fields.json）：只出白名单里的，
+      顺序按白名单走；带 map 的栏位也出（用户填的值打印时会盖掉规则值）
+    - 没配：退回老口径 —— map 为空或 '-' 且不是自动大写/小写金额的栏位
+
+    manual 里同名字段合并成一项，ids 是这套模板里所有同名字段的 id。
+    每项还带 kind/slot/store：kind=remitter|beneficiary 且 slot 是档案槽位，
+    store=payee 表示这栏归档案（不按公司存），store=profile 表示按公司存。
+    """
+    import payee
     t = load(tid)
     if not t:
         return jsonify({'ok': False, 'error': '模板不存在'}), 404
-    manual = [f for f in t['fields']
-              if not (f.get('map') or '') or f.get('map') == '-']
-    manual = [f for f in manual if not (f.get('auto') or '')]
+
+    def decorate(items):
+        for g in items:
+            kind, slot = payee.slot_of({'name': g['name']})
+            g['kind'] = kind
+            g['slot'] = slot
+            g['store'] = 'payee' if kind else 'profile'
+            g.setdefault('label', g['name'])
+        return items
+
+    cfg = _load_pay_fields().get(t['id'])
+    if cfg:
+        by_name = {}
+        for f in t['fields']:
+            by_name.setdefault(str(f.get('name') or ''), []).append(f)
+        manual, missing = [], []
+        for item in cfg:
+            if isinstance(item, str):
+                item = {'name': item}
+            nm = str(item.get('name') or '')
+            hit = by_name.get(nm)
+            if not hit:
+                missing.append(nm)
+                continue
+            g = _group_by_name(hit)[0]
+            g['label'] = str(item.get('label') or nm)
+            manual.append(g)
+        return jsonify({
+            'ok': True, 'id': t['id'], 'name': t['name'], 'mode': 'whitelist',
+            'manual': decorate(manual), 'missing': missing,
+            'linked': [f['name'] for f in t['fields']
+                       if (f.get('map') or '') and f.get('map') != '-'],
+        })
+
+    raw = [f for f in t['fields']
+           if not (f.get('map') or '') or f.get('map') == '-']
+    raw = [f for f in raw if not (f.get('auto') or '')]
     return jsonify({
-        'ok': True,
-        'id': t['id'], 'name': t['name'],
-        'manual': [{'id': f['id'], 'name': f['name'],
-                    'size': f.get('size'), 'kind': f.get('kind') or ''} for f in manual],
+        'ok': True, 'id': t['id'], 'name': t['name'], 'mode': 'auto',
+        'manual': decorate(_group_by_name(raw)), 'missing': [],
         'linked': [f['name'] for f in t['fields']
                    if (f.get('map') or '') and f.get('map') != '-'],
+    })
+
+
+@bp.get('/payee-fill')
+def payee_fill():
+    """按档案把票面栏位填上：?tpl_id=&remitter_id=&beneficiary_id=
+
+    返回 {values:{字段id:值}, slots:[{id,name,kind,slot,store}]}。
+    前端「新增流水」弹窗和票据打印页都用它，保证两边填出来一模一样。
+    """
+    import payee
+    tid = str(request.args.get('tpl_id') or '').strip()
+    t = load(tid) if tid else None
+    if not t:
+        return jsonify({'ok': False, 'error': '模板不存在'}), 404
+    rem = payee.get_payee(request.args.get('remitter_id'), 'remitter')
+    ben = payee.get_payee(request.args.get('beneficiary_id'), 'beneficiary')
+    return jsonify({
+        'ok': True,
+        'tpl_id': t['id'], 'tpl_name': t['name'],
+        'values': payee.values_from(t['fields'], rem, ben),
+        'slots': payee.slots_for(t['fields']),
+        'remitter': rem, 'beneficiary': ben,
     })
 
 

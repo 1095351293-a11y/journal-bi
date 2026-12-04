@@ -1023,6 +1023,9 @@ body.agent-open .agent-fab{opacity:0;pointer-events:none;transform:scale(.8)}
 /* 306px 侧栏塞两栏太窄，搜索框只剩 170px、账户名也显示不全 → 各占一行 */
 .jbp-search{display:flex;flex-direction:column;gap:6px;margin-bottom:6px}
 .jbp-search .inp{width:100%;min-width:0}
+/* 方向 + 账户同一行：都是窄下拉，各占一半 */
+.jbp-2sel{display:flex;gap:6px}
+.jbp-2sel select{flex:1;min-width:0}
 
 /* 34vh 太贪：850px 屏下会把 ③ 的「写入流水」按钮挤出可视区，压到 26vh 封顶 240px */
 .jbp-list{max-height:min(26vh,240px);overflow:auto;border:1px solid var(--line);border-radius:8px;background:#fff}
@@ -1047,11 +1050,32 @@ body.agent-open .agent-fab{opacity:0;pointer-events:none;transform:scale(.8)}
 .jbp-empty{padding:16px 10px;text-align:center;color:var(--muted);font-size:12px;line-height:1.7}
 
 .jbp-cur{font-size:12.5px}
-.jbp-cur-t{font-weight:600}
+.jbp-cur-t{font-weight:600;display:flex;align-items:center;gap:6px}
 .jbp-cur-r{color:var(--muted);font-size:11.5px;margin-top:1px}
 .jbp-cur-v{display:flex;justify-content:space-between;align-items:baseline;margin-top:5px;gap:8px}
 .jbp-cur-v b{font-variant-numeric:tabular-nums;color:var(--blue)}
 .jbp-cur-p{font-size:12px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 未保存徽标：记录只活在 iframe 里、还没进服务端时挂在这儿 */
+.jbp-unsaved{flex:none;font-size:10.5px;font-weight:600;color:#b45309;background:#fffbeb;
+  border:1px solid #fde68a;border-radius:4px;padding:0 5px;line-height:16px}
+
+/* 「保存这张票据」：306px 侧栏里最大的那颗按钮，未保存时绿底呼吸，
+   以前记录是随点随存，人不知道该按什么才算存过（2026-12-04 用户要求显眼） */
+.jbp-save{width:100%;margin-top:8px;height:38px;font-size:14px;font-weight:600;
+  justify-content:center;gap:6px;padding:0 10px}
+.jbp-save.dirty{background:var(--green);border-color:var(--green);
+  animation:jbpPulse 1.8s ease-in-out infinite}
+.jbp-save.dirty:hover{filter:brightness(.94)}
+.jbp-save.busy{opacity:.7}
+.jbp-save:disabled{opacity:.55;cursor:not-allowed;animation:none}
+@keyframes jbpPulse{
+  0%,100%{box-shadow:0 0 0 0 rgba(5,150,105,.30)}
+  50%{box-shadow:0 0 0 6px rgba(5,150,105,0)}
+}
+.jbp-savehint{font-size:11.5px;line-height:1.55;color:var(--muted);margin-top:5px;word-break:break-word}
+.jbp-savehint.warn{color:#b45309;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:4px 6px}
+.jbp-tip{font-size:11.5px;line-height:1.6;color:var(--muted);margin-top:6px}
+.jbp-tip b{color:var(--text)}
 
 .jbp-draft{flex:1;min-height:0;overflow:auto}
 .jbp-f{display:flex;flex-direction:column;gap:2px;margin-bottom:5px}
@@ -1093,7 +1117,15 @@ body.agent-open .agent-fab{opacity:0;pointer-events:none;transform:scale(.8)}
 .pay-f{display:flex;flex-direction:column;gap:3px;min-width:0}
 .pay-f label{font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pay-f .inp{width:100%}
-@media (max-width:820px){ .pay-fields{grid-template-columns:1fr} }
+.pay-grp{grid-column:1/-1;font-size:12px;font-weight:600;color:var(--text);padding:4px 0 1px;border-top:1px dashed var(--line);margin-top:2px}
+.pay-grp:first-child{border-top:none;margin-top:0}
+.pay-pick{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 10px;margin-top:6px}
+.pay-pick-col{display:flex;flex-direction:column;gap:3px;min-width:0}
+.pay-pick-col>label{font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pay-pick-row{display:flex;gap:6px;min-width:0}
+.pay-pick-row .inp{flex:1;min-width:0}
+.pay-pick-row .btn{flex:0 0 auto;white-space:nowrap}
+@media (max-width:820px){ .pay-fields,.pay-pick{grid-template-columns:1fr} }
 .ai-warn{color:#b45309}
 .ai-items{margin-top:8px;border:1px solid var(--line);border-radius:8px;background:#fff;overflow:hidden}
 .ai-item-head{padding:6px 10px;font-size:12px;color:var(--muted);background:#f8fafc;border-bottom:1px solid var(--line)}

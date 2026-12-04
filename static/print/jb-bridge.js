@@ -20,6 +20,17 @@
   var lastSync = '';
   var ready = false;
 
+  /* ---- 票据草稿 ----
+     点一条流水 = 在模板里新建一条记录（名字取摘要），但**不往服务端落盘**，
+     等人在左边点「保存这张票据」才存。以前 jb-fill 直接 setValues 当前记录，
+     用户选中的「记录 12」当场被覆盖 —— 这才是真正的投诉点。
+     holdSync 只拦服务端同步；localStorage 照旧写（编辑器自己的自动保存不能瞎，
+     桥接层也靠它兜住拖动字段这类改动）。刷新页面时 jb-bridge 会用服务端覆盖本地，
+     所以「没保存的草稿刷新就没了」这件事是自洽的。 */
+  var holdSync = false;
+  var draft = { idx:-1, name:'', tplId:'' };
+  var heldIds = {};               /* 草稿期被拦下的模板 id（保存时一并补推，别丢改过的别的模板） */
+
   function parent(){ try{ return window.parent !== window ? window.parent : null; }catch(e){ return null; } }
   function toParent(msg){ var p = parent(); if(p){ try{ p.postMessage(msg, '*'); }catch(e){} } }
   function toast(msg){ if(window.TPLAgent && TPLAgent.toast) {} }
@@ -112,6 +123,7 @@
        赶在 fetch 返回前进了 pending，flush 之后就成了服务端上第二份「默认支票」。
        同名去重只能遮住界面，文件却越堆越多。 */
     if(booting || mute || !t || !t.id) return;
+    if(holdSync){ heldIds[t.id] = 1; return; }   /* 草稿期一律不推服务端，等「保存票据」再一并推 */
     pending[t.id] = JSON.parse(JSON.stringify(t));
     clearTimeout(timer);
     timer = setTimeout(flush, 700);
@@ -143,7 +155,9 @@
     if(s) toParent({ type:'jb-state', state:s });
   }
 
-  window.__JB__ = { dirty: dirty, deleted: deleted, state: state, mute: function(v){ mute = !!v; }, flush: flush };
+  window.__JB__ = { dirty: dirty, deleted: deleted, state: state, mute: function(v){ mute = !!v; }, flush: flush,
+                    save: saveNow, dropDraft: dropDraft,
+                    holding: function(){ return holdSync; } };
 
   /* ---- 载入服务端模板（服务端为空就沿用编辑器自带的 6 套内置模板） ----
      注意：失败必须往外抛，不能在这里吞掉 —— 以前 catch 里直接 return -1，
@@ -221,13 +235,77 @@
     if(snap) snap.fields.forEach(function(f){ m[f.id] = f.name; });
     return m;
   }
+  /* ---- 草稿：建一条、丢一条 ---- */
+  function markDirty(on){
+    try{
+      var b = document.getElementById('recSave');
+      if(b){
+        b.classList.toggle('dirty', !!on);
+        b.textContent = on ? '保存票据 •' : '保存票据';
+        b.title = on ? '这张票据还没保存，点这里存到服务器' : '把当前这张票据存到服务器（不点保存，刷新就没了）';
+      }
+    }catch(e){}
+  }
+  /* 丢掉上一条没保存的草稿记录。只删「名字还对得上」的那条 ——
+     用户中途改过名或手动删过记录时，宁可留着也不误删正经票据。 */
+  function dropDraft(){
+    if(draft.idx < 0){ return; }
+    var idx = draft.idx, nm = draft.name, tid = draft.tplId;
+    draft.idx = -1; draft.name = ''; draft.tplId = '';
+    try{
+      var snap = window.__JB_READ__ ? window.__JB_READ__() : null;
+      if(!snap || !snap.records || snap.records.length <= 1) return;
+      if(tid && snap.tplId && tid !== snap.tplId) return;     /* 已经切到别的模板了，别乱删 */
+      var r = snap.records[idx];
+      if(!r || String(r.name) !== String(nm)) return;
+      window.TPLAgent.exec([{ op:'deleteRecord', tpl: snap.tplId, record: idx }]);
+      toParent({ type:'jb-draft', unsaved:false, dropped:true, name:nm });
+    }catch(e){}
+  }
+  /* 人点「保存票据」：把内存里这份模板（含刚建的记录）推一次服务端 */
+  function saveNow(){
+    if(!window.TPLAgent){ toParent({ type:'jb-saved', ok:false, error:'编辑器还没就绪（TPLAgent 未加载）' }); return; }
+    var name = draft.name || '';
+    var err = '';
+    try{
+      var r = window.TPLAgent.exec([{ op:'save' }]);
+      if(!r || !r[0] || r[0].ok === false) err = (r && r[0] && r[0].error) || '编辑器拒绝保存';
+      if(r && r[0] && r[0].name) name = r[0].name;
+    }catch(e){ err = String(e && e.message || e); }
+    var t = null;
+    try{ var g = window.TPLAgent.exec([{ op:'get' }]); t = g && g[0]; }catch(e){}
+    holdSync = false;
+    draft.idx = -1; draft.name = ''; draft.tplId = '';
+    markDirty(false);
+    /* 草稿期间改过的别的模板（拖过坐标之类）也一起补推，不让人白改 */
+    try{
+      Object.keys(heldIds).forEach(function(id){
+        if(t && id === t.id) return;
+        var o = window.TPLAgent.exec([{ op:'get', tpl:id }]);
+        if(o && o[0] && o[0].id) pending[o[0].id] = o[0];
+      });
+    }catch(e){}
+    heldIds = {};
+    if(t && t.id){
+      pending[t.id] = t;
+      flush();                       /* flush 成功会自己回 jb-saved */
+    }else{
+      toParent({ type:'jb-saved', ok:false, error: err || '取不到当前模板' });
+    }
+    toParent({ type:'jb-draft', unsaved:false, saved:true, name:name });
+    state();
+  }
+
   function applyFill(d){
-    /* d: {tplId?, values:{字段id 或 字段名: 值}} */
+    /* d: {tplId?, values:{字段id 或 字段名: 值}, newRecord?: 记录名} */
     if(!window.TPLAgent){
       toParent({ type:'jb-error', message:'编辑器还没就绪（TPLAgent 未加载），票面填不了' });
       return;
     }
     var tpl = d.tplId || '';
+    var isNew = !!d.newRecord;
+    /* 先收走上一张没保存的草稿 —— 必须在 switch 之前做，切换后已经不在那个模板上了 */
+    if(isNew) dropDraft();
     if(tpl){
       var sw = window.TPLAgent.exec([{ op:'switch', tpl: tpl }]);
       if(!sw[0] || !sw[0].ok){
@@ -235,17 +313,41 @@
         return;
       }
     }
+    /* 点一条流水 = 新建一张票据，名字取摘要。以前是往当前记录里 setValues，
+       用户正选中的「记录 12」当场被改写，等于把别人的票删了。 */
+    if(isNew){
+      var nm = String((typeof d.newRecord === 'string' ? d.newRecord : ((d.newRecord && d.newRecord.name) || '')) || '').trim();
+      holdSync = true;                               /* 从现在起不推服务端，等「保存票据」 */
+      /* 在途的旧快照要扔掉：700ms 防抖的 flush 还在排队的话，会把「未保存」又写成「已保存」 */
+      clearTimeout(timer);
+      pending = {};
+      var cur0 = null;
+      try{ cur0 = window.__JB_READ__ ? window.__JB_READ__() : null; }catch(e){}
+      var ar = window.TPLAgent.exec([{ op:'addRecord', tpl: tpl || (cur0 && cur0.tplId) || '',
+                                       name: nm || ('票据 ' + new Date().toLocaleString('zh-CN', {hour12:false})) }]);
+      var one = (ar && ar[0]) || {};
+      if(!one.ok){
+        holdSync = false;
+        toParent({ type:'jb-error', message:'新建记录失败：' + (one.error || '未知原因') });
+        return;
+      }
+      draft.idx = one.index; draft.name = one.name; draft.tplId = tpl || (cur0 && cur0.tplId) || '';
+      markDirty(true);
+      toParent({ type:'jb-draft', unsaved:true, idx:draft.idx, name:draft.name });
+      state();                                       /* 让外层「当前票据」立刻显示新记录名 */
+    }
     /* setValues 内部是 name2id(字段名→id)，按 id 传会被整批无声丢掉，
-       所以先按「目标模板自己的字段表」把 id 翻成名字。 */
+       所以先按「目标模板自己的字段表」把 id 翻成名字。
+       同名字段（客户联/银行联两处同名栏）走 setValuesById 按 id 逐个填。 */
     var cur = null;
     try{ cur = window.__JB_READ__ ? window.__JB_READ__() : null; }catch(e){}
     var fs = (cur && cur.fields) || [];
-    var byId = {}, byName = {}, miss = [];
+    var byId = {}, byName = {}, miss = [], byIdVals = {};
     fs.forEach(function(f){ byId[f.id] = f.name; });
     Object.keys(d.values || {}).forEach(function(k){
       var v = d.values[k];
       v = (v === null || v === undefined) ? '' : String(v);
-      if(byId[k]) byName[byId[k]] = v;
+      if(byId[k]){ byIdVals[k] = v; byName[byId[k]] = v; }
       else if(fs.some(function(f){ return f.name === k; })) byName[k] = v;
       else miss.push(k);
     });
@@ -257,6 +359,13 @@
     }
     var res = window.TPLAgent.exec([{ op:'setValues', values: byName }]);
     var ok = !!(res[0] && res[0].ok);
+    /* 再按 id 补一遍：同名的第二处只有这条路填得上。旧版编辑器没这个 op 就跳过 */
+    if(ok && Object.keys(byIdVals).length){
+      try{
+        var r2 = window.TPLAgent.exec([{ op:'setValuesById', values: byIdVals }]);
+        if(r2 && r2[0] && !r2[0].ok) ok = false;
+      }catch(e){ /* 没有这个 op：老编辑器，同名第二处留空，不算失败 */ }
+    }
     toParent({ type:'jb-filled', ok:ok, applied:n, tplName:(cur && cur.tplName) || '',
                missed:miss, errors: ok ? [] : [String((res[0] && res[0].error) || 'setValues 失败')] });
     state();
@@ -281,6 +390,8 @@
       switch(d.type){
         case 'jb-ask':        state(); break;
         case 'jb-fill':       applyFill(d); break;
+        case 'jb-save':       saveNow(); break;
+        case 'jb-dropdraft':  dropDraft(); state(); break;
         case 'jb-fillByName': applyValuesByName(d); break;
         case 'jb-newrecord':  applyNewRecord(d); break;
         case 'jb-switch':     window.TPLAgent.exec([{ op:'switch', tpl:d.tplId }]); state(); break;

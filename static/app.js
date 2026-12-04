@@ -214,6 +214,12 @@ function viewStateRestore(){
   }catch(e){}
 }
 function switchView(v, opt){
+  /* 票据打印里的「未保存票据」只活在 iframe 内存里，换个视图 iframe 就重载了 ——
+     走之前问一句，别让人填完一张票回来发现没了 */
+  if(S.view === 'print' && v !== 'print' && typeof JBP !== 'undefined' && JBP.unsaved){
+    if(!confirm(`票据「${JBP.draftName || '未命名'}」还没保存，离开这个页面就没了。\n\n确定要走？（想保留就点「保存这张票据」）`)) return;
+    JBP.unsaved = false; JBP.draftName = '';
+  }
   S.view = v;
   $$('#nav .nav-btn').forEach(b=>b.classList.toggle('active', b.dataset.view===v));
   $('#viewTitle').textContent = TITLES[v]||v;
@@ -1549,9 +1555,29 @@ function openEntryModal(entryId){
         </div>
         <div class="field full" id="entPayBox" style="display:none">
           <label style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-            <span>🖨 打印资料<span class="muted small" style="font-weight:400">　这套模板里流水带不出来的栏位，填一次就按公司记住，下次自动带出</span></span>
+            <span>🖨 打印资料<span class="muted small" style="font-weight:400">　汇款人 / 收款人选档案就整组带出来；手续费扣款账号这类按公司记住</span></span>
             <span class="hint" id="entPayState" style="font-weight:400"></span>
           </label>
+          <div class="pay-pick">
+            <div class="pay-pick-col">
+              <label>汇款人 <span class="muted small">下拉选已有的，或直接输入新的</span></label>
+              <div class="pay-pick-row">
+                <input class="inp" id="entRemitter" list="dlRemitter" autocomplete="off" placeholder="选或输入汇款人">
+                <button type="button" class="btn small" id="entRemitterSave" title="把下面填的汇款人资料存进档案，下次直接下拉选">存入档案</button>
+              </div>
+              <datalist id="dlRemitter"></datalist>
+              <input type="hidden" id="entRemitterId" value="${e.remitter_id||0}">
+            </div>
+            <div class="pay-pick-col">
+              <label>收款人 <span class="muted small">选中会顺手填「对方单位」</span></label>
+              <div class="pay-pick-row">
+                <input class="inp" id="entBeneficiary" list="dlBeneficiary" autocomplete="off" placeholder="选或输入收款人">
+                <button type="button" class="btn small" id="entBeneficiarySave" title="把下面填的收款人资料存进档案，下次直接下拉选">存入档案</button>
+              </div>
+              <datalist id="dlBeneficiary"></datalist>
+              <input type="hidden" id="entBeneficiaryId" value="${e.beneficiary_id||0}">
+            </div>
+          </div>
           <div id="entPayFields" class="pay-fields"></div>
         </div>
         <div class="field full"><label>摘要 *</label><input class="inp" name="description" value="${esc(e.description)}" required placeholder="例如：付 2026年9月员工工资（梁烈）"></div>
@@ -1625,16 +1651,24 @@ function openEntryModal(entryId){
 
   const form = $('#entryForm');
 
-  /* ---------- 支付方式 / 打印模板 / 打印资料 ----------
-     汇款单这类模板有一大半栏位流水里根本没有（收款银行地址、SWIFT、国家、收款账号…），
-     以前只能到打印页一个个手填。这里让它们在记账时就填好，并按「公司 + 模板」自动存一份，
-     下次新增流水选到同一个模板直接带出来。存的是 data/print/pay_profiles.json。 */
+  /* ---------- 支付方式 / 打印模板 / 汇款人·收款人档案 / 打印资料 ----------
+     汇款单票面上一大半栏位流水里根本没有（汇款人地址、收款账号、收款银行、SWIFT…）。
+     这里把它们分成两类：
+       · 归档案的（汇款人 / 收款人）—— 下拉点一下整组带出来，存 payees 表，
+         并把档案 id 记到这笔流水上（entries.remitter_id / beneficiary_id），
+         以后重打这一笔还是当时的资料，不会被后填的覆盖
+       · 归公司的（手续费扣款账号这类每笔单独定的）—— 按「公司 + 模板」存一份，
+         下次新增流水选到同一个模板自动带出。存 data/print/pay_profiles.json */
   (function payBlock(){
     const pm = $('#entPayMethod'), tp = $('#entPrintTpl'), box = $('#entPayBox'),
           fieldsBox = $('#entPayFields'), stateEl = $('#entPayState');
     if(!pm || !tp || !box || !fieldsBox) return;
     const coId = (accById(e.account_id) || {}).company_id || (isAllCo() ? 0 : S.company) || 0;
-    let tpls = null, timer = null, curTpl = '';
+    const remIn = $('#entRemitter'), remId = $('#entRemitterId'), remSave = $('#entRemitterSave'),
+          benIn = $('#entBeneficiary'), benId = $('#entBeneficiaryId'), benSave = $('#entBeneficiarySave'),
+          dlRem = $('#dlRemitter'), dlBen = $('#dlBeneficiary');
+    let tpls = null, timer = null, curTpl = '', manual = [];
+    const arch = { remitter: [], beneficiary: [] };
 
     const say = (t, cls)=>{
       if(!stateEl) return;
@@ -1669,6 +1703,64 @@ function openEntryModal(entryId){
       if(first) tp.value = first.id;
     }
 
+    /* ---------- 档案下拉 ---------- */
+    async function loadArch(kind){
+      try{
+        const r = await api('/api/payees?kind=' + kind + '&company_id=' + coId);
+        arch[kind] = r.items || [];
+      }catch(_){ arch[kind] = []; }
+      const dl = kind === 'remitter' ? dlRem : dlBen;
+      if(dl) dl.innerHTML = arch[kind].map(a =>
+        `<option value="${esc(a.name)}">${esc([a.bank, a.account].filter(Boolean).join(' · '))}</option>`).join('');
+    }
+    const findArch = (kind, name) => arch[kind].find(a => a.name === String(name || '').trim()) || null;
+
+    /* 档案 → 表单：按 (kind, slot) 找输入框，整组灌进去 */
+    function applyArch(kind){
+      const inEl = kind === 'remitter' ? remIn : benIn;
+      const a = findArch(kind, inEl.value);
+      const idEl = kind === 'remitter' ? remId : benId;
+      if(idEl) idEl.value = a ? a.id : 0;
+      if(kind === 'beneficiary'){
+        /* 收款人名字直接同步到「对方单位」：选档案、或者手打一个新名字都同步 */
+        const pf = $('#entryForm [name="party"]');
+        const nm = String(inEl.value || '').trim();
+        if(pf && nm) pf.value = nm;
+      }
+      if(!a) return;
+      $$('[data-paykind="' + kind + '"]', fieldsBox).forEach(el => {
+        const v = a[el.dataset.payslot];
+        if(v !== undefined && v !== null && String(v) !== '') el.value = String(v);
+      });
+      say('已带出「' + a.name + '」的档案资料', 'ok');
+    }
+
+    /* 表单 → 档案：点「存入档案」时把这一方当前填的收进档案库 */
+    async function saveArch(kind){
+      const inEl = kind === 'remitter' ? remIn : benIn;
+      const name = String(inEl.value || '').trim();
+      if(!name){ say('先填' + (kind === 'remitter' ? '汇款人' : '收款人') + '名称', 'bad'); inEl.focus(); return; }
+      const body = { kind, company_id: kind === 'remitter' ? coId : 0, name };
+      let n = 0;
+      $$('[data-paykind="' + kind + '"]', fieldsBox).forEach(el => {
+        const v = el.value.trim();
+        if(v){ body[el.dataset.payslot] = v; n++; }
+      });
+      if(!n){ say('这一方还没填任何资料，不用存', 'bad'); return; }
+      try{
+        const r = await jpost('/api/payees', body);
+        if(!r || !r.ok) throw new Error((r && r.error) || '存失败');
+        await loadArch(kind);
+        const idEl = kind === 'remitter' ? remId : benId;
+        if(idEl) idEl.value = r.item.id;
+        say((r.updated ? '已更新档案「' : '已新建档案「') + name + '」，下次直接下拉选', 'ok');
+      }catch(err){
+        say('存档案失败：' + err.message, 'bad');
+      }
+    }
+
+    /* ---------- 表单渲染 ---------- */
+    const GROUP = { remitter: '汇款方（存档案）', beneficiary: '收款方（存档案）', '': '其它（按公司记住）' };
     async function loadManual(){
       curTpl = tp.value;
       if(!curTpl){
@@ -1678,7 +1770,7 @@ function openEntryModal(entryId){
       let r;
       try{ r = await api('/api/print/tpl-fields/' + encodeURIComponent(curTpl)); }
       catch(err){ say('取模板栏位失败：' + err.message, 'bad'); return; }
-      const manual = r.manual || [];
+      manual = r.manual || [];
       if(!manual.length){
         box.style.display = 'none'; fieldsBox.innerHTML = '';
         say('这套模板的栏位都能从流水带出来，不用补填');
@@ -1690,21 +1782,40 @@ function openEntryModal(entryId){
                            + '&tpl_id=' + encodeURIComponent(curTpl))).values || {};
       }catch(_){ /* 带不出来不挡事，照样给空表单 */ }
       box.style.display = '';
-      fieldsBox.innerHTML = manual.map(f => `
-        <div class="pay-f">
-          <label title="${esc(f.name)}">${esc(f.name)}</label>
-          <input class="inp" data-payf="${esc(f.id)}" value="${esc(saved[f.id] || '')}"
-                 placeholder="${esc(f.name)}">
-        </div>`).join('');
+      const groups = [['remitter'], ['beneficiary'], ['']];
+      let h = '';
+      groups.forEach(g => {
+        const items = manual.filter(f => (f.kind || '') === g[0]);
+        if(!items.length) return;
+        h += `<div class="pay-grp">${GROUP[g[0]]}</div>`;
+        h += items.map(f => {
+          const ids = (f.ids && f.ids.length) ? f.ids : [f.id];
+          const val = ids.map(i => saved[i]).find(v => v) || '';
+          return `<div class="pay-f">
+            <label title="${esc(f.name)}">${esc(f.label || f.name)}</label>
+            <input class="inp" data-payf="${esc(ids.join(','))}"
+                   ${f.kind ? `data-paykind="${f.kind}" data-payslot="${esc(f.slot)}"` : ''}
+                   value="${esc(val)}" placeholder="${esc(f.label || f.name)}">
+          </div>`;
+        }).join('');
+      });
+      fieldsBox.innerHTML = h;
+      /* 已有档案 id（编辑旧流水）→ 把档案里的资料铺进表单 */
+      [['remitter', remId, remIn], ['beneficiary', benId, benIn]].forEach(([kind, idEl, inEl]) => {
+        const a = arch[kind].find(x => String(x.id) === String(idEl.value || 0));
+        if(a){ if(inEl) inEl.value = a.name; applyArch(kind); }
+        else if(inEl && !inEl.value && idEl.value) idEl.value = 0;
+      });
       const n = Object.keys(saved).length;
-      say(n ? `已带出上次填的 ${n} 栏，改了会自动存` : '第一次填，填完自动保存');
+      say(n ? `已带出上次填的 ${n} 栏，改了会自动存` : '选档案就整组带出；其它栏填完自动保存');
     }
 
     function collect(){
       const out = {};
       $$('[data-payf]', fieldsBox).forEach(el => {
         const v = el.value.trim();
-        if(v) out[el.dataset.payf] = v;
+        if(!v || el.dataset.paykind) return;      /* 归档案的栏位不进公司资料 */
+        el.dataset.payf.split(',').forEach(id => { out[id] = v; });
       });
       return out;
     }
@@ -1726,12 +1837,50 @@ function openEntryModal(entryId){
       await loadTpls(); paintTpl(); autoPick(); await loadManual();
     });
     tp.addEventListener('change', ()=>{ loadManual(); });
+    [[remIn, 'remitter'], [benIn, 'beneficiary']].forEach(([el, kind]) => {
+      if(!el) return;
+      el.addEventListener('change', ()=>applyArch(kind));
+      el.addEventListener('input', ()=>{
+        const idEl = kind === 'remitter' ? remId : benId;
+        if(idEl && !findArch(kind, el.value) && idEl.value) idEl.value = 0;
+      });
+    });
+    if(remSave) remSave.addEventListener('click', ()=>saveArch('remitter'));
+    if(benSave) benSave.addEventListener('click', ()=>saveArch('beneficiary'));
 
     /* 弹窗关掉前把没发出去的改动落盘（防抖还没到点就关了） */
     window.__entPayFlush = ()=>{ clearTimeout(timer); saveNow(); };
 
+    /* 提交记账前调用：把两方填的资料落成档案（没填名字或没填资料就跳过）。
+       已选中的档案如果被改过，也会一并更新 —— 不更新的话改动只活到弹窗关闭。 */
+    window.__entPaySync = async ()=>{
+      clearTimeout(timer);
+      await saveNow();
+      for(const kind of ['remitter', 'beneficiary']){
+        const inEl = kind === 'remitter' ? remIn : benIn;
+        const idEl = kind === 'remitter' ? remId : benId;
+        if(!inEl || !idEl) continue;
+        const name = String(inEl.value || '').trim();
+        if(!name) continue;
+        const body = { kind, company_id: kind === 'remitter' ? coId : 0, name };
+        let n = 0;
+        $$('[data-paykind="' + kind + '"]', fieldsBox).forEach(el => {
+          const v = el.value.trim();
+          if(v){ body[el.dataset.payslot] = v; n++; }
+        });
+        if(!n) continue;
+        try{
+          const r = await jpost('/api/payees', body);
+          if(r && r.ok && r.item){
+            idEl.value = r.item.id;
+            say((r.updated ? '已更新档案「' : '已建档「') + name + '」', 'ok');
+          }
+        }catch(_){ /* 存不上就照旧按当前 id 记，不挡记账 */ }
+      }
+    };
+
     (async ()=>{
-      await loadTpls();
+      await Promise.all([loadTpls(), loadArch('remitter'), loadArch('beneficiary')]);
       paintTpl();
       if(e.print_tpl) tp.value = e.print_tpl;
       else autoPick();
@@ -2400,6 +2549,11 @@ function openEntryModal(entryId){
       }
       if(debit>0) debit = total; else credit = total;
     }
+    /* 汇款人 / 收款人：填了资料就先落档案（新建或更新），拿回 id 记到这笔流水上。
+       不落的话这些栏位只在弹窗里存在，一关就没了，打印时票面会空着。 */
+    if(typeof window.__entPaySync === 'function'){
+      try{ await window.__entPaySync(); }catch(_){ /* 存档案失败不挡记账 */ }
+    }
     const body = {
       account_id: e.account_id,
       // 未兑现 / 未到账的款项，日期一律记今天（与后端 pend_date 口径一致）
@@ -2409,6 +2563,8 @@ function openEntryModal(entryId){
       debit, credit, pending: form.pending.checked,
       pay_method: fd.get('pay_method') || '',
       print_tpl: fd.get('print_tpl') || '',
+      remitter_id: +($('#entRemitterId')?.value || 0),
+      beneficiary_id: +($('#entBeneficiaryId')?.value || 0),
       tag_ids: [...tmpTags],
       items: combo ? itms.map(it=>({
         description: (it.description||'').trim(),
@@ -5809,8 +5965,13 @@ const JBP = {
   ready:false, state:null, entries:[], q:'', accId:'',
   tpls:[], tplId:'',   /* 模板清单与「这次要用哪套」——由人指定，AI 只在没指定时推荐 */
   useAI:true,          /* 填字段/判账户都让模型参与；关掉就是纯规则 */
+  dir:'out',           /* 候选流水方向：out=只看支出（默认，票据都是付款）/ in / all */
+  from:'', to:'',      /* 候选流水日期范围（yyyy-mm-dd，空=不限） */
   src:null,            /* 当前票据是从哪条流水带过来的（有值就是「更新」，无值就是「新建」） */
   draft:null,          /* 写回区正在编辑的草稿 */
+  unsaved:false,       /* 刚建的那条票据记录还没点「保存」（只活在 iframe 内存里） */
+  draftName:'',        /* 未保存记录的名字，用于提示与重名判断 */
+  savedAt:'',          /* 上一次保存成功的时间 HH:MM */
   fold:false, busy:false, jobs:0, why:'',
   log:[]               /* 过程记录：点了什么、AI 挑了哪套、填了几栏、哪里失败——都留在面板上 */
 };
@@ -5956,9 +6117,26 @@ function jbpBindOnce(){
       }
       return;
     }
+    if(d.type === 'jb-draft'){
+      /* 草稿状态：新建了一条还没保存的记录 / 被下一次点击丢弃 / 刚保存成功 */
+      JBP.unsaved = !!d.unsaved;
+      if(d.unsaved) JBP.draftName = d.name || '';
+      if(d.dropped) jbpLog(`「${d.name || '上一张'}」没保存就丢了（点流水会换新票，记得点保存）`, 'bad');
+      if(!d.unsaved && !d.dropped) JBP.draftName = '';
+      jbpPaint();
+      return;
+    }
     if(d.type === 'jb-saved'){
-      if(d.ok) jbpToast('模板已存到服务器 ' + (d.at||''));
-      else jbpToast('模板保存失败：' + (d.error||''), true);
+      const b = $('#jbpSaveBtn');
+      if(b){ b.disabled = false; b.classList.remove('busy'); }
+      if(d.ok){
+        if(JBP.unsaved) return;      /* 草稿期在途的旧快照回来了，别把「未保存」说成已保存 */
+        JBP.savedAt = d.at || new Date().toTimeString().slice(0,5);
+        jbpPaintSave();
+        jbpToast('模板已存到服务器 ' + (d.at||''));
+      }else{
+        jbpToast('模板保存失败：' + (d.error||''), true);
+      }
       return;
     }
     if(d.type === 'jb-printed'){
@@ -5979,6 +6157,9 @@ function jbpDot(on){
 /* ---------- 页面 ---------- */
 async function renderPrint(){
   if(!JBP.tpls.length) await jbpLoadTpls();
+  /* 进这个视图会重建 iframe（编辑器整页重载），内存里的未保存草稿随之作废，
+     状态跟着归零，别让提示条一直挂着「未保存」 */
+  JBP.unsaved = false; JBP.draftName = ''; JBP.savedAt = '';
   /* 换了公司之后，原来选中的账户可能已不在范围内，留着会一条都筛不出来 */
   if(JBP.accId && !isAllCo() && accById(+JBP.accId)?.company_id !== S.company) JBP.accId = '';
   $('#content').innerHTML = `
@@ -6005,14 +6186,32 @@ async function renderPrint(){
         </div>
         <div class="jbp-search">
           <input id="jbpQ" class="inp" placeholder="搜收款人 / 摘要 / 支票号" value="${esc(JBP.q)}">
-          <select id="jbpAcc" class="inp">${jbpAccOptions()}</select>
+          <div class="jbp-2sel">
+            <select id="jbpDir" class="inp" title="候选流水的方向：支票/汇款单都是往外付钱，默认只看支出">
+              <option value="out" ${JBP.dir==='out'?'selected':''}>支出（贷方）</option>
+              <option value="in" ${JBP.dir==='in'?'selected':''}>收入（借方）</option>
+              <option value="all" ${JBP.dir==='all'?'selected':''}>全部方向</option>
+            </select>
+            <select id="jbpAcc" class="inp">${jbpAccOptions()}</select>
+          </div>
+          <div class="jbp-daterow">
+            <input type="date" id="jbpFrom" class="inp" value="${esc(JBP.from)}" title="起始日期（空=不限）">
+            <span class="jbp-dash">~</span>
+            <input type="date" id="jbpTo" class="inp" value="${esc(JBP.to)}" title="截止日期（空=不限）">
+            <button class="btn sm ghost" data-act="jbp-month" title="只看本月">本月</button>
+          </div>
         </div>
         <div class="jbp-list" id="jbpList"><div class="jbp-empty">载入中…</div></div>
+        <div class="jbp-tip">点一条流水 = <b>新建一张票据</b>（按摘要命名），原来选中的记录不动；
+          点下面的「保存这张票据」才存进模板。</div>
       </div>
 
       <div class="jbp-sec">
         <div class="jbp-t">② 当前票据 <span class="muted small" id="jbpWhy"></span></div>
         <div id="jbpCur" class="jbp-cur"></div>
+        <button class="btn primary jbp-save" data-act="jbp-save" id="jbpSaveBtn"
+                title="把当前这张票据存进模板（不点保存，刷新就没了）">💾 <span id="jbpSaveTxt">保存这张票据</span></button>
+        <div class="jbp-savehint" id="jbpSaveHint"></div>
       </div>
 
       <div class="jbp-sec">
@@ -6032,7 +6231,7 @@ async function renderPrint(){
     </aside>
 
     <div class="jbp-main">
-      <iframe id="jbpFrame" class="jbp-frame" src="/print/editor.html?v=2.20.0" title="票据打印编辑器"></iframe>
+      <iframe id="jbpFrame" class="jbp-frame" src="/print/editor.html?v=2.22.0" title="票据打印编辑器"></iframe>
     </div>
   </div>`;
 
@@ -6087,6 +6286,9 @@ async function jbpLoadList(){
   if(JBP.q) qs.set('q', JBP.q);
   if(JBP.accId) qs.set('account_id', JBP.accId);
   if(!isAllCo()) qs.set('company_id', S.company);
+  qs.set('dir', JBP.dir || 'out');
+  if(JBP.from) qs.set('from', JBP.from);
+  if(JBP.to) qs.set('to', JBP.to);
   qs.set('limit', '120');
   let items = [];
   try{
@@ -6112,7 +6314,7 @@ async function jbpLoadList(){
       const acc = e.account ? e.account.name : ('账户' + e.account_id);
       const ccy = e.account ? e.account.currency : '';
       const on = JBP.src === e.id ? ' on' : '';
-      return `<div class="jbp-item${on}" data-act="jbp-fill" data-id="${e.id}" title="带入票面">
+      return `<div class="jbp-item${on}" data-act="jbp-fill" data-id="${e.id}" title="按这条流水新建一张票据（不动原来选中的记录）">
         <div class="jbp-it1">
           <span class="jbp-date">${esc(e.date)}</span>
           <b class="jbp-amt ${dir}">${esc(ccy)} ${fmt(amt)}</b>
@@ -6181,6 +6383,23 @@ async function jbpLoadTpls(){
   }catch(e){ JBP.tpls = []; }
 }
 
+/* 新建票据记录的默认名字：摘要 → 收款人 → 票号 → 日期。
+   用户自己的记录就是这么命名的（水网费 / 工程款 / 网费 / 招待费 …），
+   按摘要起名最省事；撞名了才补 (2)(3)。 */
+function jbpRecName(e){
+  let base = String(e.description || '').replace(/\s+/g, ' ').trim();
+  if(!base) base = String(e.party || '').replace(/\s+/g, ' ').trim();
+  if(!base) base = e.check_no ? ('票号 ' + e.check_no) : (e.date || '新票据');
+  if(base.length > 24) base = base.slice(0, 24) + '…';
+  const used = new Set(((JBP.state && JBP.state.records) || []).map(r => String(r.name || '')));
+  /* 上一张还没保存的草稿名字不算占位：它马上会被替换掉，否则点两次就多出个「(2)」 */
+  if(JBP.unsaved && JBP.draftName) used.delete(JBP.draftName);
+  if(!used.has(base)) return base;
+  let k = 2;
+  while(used.has(base + ' (' + k + ')')) k++;
+  return base + ' (' + k + ')';
+}
+
 /* 做账 → 打印：模板由人指定（没指定就让 AI 挑），字段交给 AI/规则摊进去 */
 async function jbpFill(id){
   const e = JBP.entries.find(x => x.id === id);
@@ -6234,7 +6453,7 @@ async function jbpFill(id){
   const tplPin = JBP.tplId || tplFromEntry || '';
   if(tplFromEntry && !JBP.tplId){ JBP.tplId = tplFromEntry; jbpPaintTplSel(); }
   const nOf = r => Object.keys((r && r.values) || {}).length;
-  /* 这套模板里流水带不出来的栏位（收款银行地址/SWIFT/收款账号…），用公司存的那份补上 */
+  /* 这套模板里流水带不出来的栏位（手续费扣款账号这类），用公司存的那份补上 */
   const fillProfile = async tplId => {
     if(!tplId) return;
     try{
@@ -6248,12 +6467,41 @@ async function jbpFill(id){
       }
     }catch(_){ /* 没有资料就算了，不挡打印 */ }
   };
+  /* 这笔流水记账时选过汇款人 / 收款人档案 → 按档案把地址账号银行铺到票面上。
+     放在公司资料之后：档案是「这一笔」的，比公司级最后一次填的更准。 */
+  const fillPayees = async tplId => {
+    if(!tplId) return;
+    const rid = +(e.remitter_id || 0), bid = +(e.beneficiary_id || 0);
+    if(!rid && !bid) return;
+    try{
+      const pr = await api('/api/print/payee-fill?tpl_id=' + encodeURIComponent(tplId)
+                           + '&remitter_id=' + rid + '&beneficiary_id=' + bid);
+      const vals = pr.values || {};
+      if(Object.keys(vals).length){
+        jbpSend({ type:'jb-fill', tplId: tplId, values: vals });
+        const who = [pr.remitter && '汇款人「' + pr.remitter.name + '」',
+                     pr.beneficiary && '收款人「' + pr.beneficiary.name + '」']
+                    .filter(Boolean).join('、');
+        jbpLog(`按档案补上 ${Object.keys(vals).length} 栏（${who}）`, 'ok');
+      }
+    }catch(_){ /* 档案取不到不挡打印 */ }
+  };
+  /* 点一条流水 = 新建一张票据记录（名字取摘要），而不是往当前选中的记录里灌。
+     同一次点击里 AI 复核会重填一遍，那时不能再新建，否则一次点击出两条记录。 */
+  const recName = jbpRecName(e);
+  let recTplId = '';                       /* 已经为哪套模板建过记录了（空 = 还没建） */
+  const sendFill = (tplId, values) => {
+    const needNew = !recTplId || recTplId !== tplId;
+    jbpSend({ type:'jb-fill', tplId: tplId, values: values || {},
+              newRecord: needNew ? recName : '' });
+    if(needNew){ recTplId = tplId; jbpLog(`新建票据记录「${recName}」` + (JBP.unsaved ? '（上一张未保存的已丢弃）' : '')); }
+  };
   const apply = r => {
     if(!r || !r.ok) return;
     if(!tplPin && r.tpl_id){ JBP.tplId = r.tpl_id; jbpPaintTplSel(); }
     JBP.why = (r.by === 'ai' ? 'AI：' : '规则：') + (r.reason || r.tpl_name || '');
-    jbpSend({ type:'jb-fill', tplId: r.tpl_id, values: r.values || {} });
-    fillProfile(r.tpl_id);
+    sendFill(r.tpl_id, r.values);
+    fillProfile(r.tpl_id).then(()=>fillPayees(r.tpl_id));
   };
 
   jbpLog(`选中流水 #${e.id} · ${e.date} · ${e.party || e.description || '—'} · ${fmt(amt)}`);
@@ -6277,11 +6525,12 @@ async function jbpFill(id){
   }else if(JBP.state){
     const vals = jbpValuesFor(e, JBP.state.fields || []);
     if(Object.keys(vals).length){
-      jbpSend({ type:'jb-fill', tplId: JBP.state.tplId, values: vals });
+      sendFill(JBP.state.tplId, vals);
       jbpLog(`接口没通，按本地规则填了 ${Object.keys(vals).length} 栏`, 'bad');
     }else{
       jbpLog('这套模板没有可联动的栏位，票面填不进去', 'bad');
     }
+    fillProfile(JBP.state.tplId).then(()=>fillPayees(JBP.state.tplId));
   }else{
     jbpLog('没拿到任何模板信息，填不了票', 'bad');
   }
@@ -6295,7 +6544,9 @@ async function jbpFill(id){
   const tm = setTimeout(() => ctl.abort(), 60000);
   try{
     const r1 = await api('/api/print/ai/pick',
-      Object.assign(jsonInit('POST', { entry, tpl_id: tplPin, ai: true }), { signal: ctl.signal }));
+      /* 模板已经定了（记录都建在这套里了）就锁死，别让 AI 复核时换模板 ——
+         换了等于把刚建的那张票据丢在一个没人看的模板里 */
+      Object.assign(jsonInit('POST', { entry, tpl_id: recTplId || tplPin, ai: true }), { signal: ctl.signal }));
     clearTimeout(tm);
     if(tok !== JBP.fillTok) return;                 /* 人已经点了别的流水，别覆盖 */
     if(!r1 || !r1.ok) { jbpLog('AI 没给出结果，保留规则填写', 'bad'); return; }
@@ -6521,6 +6772,21 @@ async function jbpWrite(){
   }
 }
 
+/* 保存当前这张票据：交给桥 finalize（编辑器落 localStorage + 推服务端） */
+function jbpSave(){
+  if(!JBP.ready){ jbpToast('编辑器还没连上，稍等再点（右上角显示「已连接」才行）', true); return; }
+  const btn = $('#jbpSaveBtn');
+  if(btn){ btn.disabled = true; btn.classList.add('busy'); }
+  jbpToast(JBP.unsaved ? `正在保存「${JBP.draftName || '这张票据'}」…` : '正在保存…');
+  jbpSend({ type:'jb-save' });
+  clearTimeout(jbpSave._t);
+  jbpSave._t = setTimeout(()=>{
+    const b = $('#jbpSaveBtn');
+    if(b){ b.disabled = false; b.classList.remove('busy'); }
+    if(JBP.unsaved) jbpToast('没收到保存成功的回音。看一眼右上角连接状态，再点一次；还不行点「重新加载编辑器」。', true, true);
+  }, 10000);
+}
+
 /* 打印 → 做账：让 AI 从票面反推「记到哪个账户、收入还是支出、摘要怎么写」 */
 async function jbpBook(){
   if(JBP.busy) return;
@@ -6574,6 +6840,25 @@ async function jbpAfterPrint(){
 }
 
 /* ---------- 当前票据 ---------- */
+/* 「保存这张票据」的状态：未保存 = 绿底呼吸 + 黄色提示条，已保存 = 一句时间戳。
+   以前记录是随点随存（点流水就把选中的记录改写掉），人根本不知道该按什么才安全。 */
+function jbpPaintSave(){
+  const btn = $('#jbpSaveBtn'), hint = $('#jbpSaveHint'), txt = $('#jbpSaveTxt');
+  if(!btn) return;
+  const name = JBP.draftName || (JBP.state && JBP.state.recName) || '';
+  btn.classList.toggle('dirty', !!JBP.unsaved);
+  btn.disabled = !JBP.ready;
+  if(txt) txt.textContent = JBP.unsaved ? '保存这张票据' : '保存当前票据';
+  if(hint){
+    hint.className = 'jbp-savehint' + (JBP.unsaved ? ' warn' : '');
+    hint.innerHTML = !JBP.ready
+      ? '编辑器还没连上，连上后才能保存。'
+      : JBP.unsaved
+        ? `⚠ 未保存：新记录「${esc(name)}」只在编辑器里，点上面按钮才存进模板`
+        : (JBP.savedAt ? `✓ 已保存 ${esc(JBP.savedAt)}` : '改完点按钮保存；不保存就刷新会丢。');
+  }
+}
+
 function jbpPaint(){
   const cur = $('#jbpCur');
   if(cur){
@@ -6583,8 +6868,8 @@ function jbpPaint(){
     }else{
       const t = jbpFromTicket();
       cur.innerHTML = `
-        <div class="jbp-cur-t">${esc(st.tplName || '—')}</div>
-        <div class="jbp-cur-r">${esc(st.recName || '')}</div>
+        <div class="jbp-cur-t">${esc(st.tplName || '—')}${JBP.unsaved ? '<span class="jbp-unsaved">未保存</span>' : ''}</div>
+        <div class="jbp-cur-r">记录：${esc(st.recName || '—')}</div>
         <div class="jbp-cur-v">
           <span>${t && t.date ? esc(t.date) : '<i class="muted">无日期</i>'}</span>
           <b>${t && t.amount ? fmt(t.amount) : '<i class="muted">无金额</i>'}</b>
@@ -6594,6 +6879,7 @@ function jbpPaint(){
   }
   const btn = $('#jbpWriteBtn');
   if(btn) btn.textContent = JBP.src ? '更新流水' : '写入流水';
+  jbpPaintSave();
   jbpPaintDraft();
   jbpPaintWhy();
   jbpPaintLog();
@@ -6623,6 +6909,7 @@ function jbpBindOnce2(){
   content.addEventListener('change', e => {
     if(S.view !== 'print') return;
     if(e.target.id === 'jbpAcc'){ JBP.accId = e.target.value; jbpLoadList(); return; }
+    if(e.target.id === 'jbpDir'){ JBP.dir = e.target.value || 'out'; jbpLoadList(); return; }
     if(e.target.id === 'jbpTpl'){ JBP.tplId = e.target.value; jbpPaint(); return; }
     if(e.target.id === 'jbpAI'){ JBP.useAI = e.target.checked; jbpPaint(); return; }
     if(e.target.dataset.jbp && e.target.tagName === 'SELECT'){
@@ -6646,6 +6933,7 @@ function jbpBindOnce2(){
     if(act === 'jbp-reload'){ jbpReloadFrame(); return; }
     if(act === 'jbp-write'){ jbpWrite(); return; }
     if(act === 'jbp-book'){ jbpBook(); return; }
+    if(act === 'jbp-save'){ jbpSave(); return; }
     if(act === 'jbp-reset'){
       JBP.src = null; JBP.draft = null;
       jbpPaint(); jbpLoadList();

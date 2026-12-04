@@ -55,6 +55,11 @@ app.register_blueprint(print_bp, url_prefix='/api/print')
 from print_ai import bp as print_ai_bp  # noqa: E402
 app.register_blueprint(print_ai_bp, url_prefix='/api/print')
 
+# 汇款人 / 收款人档案库：记账时下拉点一下，票面那堆地址账号银行全带出来
+from payee import bp as payee_bp, ensure_schema as _payee_schema  # noqa: E402
+app.register_blueprint(payee_bp)
+_payee_schema()
+
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS companies(
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, sort INTEGER DEFAULT 0);
@@ -177,6 +182,12 @@ def _migrate():
         con.execute("ALTER TABLE entries ADD COLUMN pay_method TEXT DEFAULT ''")
     if 'print_tpl' not in cols:
         con.execute("ALTER TABLE entries ADD COLUMN print_tpl TEXT DEFAULT ''")
+    # 汇款人 / 收款人档案：记到流水上，重打同一笔时票面还是当时的资料，
+    # 不会被后来给别家填的档案覆盖（0 = 没选档案）
+    if 'remitter_id' not in cols:
+        con.execute("ALTER TABLE entries ADD COLUMN remitter_id INTEGER DEFAULT 0")
+    if 'beneficiary_id' not in cols:
+        con.execute("ALTER TABLE entries ADD COLUMN beneficiary_id INTEGER DEFAULT 0")
     con.commit()
     con.close()
 
@@ -310,6 +321,15 @@ def _pay_method(v):
     免得前端传错值把打印模板带偏。"""
     v = str(v or '').strip().lower()
     return v if v in PAY_METHODS else ''
+
+
+def _payee_id(v):
+    """档案 id：非数字/负数一律当 0（没选档案）。"""
+    try:
+        n = int(v or 0)
+    except (TypeError, ValueError):
+        return 0
+    return n if n > 0 else 0
 
 
 def validate_entry_payload(data, partial=False):
@@ -579,12 +599,15 @@ def add_entry():
     with _write_lock:
         cur = db.execute(
             'INSERT INTO entries(account_id,date,check_no,description,party,'
-            'debit,credit,pending,project,note,pay_method,print_tpl,created_at) '
-            'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            'debit,credit,pending,project,note,pay_method,print_tpl,'
+            'remitter_id,beneficiary_id,created_at) '
+            'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
             (f['account_id'], f['date'], f['check_no'], f['description'],
              f['party'], f['debit'], f['credit'], f['pending'], f['project'],
              f['note'], _pay_method(data.get('pay_method')),
-             str(data.get('print_tpl') or ''), now_iso()))
+             str(data.get('print_tpl') or ''),
+             _payee_id(data.get('remitter_id')),
+             _payee_id(data.get('beneficiary_id')), now_iso()))
         eid = cur.lastrowid
         if items:
             total = sync_entry_items(db, eid, items)
@@ -808,7 +831,11 @@ def _print_acc_map(db):
 
 @app.get('/api/print/link/entries')
 def print_link_entries():
-    """待打印候选流水：按公司/账户/关键字筛最近的，附账户信息和已打印状态。"""
+    """待打印候选流水：按公司/账户/关键字/方向筛最近的，附账户信息和已打印状态。
+
+    dir: out=只看支出（贷方，默认，票据基本都是付款）/ in=只看收入（借方）/ all=全部。
+    以前不分方向，收款流水混在待开票列表里，用户翻半天找不到要开的那张。
+    """
     q = (request.args.get('q') or '').strip()
     try:
         limit = max(1, min(300, int(request.args.get('limit') or 60)))
@@ -817,6 +844,7 @@ def print_link_entries():
     aid = request.args.get('account_id') or ''
     cid = request.args.get('company_id') or ''
     done = request.args.get('done') or ''      # '1' 只看已打印 / '0' 只看未打印
+    d = (request.args.get('dir') or 'out').lower()
     db = get_db()
     where, args = [], []
     try:
@@ -828,6 +856,18 @@ def print_link_entries():
             args.append(int(cid))
     except (TypeError, ValueError):
         return bad('账户/公司参数不正确')
+    if d == 'out':
+        where.append('e.credit > 0')           # 贷方=支出
+    elif d == 'in':
+        where.append('e.debit > 0')            # 借方=收入
+    dfr = (request.args.get('from') or '').strip()
+    dto = (request.args.get('to') or '').strip()
+    if dfr:
+        where.append('e.date >= ?')
+        args.append(dfr)
+    if dto:
+        where.append('e.date <= ?')
+        args.append(dto)
     if q:
         like = '%' + q + '%'
         where.append('(e.party LIKE ? OR e.description LIKE ? OR e.check_no=? '
@@ -978,7 +1018,7 @@ def upd_entry(eid):
         db.execute(
             'UPDATE entries SET date=?, check_no=?, description=?, party=?, '
             'debit=?, credit=?, pending=?, project=?, note=?, '
-            'pay_method=?, print_tpl=? WHERE id=?',
+            'pay_method=?, print_tpl=?, remitter_id=?, beneficiary_id=? WHERE id=?',
             (merged['date'], merged['check_no'], merged['description'],
              merged['party'], merged['debit'], merged['credit'],
              merged['pending'], merged['project'], merged['note'],
@@ -986,6 +1026,10 @@ def upd_entry(eid):
               else (row['pay_method'] if 'pay_method' in row.keys() else '')),
              (str(data.get('print_tpl') or '') if 'print_tpl' in data
               else (row['print_tpl'] if 'print_tpl' in row.keys() else '')),
+             (_payee_id(data['remitter_id']) if 'remitter_id' in data
+              else (row['remitter_id'] if 'remitter_id' in row.keys() else 0)),
+             (_payee_id(data['beneficiary_id']) if 'beneficiary_id' in data
+              else (row['beneficiary_id'] if 'beneficiary_id' in row.keys() else 0)),
              eid))
         if 'items' in data:
             total = sync_entry_items(db, eid, data.get('items'))
