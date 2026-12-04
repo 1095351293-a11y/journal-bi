@@ -807,3 +807,30 @@
 - **说明**：`print_seed/templates.json` 是另一回事——5 套**空模板骨架**（字段 8~45 个，预填值 0，记录 `values:{}`），只有版式没有内容，属于正常种子资源；`static/print-assets/*.jpg` 是空白票纸底图，不含公司名与账号。
 - **涉及**：`tools/gen_demo_data.py`、`tools/print_write_e2e.mjs`、`docs/ISSUES.md`
 - **提交**：本次
+
+---
+
+### 23. 票据打印「删了模板刷新又回来」＋和桌面版模板对不上
+
+- **现象**：①编辑器里删掉一套模板，刷新页面它又回来了；②服务端模板与桌面版《打印模板》不一致，还多出同名副本（两份「默认支票」）。
+- **原因**（三条叠加，都不是玄学）：
+  1. **删除只删了浏览器**：`editor.html` 的 `deleteTemplate()` 和 `TPLAgent.exec({op:'delete'})` 只 `localStorage.removeItem`，服务端 `data/print/templates/<id>.json` 原地不动。刷新时 `jb-bridge` 的 `loadFromServer()` 全量 `import` 服务端模板 → 被删的又回来。
+  2. **桥把本地残留往回灌**：`loadFromServer()` 原来会把「服务端没有、localStorage 有」的模板按名称追加进 `importAll`，这些残留随后被 `dirty→sync` 写回服务端。
+  3. **编辑器内置种子被当成用户模板上报**：`initTemplates()` 在 `fetch` 返回前就跑 `seedTemplates()`，给 5 套内置模板生成**随机新 id** 并 `writeTemplate`。桥的 `dirty` 只防抖 700ms，这批脏数据赶在 `import` 之前进了 `pending`，flush 后落到服务端，就成了第二份「默认支票」。`load_all()` 的同名去重只遮住界面，文件越堆越多。
+- **解决**：
+  - `editor.html`：UI 删除与 `op:'delete'` 两处，删完调 `window.__JB__.deleted(id)`。
+  - `jb-bridge.js` 新增 `deleted(id)`：`DELETE /api/print/templates/<id>`，并清掉该 id 的 pending；暴露到 `window.__JB__`。
+  - `jb-bridge.js` 新增 `booting` 闸门：首次 `loadFromServer` 完成前 `dirty()` 一律丢弃（种子模板不上报）；`importAll()` 开头清 `pending` + `clearTimeout`。
+  - `jb-bridge.js` `loadFromServer()` 不再追加本地独有模板（要迁移本地数据用 `?fromlocal=1` 手动开一次）。
+  - `print_tpl.py` `seed_if_empty()` 加 `data/print/.seeded` 标记：灌过一次就不再灌，**把模板全删光再重启也不会自动长回来**（要重播就删掉这个标记文件）。
+  - `static/index.html` 版本号 → 2.19.6；iframe `src` 与 `jb-bridge.js` 引用都带 `?v=2.19.6`，避免旧缓存继续跑老桥。
+- **数据重置**：`tools/import_desk_tpl.py` 把 9 份服务端模板（含 3 份同名副本）移到 `data/print/templates_old_<ts>/`，从 `tools/_desk_tpl/` 重灌桌面版 6 套（id 与桌面版一致）；整目录备份在 `data/backups/print_<ts>/`。当前 6 套：默认支票(8 字段/8 记录)、请款单(A4横)、香港支票(HKD)、中银汇款单(A4,45 字段)、汇款申请书(A4)、华人本票(211×150)。
+- **验证**（隔离实例 8766 + Edge headless，跑完删脚本）：
+  ```
+  JOURNAL_DATA_DIR=<副本> JOURNAL_PORT=8766 NO_BROWSER=1 python app.py
+  node <回归脚本>.mjs
+  ```
+  断言全 PASS：打开页面不新增服务端文件 → `exec delete` 服务端 −1 → UI 点「✕」服务端 −1 → 刷新后被删的两套都不回来 → 编辑器套数 = 服务端套数 → 无 console 报错。
+  另有 `print_tpl` 函数级测试：空目录首启灌 5 套并写 `.seeded`；清空全部模板再重启 = **0 套**（不再重灌）。
+- **涉及**：`static/print/editor.html`、`static/print/jb-bridge.js`、`print_tpl.py`、`static/app.js`、`static/index.html`、`tools/import_desk_tpl.py`
+- **提交**：本次

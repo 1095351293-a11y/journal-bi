@@ -14,6 +14,7 @@
 (function(){
   var API = '/api/print';
   var mute = false;            /* import 期间不往回写，避免自己覆盖自己 */
+  var booting = true;          /* 首次载入完成前不收脏数据（见 dirty） */
   var pending = {};            /* id -> 模板（待同步） */
   var timer = null;
   var lastSync = '';
@@ -106,10 +107,33 @@
     });
   }
   function dirty(t){
-    if(mute || !t || !t.id) return;
+    /* 首次载入完成前一律不上报：编辑器 initTemplates 会先给内置种子模板
+       （makeCheckTemplate 之类）随机 id 存盘，那批不是用户数据。以前它们
+       赶在 fetch 返回前进了 pending，flush 之后就成了服务端上第二份「默认支票」。
+       同名去重只能遮住界面，文件却越堆越多。 */
+    if(booting || mute || !t || !t.id) return;
     pending[t.id] = JSON.parse(JSON.stringify(t));
     clearTimeout(timer);
     timer = setTimeout(flush, 700);
+  }
+
+  /* ---- 编辑器里删模板 = 本地删 + 服务端删 ----
+     编辑器只清 localStorage（桌面版遗留行为），服务端那份 JSON 还在，
+     刷新时 loadFromServer 全量读回来 —— 这就是「删了模板刷新又回来」。
+     editor.html 在 UI 删除和 op:'delete' 两处都调这里。 */
+  function deleted(id){
+    if(!id) return;
+    delete pending[id];
+    fetch(API + '/templates/' + encodeURIComponent(id), { method:'DELETE' })
+      .then(function(r){ return r.json(); })
+      .then(function(d){
+        toParent({ type:'jb-deleted', ok:true, id:id, name:(d && d.name) || '' });
+        lastSync = new Date().toLocaleTimeString('zh-CN', {hour12:false});
+        state();
+      })
+      .catch(function(e){
+        toParent({ type:'jb-deleted', ok:false, id:id, error:String(e && e.message || e) });
+      });
   }
 
   /* ---- 状态广播 ---- */
@@ -119,7 +143,7 @@
     if(s) toParent({ type:'jb-state', state:s });
   }
 
-  window.__JB__ = { dirty: dirty, state: state, mute: function(v){ mute = !!v; }, flush: flush };
+  window.__JB__ = { dirty: dirty, deleted: deleted, state: state, mute: function(v){ mute = !!v; }, flush: flush };
 
   /* ---- 载入服务端模板（服务端为空就沿用编辑器自带的 6 套内置模板） ----
      注意：失败必须往外抛，不能在这里吞掉 —— 以前 catch 里直接 return -1，
@@ -137,25 +161,33 @@
           return r.json();
         });
       })).then(function(full){
-        /* 服务端为准；本地独有的内置模板按名称追加，第一次同步就进服务端 */
-        var have = {};
-        full.forEach(function(t){ have[t.name] = 1; });
-        var local = [];
-        try{
-          var idx = JSON.parse(localStorage.getItem('checkPrintTemplate_index_v2') || '[]');
-          idx.forEach(function(m){
-            if(!m || have[m.name]) return;
-            var raw = localStorage.getItem('checkPrintTemplate_tpl_' + m.id);
-            if(raw){ try{ local.push(JSON.parse(raw)); }catch(e){} }
-          });
-        }catch(e){}
-        return importAll(full.concat(local));
+        /* 服务端为准，本地不再往回灌。
+           以前这里会把「本地独有、服务端没有」的模板按名称追加进来 —— 编辑器
+           localStorage 里的残留因此被重新塞回服务端，删掉的模板刷新后又活过来。
+           真要迁移本地数据，URL 加 ?fromlocal=1 手动开一次。 */
+        var list = full.slice();
+        if(/[?&]fromlocal=1/.test(location.search)){
+          var have = {};
+          full.forEach(function(t){ have[t.name] = 1; });
+          try{
+            var idx = JSON.parse(localStorage.getItem('checkPrintTemplate_index_v2') || '[]');
+            idx.forEach(function(m){
+              if(!m || have[m.name]) return;
+              var raw = localStorage.getItem('checkPrintTemplate_tpl_' + m.id);
+              if(raw){ try{ list.push(JSON.parse(raw)); }catch(e){} }
+            });
+          }catch(e){}
+        }
+        return importAll(list);
       });
     });
   }
 
   function importAll(list){
     var clean = ensureMaps(list.map(unpack));
+    /* 载入直接替换全部模板，之前在途的脏数据（种子模板、旧本地模板）一律作废 */
+    pending = {};
+    clearTimeout(timer);
     /* 编辑器的 import 只认 {json:字符串} 或 {data:{templates:[...]}}，
        传 {templates:[...]} 它会抛「需要 {json} 字符串…」，一套模板都进不去，
        于是后面 switch 到服务端 id 必然报「模板不存在」——票面永远空白。 */
@@ -167,10 +199,12 @@
     }
     if(!one.ok){
       mute = false;
+      booting = false;
       toParent({ type:'jb-error', message:'模板载入失败：' + (one.error || '未知原因') });
       return -1;
     }
     mute = true;
+    booting = false;
     setTimeout(function(){ mute = false; }, 900);
     /* 导入后 activeTpl 被置 0，主动回报一次，外层才知道现在票面是哪套 */
     ready = true;
@@ -276,11 +310,13 @@
     if(n > 0) return;                    /* importAll 里已经发过 jb-ready */
     /* 服务端没有模板 = 用编辑器自带的那些；照样算就绪，否则外层永远等不到握手 */
     ready = true;
+    booting = false;                      /* 之后的操作是该存盘的，别再拦 */
     toParent({ type:'jb-ready', count: 0, builtin: true });
     state();
   }).catch(function(e){
     /* 取模板失败也别卡死：内置模板能填能打印，只是没同步到服务端 */
     ready = true;
+    booting = false;
     toParent({ type:'jb-ready', count: 0, builtin: true });
     toParent({ type:'jb-error', message:'服务端模板没取到，先用编辑器自带的：「'
       + String(e && e.message || e) + '」' });

@@ -1919,9 +1919,12 @@
   function deleteTemplate(){
     if(templates.length <= 1){ alert('至少保留一个模板。'); return; }
     var t = templates[activeTpl];
+    var tid = t.id;
     if(!confirm('确定删除模板「' + t.name + '」吗？该模板的底图、布局和所有支票记录都会删除，且不可恢复。')) return;
-    try{ localStorage.removeItem(tplKey(t.id)); }catch(e){}
+    try{ localStorage.removeItem(tplKey(tid)); }catch(e){}
     templates.splice(activeTpl, 1);
+    /* 服务端那份也要删，否则刷新时 jb-bridge 从服务端全量载入，模板又回来了 */
+    if(window.__JB__ && window.__JB__.deleted) window.__JB__.deleted(tid);
     if(activeTpl >= templates.length) activeTpl = templates.length - 1;
     writeIndex();
     applyTemplate(templates[activeTpl]);
@@ -3555,8 +3558,10 @@
         var i = needTpl(p && p.tpl);
         if(templates.length <= 1) throw new Error('至少保留一个模板');
         saveState();
-        try{ localStorage.removeItem(tplKey(templates[i].id)); }catch(e){}
+        var tid = templates[i].id;
+        try{ localStorage.removeItem(tplKey(tid)); }catch(e){}
         templates.splice(i, 1);
+        if(window.__JB__ && window.__JB__.deleted) window.__JB__.deleted(tid);
         if(activeTpl >= templates.length) activeTpl = templates.length - 1;
         if(activeTpl > i) activeTpl--;
         writeIndex();
@@ -3844,6 +3849,6 @@
   })();
 })();
 </script>
-<script src="jb-bridge.js"></script>
+<script src="jb-bridge.js?v=2.19.6"></script>
 </body>
 </html>

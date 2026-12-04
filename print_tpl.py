@@ -29,6 +29,7 @@ PRINT_DIR = os.path.join(DATA_DIR, 'print')
 TPL_DIR = os.path.join(PRINT_DIR, 'templates')
 BG_DIR = os.path.join(PRINT_DIR, 'bg')
 SEED_PATH = os.path.join(BASE_DIR, 'print_seed', 'templates.json')
+SEED_MARK = os.path.join(PRINT_DIR, '.seeded')
 ASSET_DIR = os.path.join(BASE_DIR, 'static', 'print-assets')
 
 for _d in (TPL_DIR, BG_DIR):
@@ -392,8 +393,17 @@ def delete(tid):
 
 
 def seed_if_empty():
-    """首次启动灌入内置 5 套模板。已有模板就不动，避免覆盖用户校准过的坐标。"""
+    """首次启动灌入内置 5 套模板；灌过一次就不再灌。
+
+    除了「目录里已有 json 就跳过」，还认 data/print/.seeded 标记：
+    用户把模板全删光、或整套换成自己的版式以后重启，不该被内置模板重新灌回来
+    —— 那是「删掉的模板又自己回来」的另一个来源。
+    确实要重新播种：删掉 data/print/.seeded 再启动。
+    """
+    if os.path.isfile(SEED_MARK):
+        return 0
     if os.path.isdir(TPL_DIR) and any(f.endswith('.json') for f in os.listdir(TPL_DIR)):
+        _touch_seed_mark()
         return 0
     if not os.path.isfile(SEED_PATH):
         print('[print] 缺少种子文件', SEED_PATH)
@@ -411,8 +421,17 @@ def seed_if_empty():
             s['bg'] = BG_PREFIX_ASSET + bg[len('print-assets/'):]
         save(s)
         n += 1
+    _touch_seed_mark()
     print('[print] 已灌入 %d 套内置模板' % n)
     return n
+
+
+def _touch_seed_mark():
+    try:
+        with open(SEED_MARK, 'w', encoding='utf-8') as fh:
+            fh.write(time.strftime('%Y-%m-%d %H:%M:%S'))
+    except OSError as e:
+        print('[print] 写播种标记失败（不影响使用）:', e)
 
 
 def _bg_info(bg):
