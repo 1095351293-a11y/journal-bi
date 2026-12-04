@@ -834,3 +834,23 @@
   另有 `print_tpl` 函数级测试：空目录首启灌 5 套并写 `.seeded`；清空全部模板再重启 = **0 套**（不再重灌）。
 - **涉及**：`static/print/editor.html`、`static/print/jb-bridge.js`、`print_tpl.py`、`static/app.js`、`static/index.html`、`tools/import_desk_tpl.py`
 - **提交**：本次
+
+---
+
+### 24. 导入的模板跟桌面版对不上：导出脚本读错了浏览器 profile
+
+- **现象**：按上面第 23 条把「桌面版模板」导进日记账后，用户截图说「不对啊」。日记账里是 **默认支票 / 请款单(A4横) / 香港支票(HKD) / 中银汇款单(A4) / 汇款申请书(A4) / 华人本票(211×150)**；用户屏幕上的桌面版是 **澳门支票 / 广发提款单 / 香港支票(HKD) / 汇款申请书(A4) / 华人本票(211×150) / 中银汇款单**。名字、记录条数、字段数全不一样。
+- **原因**：`tools/dump_desk_tpl.mjs` 把 `--user-data-dir` 写死成 `C:/Users/Lenovo/Desktop/打印模板/.tpl/edgeprof4` —— 那是早期调试用的**空 profile**。用户平时是直接双击 `打印模板.html`，模板存在**默认 Edge profile** 里。所以导出来的是 15:12 那次遗留的旧快照，不是用户当下的数据。
+  - 间接原因：`file://` 的 localStorage 按 profile 隔离，两个 profile 同名文件互不可见，光看模板名字又都像（底图都是澳门华人银行），很容易误判为「导成功了」。
+- **解决**：
+  - `dump_desk_tpl.mjs` 重写：先把主 profile 的 `Local State` + `Default/{Local Storage, Preferences, Session Storage}` 拷到 `%TEMP%/edgeprof_dump`（主 profile 被运行中的 Edge 锁着，不能直接用），再用副本 `launch`；支持 `--out` / `--profile`；多页模板 `extraPages[].bg` 一并抽成文件（不然 `normalize()` 会因为 `bg` 为空把整页丢掉）。
+  - `import_desk_tpl.py` 支持 `--src`（默认仍 `tools/_desk_tpl`），并处理 `extraPages[]._bgFile` → `data/print/bg/desk_<id>_p<n>.jpeg`。
+  - `.gitignore` 加 `tools/_desk_tpl*/`：导出中间产物含真实收款人、金额，绝不入库。
+- **验证**：导出 6 套 → `澳门支票(8 字段/12 记录)`、`广发提款单(5/1)`、`香港支票HKD(8/15)`、`汇款申请书A4(21/3，附加页 1)`、`华人本票(6/2)`、`中银汇款单(18/6)`，与桌面版逐个对上；导入后 `/api/print/templates` 返回同样 6 个 id 与名称；Edge 逐套切换渲染，无 console 报错，底图与字段位置正常。
+- **重新导出的正确姿势**：
+  ```
+  node tools/dump_desk_tpl.mjs --out tools/_desk_tpl2
+  python tools/import_desk_tpl.py --src tools/_desk_tpl2
+  ```
+- **涉及**：`tools/dump_desk_tpl.mjs`、`tools/import_desk_tpl.py`、`.gitignore`、`data/print/templates/*`（数据，不入库）
+- **提交**：本次

@@ -50,4 +50,5 @@ tools/_ui_shot.png
 
 # 桌面版模板导出中间产物（含用户底图，不入库）
 tools/_desk_tpl/
+tools/_desk_tpl*/
 tools/_write_shot.png

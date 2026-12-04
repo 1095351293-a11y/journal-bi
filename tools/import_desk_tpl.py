@@ -6,7 +6,7 @@
     checkPrintTemplate_tpl_<id>         -> {id,name,bg(dataURL),fields,records,settings,...}
 
 这里只认 `tools/_desk_tpl/` 下已经导出好的中间文件（<id>.json + 同名图片），
-不碰浏览器：导出那步见 tools/dump_desk_tpl.mjs（puppeteer 读 edgeprof 的 localStorage）。
+不碰浏览器：导出那步见 tools/_dump2.mjs（puppeteer 读 edgeprof 的 localStorage）。
 
 用法：
     python tools/import_desk_tpl.py            # 先备份，再导入，旧模板移到 templates_old_<ts>/
@@ -27,6 +27,10 @@ import print_tpl                                  # noqa: E402
 from print_ai import _guess_map                   # noqa: E402  联动语义：按字段名猜
 
 SRC = os.path.join(BASE, 'tools', '_desk_tpl')
+if '--src' in sys.argv:
+    _i = sys.argv.index('--src')
+    if _i + 1 < len(sys.argv):
+        SRC = os.path.join(BASE, sys.argv[_i + 1])
 DRY = '--dry-run' in sys.argv
 STAMP = time.strftime('%Y%m%d_%H%M%S')
 
@@ -64,32 +68,58 @@ def old_map_index():
     return idx
 
 
+def _bg_path(name):
+    """_bgFile 里的名字是相对导出目录的文件名（tools/_desk_tpl*/xxx.jpeg）。"""
+    if not name:
+        return ''
+    if os.path.isabs(name):
+        return name
+    for base in (SRC, os.path.join(BASE, 'tools')):
+        p = os.path.join(base, name)
+        if os.path.exists(p):
+            return p
+    return ''
+
+
+def _place_bg(bg_file, out_name):
+    """把底图复制进 data/print/bg，返回服务端前缀路径。"""
+    if not bg_file or not os.path.exists(bg_file):
+        return ''
+    ext = os.path.splitext(bg_file)[1] or '.jpg'
+    name = out_name + ext
+    if not DRY:
+        shutil.copyfile(bg_file, os.path.join(BG_DIR, name))
+    return print_tpl.BG_PREFIX_FILE + name
+
+
 def convert(src_json, inherited):
     """桌面版模板 JSON → 服务端模板 dict（底图从 dataURL 落成文件）。"""
     t = json.load(open(src_json, encoding='utf-8'))
-    bg_file = t.pop('_bgFile', '')
+    bg_file = _bg_path(t.pop('_bgFile', ''))
     t.pop('_bgBytes', None)
-    if bg_file and not os.path.isabs(bg_file):
-        bg_file = os.path.join(BASE, 'tools', bg_file)
-    if bg_file and os.path.exists(bg_file):
-        ext = os.path.splitext(bg_file)[1] or '.jpg'
-        name = 'desk_%s%s' % (t['id'], ext)
-        if not DRY:
-            shutil.copyfile(bg_file, os.path.join(BG_DIR, name))
-        t['bg'] = print_tpl.BG_PREFIX_FILE + name
-    else:
-        t['bg'] = ''
+    t['bg'] = _place_bg(bg_file, 'desk_%s' % t['id'])
+    # 多页模板：第 2 页起的底图同样落盘，否则 normalize 会把整页丢掉
+    for i, pg in enumerate(t.get('extraPages') or []):
+        bf = _bg_path(pg.pop('_bgFile', ''))
+        if bf:
+            pg['bg'] = _place_bg(bf, 'desk_%s_p%d' % (t['id'], i + 1))
     # map 三级兜底：桌面版已有 → 同名旧模板继承 → 按字段名猜（猜不准留空）
     same = inherited.get(t.get('name', ''), {})
     for f in t.get('fields') or []:
         if f.get('map'):
             continue
         f['map'] = same.get(f.get('name', '')) or _guess_map(f)
+    for pg in t.get('extraPages') or []:
+        for f in pg.get('fields') or []:
+            if f.get('map'):
+                continue
+            f['map'] = _guess_map(f)
     return print_tpl.normalize(t)
 
 
 def main():
-    srcs = sorted(glob.glob(os.path.join(SRC, '*.json')))
+    srcs = [p for p in sorted(glob.glob(os.path.join(SRC, '*.json')))
+            if not os.path.basename(p).startswith('_')]
     if not srcs:
         print('没有可导入的模板：', SRC)
         return 1
@@ -112,9 +142,9 @@ def main():
         if not DRY:
             json.dump(t, open(out, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
         n_map = sum(1 for f in t['fields'] if f.get('map') and f['map'] != '-')
-        print('  %-22s %-18s 字段 %2d（可联动 %d）| 记录 %d | 底图 %s'
+        print('  %-18s %-18s 字段 %2d（可联动 %d）| 记录 %2d | 附加页 %d | 底图 %s'
               % (t['id'], t['name'], len(t['fields']), n_map,
-                 len(t['records']), t['bg']))
+                 len(t['records']), len(t.get('extraPages') or []), t['bg']))
     print('\n完成：%d 套' % len(srcs))
     return 0
 
