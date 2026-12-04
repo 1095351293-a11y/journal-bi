@@ -5777,6 +5777,8 @@ function jbpDot(on){
 /* ---------- 页面 ---------- */
 async function renderPrint(){
   if(!JBP.tpls.length) await jbpLoadTpls();
+  /* 换了公司之后，原来选中的账户可能已不在范围内，留着会一条都筛不出来 */
+  if(JBP.accId && !isAllCo() && accById(+JBP.accId)?.company_id !== S.company) JBP.accId = '';
   $('#content').innerHTML = `
   <div class="jbprint${JBP.fold ? ' fold' : ''}" id="jbprint">
     <aside class="jbp-side" id="jbpSide">
@@ -5801,10 +5803,7 @@ async function renderPrint(){
         </div>
         <div class="jbp-search">
           <input id="jbpQ" class="inp" placeholder="搜收款人 / 摘要 / 支票号" value="${esc(JBP.q)}">
-          <select id="jbpAcc" class="inp"><option value="">全部账户</option>
-            ${S.accounts.map(a => `<option value="${a.id}" ${String(a.id)===String(JBP.accId)?'selected':''}>
-              ${esc(a.name)}${a.currency?' · '+esc(a.currency):''}</option>`).join('')}
-          </select>
+          <select id="jbpAcc" class="inp">${jbpAccOptions()}</select>
         </div>
         <div class="jbp-list" id="jbpList"><div class="jbp-empty">载入中…</div></div>
       </div>
@@ -5831,7 +5830,7 @@ async function renderPrint(){
     </aside>
 
     <div class="jbp-main">
-      <iframe id="jbpFrame" class="jbp-frame" src="/print/editor.html?v=2.19.6" title="票据打印编辑器"></iframe>
+      <iframe id="jbpFrame" class="jbp-frame" src="/print/editor.html?v=2.19.8" title="票据打印编辑器"></iframe>
     </div>
   </div>`;
 
@@ -5851,6 +5850,34 @@ async function renderPrint(){
 }
 
 /* ---------- 候选流水 ---------- */
+/* 账户下拉统一按公司分组：
+   - 只看单个公司时平铺（本来就只有一家，再分组是噪音）
+   - 全部公司时用 optgroup 分堆，顺序跟侧栏公司列表一致
+   - withAll=true 时补一个「全部账户」空项（筛选场景用，记账场景不用） */
+function accOptionsByCo(list, curId, withAll){
+  const accs = list || (isAllCo() ? S.accounts : S.accounts.filter(a => a.company_id === S.company));
+  const cur = String(curId == null ? '' : curId);
+  const one = a => `<option value="${a.id}"${String(a.id)===cur?' selected':''}>${esc(a.name)}${a.currency?' · '+esc(a.currency):''}</option>`;
+  let h = withAll ? '<option value="">全部账户</option>' : '';
+  if(!isAllCo()) return h + accs.map(one).join('');
+  const byCo = {};
+  accs.forEach(a => { (byCo[a.company_id] = byCo[a.company_id] || []).push(a); });
+  Object.keys(byCo).sort((x, y) => coOrder(x) - coOrder(y)).forEach(cid => {
+    const co = compById(+cid);
+    h += `<optgroup label="${esc(co ? co.name : '其他公司')}（${byCo[cid].length}）">`
+      + byCo[cid].map(one).join('') + '</optgroup>';
+  });
+  return h;
+}
+/* 公司排序位次：按侧栏公司下拉的顺序，找不到的垫后 */
+function coOrder(cid){
+  const i = S.companies.findIndex(c => c.id === +cid);
+  return i < 0 ? 999 : i;
+}
+function jbpAccOptions(){
+  return accOptionsByCo(null, JBP.accId, true);
+}
+
 async function jbpLoadList(){
   const box = $('#jbpList'); if(!box) return;
   box.innerHTML = '<div class="jbp-empty">载入中…</div>';
@@ -5858,7 +5885,7 @@ async function jbpLoadList(){
   if(JBP.q) qs.set('q', JBP.q);
   if(JBP.accId) qs.set('account_id', JBP.accId);
   if(!isAllCo()) qs.set('company_id', S.company);
-  qs.set('limit', '60');
+  qs.set('limit', '120');
   let items = [];
   try{
     const d = await api('/api/print/link/entries?' + qs.toString());
@@ -5873,25 +5900,52 @@ async function jbpLoadList(){
     box.innerHTML = '<div class="jbp-empty">这个范围里没有流水。<br>换个账户或清空搜索试试。</div>';
     return;
   }
-  box.innerHTML = items.map(e => {
-    const amt = +e.debit || +e.credit || 0;
-    const dir = (+e.debit > 0) ? 'in' : 'out';   /* 借方=收入→in(绿)，贷方=支出→out(红)，与流水表一致 */
-    const acc = e.account ? e.account.name : ('账户' + e.account_id);
-    const ccy = e.account ? e.account.currency : '';
-    const on = JBP.src === e.id ? ' on' : '';
-    return `<div class="jbp-item${on}" data-act="jbp-fill" data-id="${e.id}" title="带入票面">
-      <div class="jbp-it1">
-        <span class="jbp-date">${esc(e.date)}</span>
-        <b class="jbp-amt ${dir}">${esc(ccy)} ${fmt(amt)}</b>
-      </div>
-      <div class="jbp-it2">${esc(e.party || e.description || '—')}</div>
-      <div class="jbp-it3">
-        <span>${esc(acc)}</span>
-        ${e.check_no ? `<span>· 票号 ${esc(e.check_no)}</span>` : ''}
-        ${e.print_job ? `<span class="jbp-tag" title="${esc(e.print_job.tpl_name)} ${esc(e.print_job.printed_at||'')}">已打过</span>` : ''}
-      </div>
-    </div>`;
+  box.innerHTML = jbpGroupByCo(items).map(g => {
+    const head = g.multi
+      ? `<div class="jbp-grp"><b>${esc(g.name)}</b><span>${g.items.length} 笔</span></div>`
+      : '';
+    return head + g.items.map(e => {
+      const amt = +e.debit || +e.credit || 0;
+      const dir = (+e.debit > 0) ? 'in' : 'out';   /* 借方=收入→in(绿)，贷方=支出→out(红)，与流水表一致 */
+      const acc = e.account ? e.account.name : ('账户' + e.account_id);
+      const ccy = e.account ? e.account.currency : '';
+      const on = JBP.src === e.id ? ' on' : '';
+      return `<div class="jbp-item${on}" data-act="jbp-fill" data-id="${e.id}" title="带入票面">
+        <div class="jbp-it1">
+          <span class="jbp-date">${esc(e.date)}</span>
+          <b class="jbp-amt ${dir}">${esc(ccy)} ${fmt(amt)}</b>
+        </div>
+        <div class="jbp-it2">${esc(e.party || e.description || '—')}</div>
+        <div class="jbp-it3">
+          <span>${esc(acc)}</span>
+          ${e.check_no ? `<span>· 票号 ${esc(e.check_no)}</span>` : ''}
+          ${e.print_job ? `<span class="jbp-tag" title="${esc(e.print_job.tpl_name)} ${esc(e.print_job.printed_at||'')}">已打过</span>` : ''}
+        </div>
+      </div>`;
+    }).join('');
   }).join('');
+}
+
+/* 流水按公司归堆：一家公司一段，段内保持接口给的日期倒序 */
+function jbpGroupByCo(items){
+  const all = isAllCo();
+  if(!all){
+    return [{ cid: S.company, name: coName(), multi: false, items: items }];
+  }
+  const out = [], at = {};
+  items.forEach(e => {
+    const cid = e.account ? e.account.company_id : 0;
+    if(!(cid in at)){
+      at[cid] = out.length;
+      const co = compById(cid);
+      out.push({ cid: cid, name: co ? co.name : '未归公司', multi: false, items: [] });
+    }
+    out[at[cid]].items.push(e);
+  });
+  out.forEach(g => { g.multi = out.length > 1; });
+  /* 公司顺序跟侧栏下拉一致，别让当天哪家最新谁就排最前 */
+  out.sort((a, b) => coOrder(a.cid) - coOrder(b.cid));
+  return out;
 }
 
 /* ---------- 做账 → 打印 ---------- */
@@ -6102,10 +6156,7 @@ function jbpDraftForm(d, linked){
   return `
     <div class="jbp-f">
       <label>账户</label>
-      <select class="inp" data-jbp="account_id">
-        ${list.map(a => `<option value="${a.id}" ${+a.id === +d.account_id ? 'selected' : ''}>
-          ${esc(a.name)}${a.currency?' · '+esc(a.currency):''}</option>`).join('')}
-      </select>
+      <select class="inp" data-jbp="account_id">${accOptionsByCo(list, d.account_id, false)}</select>
     </div>
     <div class="jbp-f2">
       <div class="jbp-f"><label>日期</label><input class="inp" type="date" data-jbp="date" value="${esc(d.date)}"></div>

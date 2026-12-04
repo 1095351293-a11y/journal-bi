@@ -854,3 +854,29 @@
   ```
 - **涉及**：`tools/dump_desk_tpl.mjs`、`tools/import_desk_tpl.py`、`.gitignore`、`data/print/templates/*`（数据，不入库）
 - **提交**：本次
+
+### 25. 票据打印左侧账号选择不区分公司，全部公司下账户混成一坨
+
+**现象**
+- 「全部公司」视图下，① 的账户下拉是一长串平铺，中山、横琴、澳门各家的户名混在一起，分不清哪个户属于哪家公司
+- 同一界面里 ③「存成一笔新流水」的账户下拉也是全平铺
+- 选定单个公司后，① 的下拉**仍然列出别家公司的账户**（越权错觉，选中后必然筛出 0 条）
+- 流水列表本身也看不出某笔属于哪家公司，只能靠账户名猜
+
+**原因**
+- `renderPrint()` 里下拉直接 `S.accounts.map(...)`，没做公司过滤也没分组
+- 列表 `jbpLoadList()` 拿到后端给的平铺数组就往模板里塞，未按 `account.company_id` 归堆
+- 切换公司时只重建视图，`JBP.accId` 若指向上一家公司的账户会被继续带进查询
+
+**解决**
+- 新增 `accOptionsByCo(list, curId, withAll)`：单一公司时平铺，全部公司时按 `optgroup` 分公司分组（label 带账户数），排序用 `coOrder()` 跟侧栏公司下拉完全一致
+- ① 用 `jbpAccOptions()`（带「全部账户」空项），③ 用 `accOptionsByCo(list, d.account_id, false)`（不带空项），两处共用同一套分组
+- `jbpGroupByCo(items)`：按 `account.company_id` 把流水归堆，段间顺序同侧栏公司顺序（不按"谁最新谁在前"，避免每天顺序乱跳）；只有 ≥2 家时才插标题，单公司不插噪音
+- 分组标题 `.jbp-grp` 吸顶（`position:sticky`），滚长列表时知道当前是哪家的账
+- `renderPrint()` 开头清理越界筛选：`JBP.accId` 不属于当前公司就重置为空
+- 顺手修：306px 侧栏里搜索框和账户下拉挤一行，搜索框只剩 170px、账户名显示不全 → `.jbp-search` 改竖排两行、各占 100% 宽
+- 取数上限 60 → 120，避免小公司最近无流水时在「全部公司」里整段消失
+
+**涉及**：`static/app.js`（`accOptionsByCo`/`coOrder`/`jbpAccOptions`/`jbpGroupByCo`/`renderPrint`/`jbpLoadList`/`jbpDraftForm`）、`static/style.css`（`.jbp-grp`、`.jbp-search`）、`static/index.html`（版本 2.19.8）
+**验证**：Edge headless 实测——全部公司 6 家公司 optgroup 顺序与侧栏一致、列表 5 段（60/8/2/14/36 笔）；单公司平铺且不含别家账户；选账户后筛到单户；切到另一家公司时筛选自动清空、草稿账户跟着换；`account_id` 过滤后端确认只返回单户
+**提交**：本次

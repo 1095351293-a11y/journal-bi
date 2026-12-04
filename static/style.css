@@ -1020,12 +1020,18 @@ body.agent-open .agent-fab{opacity:0;pointer-events:none;transform:scale(.8)}
 .jbp-tplrow{display:flex;gap:6px;align-items:center;margin-bottom:6px}
 .jbp-tplrow select{flex:1;min-width:0}
 .jbp-chk{display:inline-flex;align-items:center;gap:3px;font-size:12px;color:var(--muted);flex:none}
-.jbp-search{display:flex;gap:6px;margin-bottom:6px}
-.jbp-search .inp{flex:1;min-width:0}
-.jbp-search select{flex:0 0 116px;width:116px}
+/* 306px 侧栏塞两栏太窄，搜索框只剩 170px、账户名也显示不全 → 各占一行 */
+.jbp-search{display:flex;flex-direction:column;gap:6px;margin-bottom:6px}
+.jbp-search .inp{width:100%;min-width:0}
 
 /* 34vh 太贪：850px 屏下会把 ③ 的「写入流水」按钮挤出可视区，压到 26vh 封顶 240px */
 .jbp-list{max-height:min(26vh,240px);overflow:auto;border:1px solid var(--line);border-radius:8px;background:#fff}
+/* 公司分组小标题：吸顶，滚到哪都知道当前是哪家的账 */
+.jbp-grp{position:sticky;top:0;z-index:1;display:flex;justify-content:space-between;align-items:baseline;
+  gap:6px;padding:4px 8px;background:var(--blue-soft,#eff6ff);border-bottom:1px solid var(--line);
+  font-size:11.5px;color:#1e40af}
+.jbp-grp b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jbp-grp span{flex:none;color:var(--muted);font-variant-numeric:tabular-nums}
 .jbp-item{padding:6px 8px;border-bottom:1px solid #f1f5f9;cursor:pointer}
 .jbp-item:last-child{border-bottom:0}
 .jbp-item:hover{background:var(--blue-soft)}
