@@ -746,3 +746,43 @@
   另：首页会自动弹「待办提醒」，遮罩挡住所有点击，脚本里先关掉它——这也是人工复测时必须先点的。
 - **涉及**：`static/app.js`（`jbpFill` / `jbpLoadList` / `jbpWrite`）、`static/style.css`（`.jbp-sec/.jbp-list/.jbp-btns`）、`tools/print_ui_e2e.mjs`（新增）、`tools/package.json`
 - **提交**：本次
+
+---
+
+### 20. 模板以桌面版为准：导入 6 套、清掉系统里那 17 份
+
+- **背景**：桌面版《打印模板.html》把模板和底图整个塞在浏览器 localStorage（`checkPrintTemplate_tpl_<id>`，底图是 dataURL）。
+  `file://` 和 `http://127.0.0.1:8765` 是两个 origin，**localStorage 不互通**，所以桌面版里攒的模板在系统里看不到。
+- **做法**：
+  1. `tools/dump_desk_tpl.mjs`：用 puppeteer 以 `--user-data-dir=.tpl/edgeprof4`（最近一次使用的 profile）打开桌面版 HTML，
+     把 `checkPrintTemplate_index_v2` + 每套 `tpl_<id>` 读出来，底图 base64 落地成图片；
+  2. `tools/import_desk_tpl.py`：转成服务端格式写 `data/print/templates/<id>.json`，底图进 `data/print/bg/desk_<id>.jpeg`，`bg` 写 `file/<name>`；
+     **map 三级兜底**（桌面版已有 → 同名旧模板继承 → 按字段名猜），否则新模板 map 全空，汇款单上四五个「附言」会被同时填同一个摘要；
+  3. 旧模板 17 份整体 `move` 到 `data/print/templates_old_<时间戳>/`，**不删**；`data/print` 全量先备份到 `data/backups/print_<时间戳>/`。
+- **结果**：列表从 9 套（含 8 份重复的「默认支票」）变成桌面版那 6 套：默认支票 / 请款单(A4横) / 香港支票(HKD) /
+  中银汇款单(A4) / 汇款申请书(A4) / 华人本票(211×150)；桌面版里填过的记录（`records`，默认支票 8 条）一并带过来。
+- **涉及**：`tools/dump_desk_tpl.mjs`、`tools/import_desk_tpl.py`、`data/print/*`（不入库）
+
+### 21. 写入账必须先确认，并查一遍疑似重复（确认层可改）
+
+- **要求**：任何会进账本的动作都要人点头；AI/识别出来的东西尤其不能点一下就入库；顺带防重复记账。
+- **后端**：新增 `POST /api/entries/dup-check`（单笔或 `items` 批量）。规则：
+  - 硬前提：金额相等（同票号可例外）；
+  - 加分：同账户 +0.25 / 票号同 +0.35 / 同一天 +0.2（≤3 天 +0.1）/ 摘要或收款人很像 +0.2（相近 +0.1）；
+  - 减分：方向相反 −0.15；
+  - 候选范围：同账户 ±7 天，同公司其它账户 ±3 天（钱可能从别的户走了），票号撞车不限金额。
+  - 只看分数 ≥0.45 的，最多回 5 条，带 `why` 文字说明。**只提示不拦**，拦不拦由人决定。
+- **前端**：
+  - 通用确认层 `jbConfirm()`（Promise，Esc/点遮罩=取消），`z-index` 临时抬到 1300 压住 AI 识别那个 1200 的浮层；
+  - `jbpWrite()`：先查重 → 弹确认层，**账户/日期/方向/金额/收款人/摘要/票号 7 个字段都可直接改**，改完点确认写的是改后的值；
+    命中重复时额外给「改为更新那条已有的」按钮（把那笔改成更新，不留第二份）；
+  - 批量入账 `doSave()`：先整批查重 → 命中的行在表格里标黄底+「疑似重复 N」，确认层里逐笔勾选（取消勾选＝跳过这笔），
+    没命中也要再确认一眼（账户/笔数/合计）。
+- **验证**（`tools/print_write_e2e.mjs`，只打隔离实例 8766）：
+  ```
+  JOURNAL_DATA_DIR=<副本> JOURNAL_PORT=8766 NO_BROWSER=1 python app.py
+  cd tools && npm run test:write
+  ```
+  断言：点写入不立即发请求 → 确认层 7 字段可改 → 改金额/摘要后确认 → 库里是**改后**的值且没留旧值 → 同内容再写一次会提示疑似并给「改为更新」。当前 **PASS**。
+- **涉及**：`app.py`（`_sim/_score_dup/_dup_hits`、`/api/entries/dup-check`）、`static/app.js`（`jbConfirm/jbcDupList/jbpWrite/doSave`）、`static/style.css`（`.jbc-*`、`.aib-tr.dup`）、`tools/print_write_e2e.mjs`
+- **提交**：本次

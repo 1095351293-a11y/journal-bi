@@ -5,7 +5,8 @@
   "description": "浏览器侧集成测试（jsdom）：不需要真浏览器也能验打印编辑器的填充链路",
   "scripts": {
     "test:print": "node print_e2e.mjs",
-    "test:ui": "node print_ui_e2e.mjs"
+    "test:ui": "node print_ui_e2e.mjs",
+    "test:write": "node print_write_e2e.mjs"
   },
   "devDependencies": {
     "jsdom": "^31.0.0"

@@ -83,12 +83,76 @@ const accRate  = a  => rateOf(a.currency);
 
 /* ============ 弹窗 ============ */
 const overlay = $('#modalOverlay'), modalBox = $('#modalBox');
+var _jbcResolve = null;            /* 确认弹层的挂起 Promise（Esc/点遮罩要能取消） */
 function openModal(html){ modalBox.innerHTML = html; overlay.classList.remove('hidden'); }
 function closeModal(){
+  if(typeof _jbcResolve === 'function'){ const r = _jbcResolve; _jbcResolve = null; r(false); }
   overlay.classList.add('hidden'); modalBox.innerHTML=''; modalBox.style.width='';
+  overlay.style.zIndex = '';                       /* 临时抬高过，关掉要还原 */
   if(pendingRefresh){ pendingRefresh = false; setTimeout(()=>{ refreshAfterWrite(); }, 0); }
 }
 overlay.addEventListener('mousedown', e=>{ if(e.target===overlay) closeModal(); });
+
+/* 通用确认层：返回 Promise<{act:'ok'|'extra'|'cancel', data}>
+   - opt.html     正文（可以直接放输入框，人能在确认前改）
+   - opt.collect  点确认时先跑它，把表单值取出来（此时 DOM 还在）
+   写账这类不可逆动作一律走它——不许再出现「点一下就进库」的地方。 */
+function jbConfirm(opt){
+  opt = opt || {};
+  return new Promise(resolve=>{
+    let settled = false;
+    const done = v => {
+      if(settled) return;
+      settled = true;
+      _jbcResolve = null;
+      resolve(v);
+    };
+    _jbcResolve = () => done({ act: 'cancel', data: null });
+    openModal(`
+      <div class="modal-title">${esc(opt.title || '确认')}
+        <button class="modal-close" data-jbc="cancel">✕</button></div>
+      <div class="jbc-body">${opt.html || ''}</div>
+      <div class="jbc-ft">
+        ${opt.extra ? `<button class="btn jbc-extra" data-jbc="extra">${esc(opt.extra)}</button>` : ''}
+        <button class="btn" data-jbc="cancel">${esc(opt.cancelText || '取消')}</button>
+        <button class="btn ${opt.danger ? 'danger' : 'primary'}" data-jbc="ok">${esc(opt.okText || '确认')}</button>
+      </div>`);
+    /* AI 识别那个批量弹层是 z-index:1200 的独立浮层，确认层得压得住它 */
+    overlay.style.zIndex = '1300';
+    const h = e => {
+      const b = e.target.closest('[data-jbc]');
+      if(!b) return;
+      modalBox.removeEventListener('click', h);
+      const act = b.dataset.jbc === 'extra' ? 'extra' : (b.dataset.jbc === 'ok' ? 'ok' : 'cancel');
+      let data = null;
+      if(act !== 'cancel' && typeof opt.collect === 'function'){
+        try{ data = opt.collect(modalBox); }catch(err){ console.warn('collect 失败', err); }
+      }
+      _jbcResolve = null;      /* 先摘掉，免得 closeModal 把它当成取消 */
+      closeModal();
+      done({ act: act, data: data });
+    };
+    modalBox.addEventListener('click', h);
+  });
+}
+
+/* 疑似重复的候选，渲染成一张小表（两处都用） */
+function jbcDupList(hits){
+  if(!hits || !hits.length) return '';
+  return `<div class="jbc-dup">
+    <div class="jbc-dup-t">⚠ 可能已经记过（${hits.length} 条）</div>
+    ${hits.map(h => `<div class="jbc-hit">
+      <div class="jbc-hit1">
+        <span class="jbc-hit-d">${esc(h.date)}</span>
+        <b class="jbc-hit-a ${h.dir === 'in' ? 'in' : 'out'}">${esc(h.dir === 'in' ? '收' : '支')} ${fmt(h.amount)}</b>
+        <span class="jbc-hit-s">${Math.round((h.score || 0) * 100)}%</span>
+      </div>
+      <div class="jbc-hit2">${esc(h.description || h.party || '—')}</div>
+      <div class="jbc-hit3">#${h.id} · ${esc(h.account_name || '')}${h.why && h.why.length ? ' · ' + esc(h.why.join('、')) : ''}</div>
+    </div>`).join('')}
+    <div class="jbc-dup-f">确认不是同一笔再写；如果确实是同一笔，用下面的按钮改成更新那一条。</div>
+  </div>`;
+}
 document.addEventListener('keydown', e=>{
   if(e.altKey && !e.ctrlKey && (e.key === 'a' || e.key === 'A')){
     e.preventDefault(); agentToggle(); return;
@@ -1886,10 +1950,10 @@ function openEntryModal(entryId){
             </div>
             ${part.map((r, i) => {
               const gi = pg * PAGE + i;
-              return `<div class="aib-tr${r.on ? '' : ' off'}" data-row="${gi}">
+              return `<div class="aib-tr${r.on ? '' : ' off'}${r.dup ? ' dup' : ''}" data-row="${gi}">
                 <span><input type="checkbox" data-aib="on" data-i="${gi}" ${r.on ? 'checked' : ''}></span>
                 <span><input class="inp aib-i" type="date" data-i="${gi}" data-k="date" value="${esc(r.date || '')}"></span>
-                <span><input class="inp aib-i" data-i="${gi}" data-k="description" value="${esc(r.description || '')}" placeholder="摘要"></span>
+                <span><input class="inp aib-i" data-i="${gi}" data-k="description" value="${esc(r.description || '')}" placeholder="摘要">${r.dup ? `<i class="aib-dup" title="${esc(r.dup.map(h => '#' + h.id + ' ' + h.date + ' ' + (h.description || h.party || '')).join('\n'))}">疑似重复 ${r.dup.length}</i>` : ''}</span>
                 <span><input class="inp aib-i" data-i="${gi}" data-k="party" value="${esc(r.party || '')}" placeholder="对方"></span>
                 <span><select class="inp aib-i" data-i="${gi}" data-k="dir">
                   <option value="out" ${r.dir === 'out' ? 'selected' : ''}>支出</option>
@@ -1914,7 +1978,7 @@ function openEntryModal(entryId){
         const bad = picked.find(r => !/^\d{4}-\d{2}-\d{2}$/.test(r.date));
         if(bad){ tipFlash(`「${bad.description || '有一笔'}」日期不对，先补上`, true); return; }
         const ok = wrap.querySelector('[data-aib="ok"]');
-        if(ok){ ok.disabled = true; ok.textContent = '入账中…'; }
+        if(ok){ ok.disabled = true; ok.textContent = '查重中…'; }
         try{
           const body = picked.map(r => ({
             account_id: e.account_id, date: r.date,
@@ -1924,7 +1988,79 @@ function openEntryModal(entryId){
             debit: r.dir === 'in' ? r2n(r.amount) : 0,
             credit: r.dir === 'out' ? r2n(r.amount) : 0
           }));
-          const d = await jpost('/api/entries/batch', {entries: body});
+
+          /* ① 查重：命中就在行上标红，命中哪几条一并摆出来 */
+          let dupOf = {};                       /* 行下标 → 候选数组 */
+          try{
+            const chk = await jpost('/api/entries/dup-check', { items: body });
+            (chk.items || []).forEach(it => {
+              if(it && it.hits && it.hits.length) dupOf[it.index] = it.hits;
+            });
+          }catch(err){
+            console.warn('查重失败', err);
+          }
+          rows.forEach(r => { r.dup = null; });
+          Object.keys(dupOf).forEach(i => {
+            const idx = rows.indexOf(picked[+i]);
+            if(idx >= 0) rows[idx].dup = dupOf[+i];
+          });
+          paint();
+          const sus = Object.keys(dupOf).length;
+          if(sus){
+            /* ② 有疑似：不直接写。逐笔列出来，人能取消打勾跳过，也能点取消回去改数 */
+            const list = Object.keys(dupOf).map(i => {
+              const r = picked[+i], h = dupOf[i][0];
+              return `<label class="jbc-pick">
+                <input type="checkbox" data-jbs="${+i}" checked>
+                <span class="jbc-pick-b">第 ${+i + 1} 笔「${esc(r.description || r.party || '—')}」${fmt(r.amount)}</span>
+                <span class="jbc-pick-c">像 #${h.id} ${esc(h.date)} ${esc(h.description || h.party || '')}（${Math.round(h.score * 100)}%）</span>
+              </label>`;
+            }).join('');
+            const rr = await jbConfirm({
+              title: `有 ${sus} 笔可能已经记过`,
+              html: `<div class="jbc-note">打勾的照样入账，取消打勾就跳过它。想改内容就点「取消」，回到表格里逐格改。</div>
+                     <div class="jbc-picks">${list}</div>`,
+              okText: '按勾选入账',
+              collect: box => ({
+                skip: Array.from(box.querySelectorAll('[data-jbs]'))
+                  .filter(x => !x.checked).map(x => +x.dataset.jbs),
+              }),
+            });
+            if(rr.act === 'cancel'){
+              if(ok){ ok.disabled = false; ok.textContent = `确认入账 ${cnt()} 笔`; }
+              return;
+            }
+            const skip = (rr.data && rr.data.skip) || [];
+            const keep = body.filter((_, i) => skip.indexOf(i) < 0);
+            if(!keep.length){
+              tipFlash('全被你跳过了，没有可入账的', true);
+              if(ok){ ok.disabled = false; ok.textContent = `确认入账 ${cnt()} 笔`; }
+              return;
+            }
+            const d2 = await jpost('/api/entries/batch', { entries: keep });
+            wrap.remove(); rows = []; paintItems(); closeModal();
+            await refreshAfterWrite();
+            jfFlash(`已入账 ${d2.count || keep.length} 笔` + (skip.length ? `，跳过 ${skip.length} 笔疑似重复` : ''));
+            return;
+          }
+          /* ③ 没疑点也要人再确认一眼：账户 + 笔数 + 合计 */
+          const tot = picked.reduce((a, r) => a + r.amount, 0);
+          const go = await jbConfirm({
+            title: `确认入账 ${picked.length} 笔？`,
+            html: `<div class="jbc-sum">
+                <div class="wide"><label>账户</label><b>${esc((accById(e.account_id) || {}).name || '')}</b></div>
+                <div><label>笔数</label><b>${picked.length}</b></div>
+                <div><label>合计</label><b>${fmt(tot)}</b></div>
+              </div>
+              <div class="jbc-note">没查到疑似重复。确认后一次性写库，中途失败整批都不写；想改哪格点「取消」回表格。</div>`,
+            okText: '确认入账',
+          });
+          if(go.act === 'cancel'){
+            if(ok){ ok.disabled = false; ok.textContent = `确认入账 ${cnt()} 笔`; }
+            return;
+          }
+
+          const d = await jpost('/api/entries/batch', { entries: body });
           wrap.remove();
           rows = []; paintItems();
           closeModal();
@@ -6017,6 +6153,79 @@ async function jbpWrite(){
     credit: d.dir === 'out' ? r2(d.amount) : 0,
     pending: 0
   };
+
+  /* ① 先查重：只提示不拦。查重接口自己挂了也不许挡住记账，记一行日志就行 */
+  let hits = [];
+  try{
+    const r = await jpost('/api/entries/dup-check',
+      { items: [Object.assign({ exclude_id: JBP.src || 0 }, body)] });
+    hits = ((r.items || [])[0] || {}).hits || [];
+  }catch(e){
+    jbpLog('查重没跑成（不影响写入）：' + e.message, 'bad');
+  }
+
+  /* ② 必须人确认：账户/日期/方向/金额都能在确认层里直接改，改完再写 */
+  const acc = accById(+d.account_id) || {};
+  const accs = S.accounts.filter(a => !isAllCo() ? a.company_id === S.company : true);
+  const accList = accs.length ? accs : S.accounts;
+  const form = `<div class="jbc-form">
+      <div class="jbc-f"><label>账户</label>
+        <select class="inp" data-jbf="account_id">
+          ${accList.map(a => `<option value="${a.id}" ${+a.id === +d.account_id ? 'selected' : ''}>${esc(a.name)}${a.currency ? ' · ' + esc(a.currency) : ''}</option>`).join('')}
+        </select></div>
+      <div class="jbc-f2">
+        <div class="jbc-f"><label>日期</label><input class="inp" type="date" data-jbf="date" value="${esc(d.date)}"></div>
+        <div class="jbc-f"><label>方向</label>
+          <select class="inp" data-jbf="dir">
+            <option value="out" ${d.dir === 'out' ? 'selected' : ''}>支出（贷方）</option>
+            <option value="in" ${d.dir === 'in' ? 'selected' : ''}>收入（借方）</option>
+          </select></div>
+      </div>
+      <div class="jbc-f"><label>金额</label>
+        <input class="inp" type="number" step="0.01" min="0" data-jbf="amount" value="${d.amount || ''}"></div>
+      <div class="jbc-f"><label>收款人</label>
+        <input class="inp" data-jbf="party" value="${esc(d.party || '')}"></div>
+      <div class="jbc-f"><label>摘要</label>
+        <input class="inp" data-jbf="description" value="${esc(d.description || '')}"></div>
+      <div class="jbc-f"><label>票号</label>
+        <input class="inp" data-jbf="check_no" value="${esc(d.check_no || '')}"></div>
+    </div>`;
+  const r = await jbConfirm({
+    title: JBP.src ? `确认更新流水 #${JBP.src}？` : '确认写入这笔流水？',
+    html: form + jbcDupList(hits) + (JBP.src ? '<div class="jbc-note">这是更新：会覆盖 #' + JBP.src + ' 原来的内容，不会新增。</div>' : ''),
+    okText: JBP.src ? '确认更新' : '确认写入',
+    extra: hits.length && !JBP.src ? '改为更新那条已有的' : '',
+    collect: box => {
+      const g = k => {
+        const el = box.querySelector(`[data-jbf="${k}"]`);
+        return el ? el.value : '';
+      };
+      return { account_id: +g('account_id') || 0, date: g('date'), dir: g('dir'),
+               amount: +g('amount') || 0, party: g('party').trim(),
+               description: g('description').trim(), check_no: g('check_no').trim() };
+    },
+  });
+  if(r.act === 'cancel') return;
+  const nd = r.data || d;
+  if(!nd.account_id){ jbpToast('账户没选', true); return; }
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(nd.date || '')){ jbpToast('日期不对：' + (nd.date || ''), true); return; }
+  if(!(nd.amount > 0)){ jbpToast('金额要大于 0', true); return; }
+  /* 确认层里改过的值回写到左侧草稿，下次打开还是人改过的样子 */
+  Object.assign(d, { account_id: nd.account_id, date: nd.date, dir: nd.dir,
+                     amount: nd.amount, party: nd.party, description: nd.description,
+                     check_no: nd.check_no });
+  body.account_id = nd.account_id; body.date = nd.date;
+  body.party = nd.party; body.description = nd.description;
+  body.check_no = nd.check_no;
+  body.debit = nd.dir === 'in' ? r2(nd.amount) : 0;
+  body.credit = nd.dir === 'out' ? r2(nd.amount) : 0;
+
+  if(r.act === 'extra'){
+    /* 人判定「就是同一笔」：改成更新那条，不留第二份 */
+    JBP.src = hits[0].id;
+    jbpLog(`按你的选择改成更新已有流水 #${JBP.src}`);
+  }
+
   JBP.busy = true;
   const btn = $('#jbpWriteBtn'); if(btn){ btn.disabled = true; btn.textContent = '保存中…'; }
   try{

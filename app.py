@@ -9,6 +9,7 @@ import os
 import re
 import sys
 import uuid
+import difflib
 import shutil
 import socket
 import zipfile
@@ -579,6 +580,151 @@ def add_entry():
         db.commit()
     row = db.execute('SELECT * FROM entries WHERE id=?', (eid,)).fetchone()
     return jsonify(serialize_entries(db, [row])[0])
+
+
+# ============ 写入前查重（疑似重复记账） ============
+# 只提示、不拦：写不写由人拍板。前端拿 hits 弹确认，命中就把候选摆出来。
+# 这里的判断要「宁可多提醒，也不静默放过」——账上多一笔比多问一句贵得多。
+
+def _sim(a, b):
+    """两个字符串的相似度 0~1。中文用 difflib 对字粒度已经够用。"""
+    a = re.sub(r'\s+', '', str(a or ''))
+    b = re.sub(r'\s+', '', str(b or ''))
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 1.0
+    if a in b or b in a:
+        return 0.9
+    return difflib.SequenceMatcher(None, a, b).ratio()
+
+
+def _score_dup(f, row, same_acc, day_gap):
+    """给一条候选打分。金额相等是主干，其余按语义加分，方向相反要扣。"""
+    s = 0.0
+    why = []
+    if same_acc:
+        s += 0.25
+        why.append('同一账户')
+    if f.get('check_no') and row['check_no'] and f['check_no'] == row['check_no']:
+        s += 0.35
+        why.append('票号相同')
+    if day_gap == 0:
+        s += 0.2
+        why.append('同一天')
+    elif day_gap <= 3:
+        s += 0.1
+        why.append('相隔 %d 天' % day_gap)
+    sim = max(_sim(f.get('description'), row['description']),
+              _sim(f.get('party'), row['party']))
+    if sim >= 0.75:
+        s += 0.2
+        why.append('摘要/收款人很像')
+    elif sim >= 0.5:
+        s += 0.1
+        why.append('摘要/收款人相近')
+    if (float(f.get('debit') or 0) > 0 and float(row['credit'] or 0) > 0) or \
+       (float(f.get('credit') or 0) > 0 and float(row['debit'] or 0) > 0):
+        s -= 0.15
+        why.append('方向相反')
+    return max(0.0, min(1.0, s)), why
+
+
+def _dup_hits(db, f, exclude_id=None):
+    """返回可能重复的已有流水（最多 5 条，按可疑度降序）。"""
+    amt = round(float(f.get('debit') or 0) + float(f.get('credit') or 0), 2)
+    if amt <= 0:
+        return []
+    try:
+        d0 = date.fromisoformat(str(f.get('date')))
+    except Exception:
+        return []
+    acc = db.execute('SELECT id,name,company_id,currency FROM accounts WHERE id=?',
+                     (f.get('account_id'),)).fetchone()
+    if not acc:
+        return []
+    ex = int(exclude_id or 0)
+
+    rows = db.execute(
+        'SELECT * FROM entries WHERE account_id=? AND id<>? '
+        'AND date BETWEEN ? AND ? '
+        'AND ROUND(ABS(COALESCE(debit,0))+ABS(COALESCE(credit,0)),2)=? '
+        'ORDER BY date DESC LIMIT 30',
+        (acc['id'], ex,
+         (d0 - timedelta(days=7)).isoformat(), (d0 + timedelta(days=7)).isoformat(),
+         amt)).fetchall()
+
+    # 同公司其它账户：钱可能从另一个户走了，金额+近日期同样算疑点
+    rows = list(rows) + db.execute(
+        'SELECT * FROM entries WHERE account_id<>? AND id<>? '
+        'AND account_id IN (SELECT id FROM accounts WHERE company_id=?) '
+        'AND date BETWEEN ? AND ? '
+        'AND ROUND(ABS(COALESCE(debit,0))+ABS(COALESCE(credit,0)),2)=? '
+        'ORDER BY date DESC LIMIT 20',
+        (acc['id'], ex, acc['company_id'],
+         (d0 - timedelta(days=3)).isoformat(), (d0 + timedelta(days=3)).isoformat(),
+         amt)).fetchall()
+
+    # 票号撞了也要看，即使金额不同（改过金额的同一张票）
+    if f.get('check_no'):
+        rows = list(rows) + db.execute(
+            'SELECT * FROM entries WHERE check_no=? AND id<>? '
+            'AND account_id IN (SELECT id FROM accounts WHERE company_id=?) LIMIT 10',
+            (f['check_no'], ex, acc['company_id'])).fetchall()
+
+    acc_names = {r['id']: r['name'] for r in
+                 db.execute('SELECT id,name FROM accounts WHERE company_id=?',
+                            (acc['company_id'],)).fetchall()}
+    seen, hits = set(), []
+    for r in rows:
+        if r['id'] in seen:
+            continue
+        seen.add(r['id'])
+        gap = abs((date.fromisoformat(r['date']) - d0).days)
+        sc, why = _score_dup(f, r, r['account_id'] == acc['id'], gap)
+        # 金额相等是硬前提（票号撞的除外），不相等又不同票号的不该报
+        same_amt = round(abs(float(r['debit'] or 0)) + abs(float(r['credit'] or 0)), 2) == amt
+        same_no = bool(f.get('check_no')) and f['check_no'] == r['check_no']
+        if not same_amt and not same_no:
+            continue
+        if sc < 0.45:
+            continue
+        hits.append({
+            'id': r['id'], 'date': r['date'],
+            'party': r['party'] or '', 'description': r['description'] or '',
+            'check_no': r['check_no'] or '',
+            'amount': round(float(r['debit'] or 0) + float(r['credit'] or 0), 2),
+            'dir': 'in' if float(r['debit'] or 0) > 0 else 'out',
+            'account_id': r['account_id'],
+            'account_name': acc_names.get(r['account_id'], '账户%d' % r['account_id']),
+            'score': round(sc, 2), 'why': why,
+        })
+    hits.sort(key=lambda x: -x['score'])
+    return hits[:5]
+
+
+@app.post('/api/entries/dup-check')
+def entries_dup_check():
+    """入账前查重。传单笔（顶层字段）或一批（items 数组）。"""
+    data = request.get_json(force=True, silent=True) or {}
+    items = data.get('items')
+    if items is None:
+        items = [data]
+    if not isinstance(items, list) or not items:
+        return bad('要检查的流水不对')
+    if len(items) > 200:
+        return bad('一次最多检查 200 笔')
+    db = get_db()
+    out = []
+    for i, one in enumerate(items):
+        err, f = validate_entry_payload(one or {})
+        if err:
+            out.append({'index': i, 'error': err, 'hits': []})
+            continue
+        f['date'] = pend_date(f['pending'], f['date'])
+        out.append({'index': i, 'hits': _dup_hits(db, f, (one or {}).get('exclude_id'))})
+    return jsonify({'ok': True, 'items': out,
+                    'suspects': sum(1 for x in out if x.get('hits'))})
 
 
 @app.post('/api/entries/batch')
