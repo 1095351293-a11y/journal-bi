@@ -303,7 +303,7 @@ def ai_pick():
                    want_tpl or '未指定')
             )
             try:
-                obj = _ask_json(cfg, prompt, 30)
+                obj = _ask_json(cfg, prompt, 55)
                 tid = str(obj.get('tpl_id') or '')
                 picked = next((t for t in tpls if t['id'] == tid), None)
                 if picked and (not want_tpl or picked['id'] == want_tpl):
@@ -363,7 +363,7 @@ def ai_book():
                 % (json.dumps(fields, ensure_ascii=False), json.dumps(brief, ensure_ascii=False))
             )
             try:
-                obj = _ask_json(cfg, prompt, 30)
+                obj = _ask_json(cfg, prompt, 55)
                 aid = obj.get('account_id')
                 try:
                     aid = int(aid)

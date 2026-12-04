@@ -716,3 +716,9 @@
   - 再用 `jsdom` 加载真实首页 → 调 `renderPrint()` → 用 `source` 伪造 iframe 的 `jb-ready/jb-filled` → 点 `.jbp-item` → 断言面板日志、`JBP.draft`、按钮文案（`更新流水`）都对。
 - **涉及**：`static/print/jb-bridge.js`、`static/app.js`（`jbpFill/jbpLog/jbpPaint`）、`static/style.css`（`.jbp-log`）、`print_ai.py`（`_tpl_ccy`、`rule_pick` 合并重复定义、prompt 瘦身）、`print_tpl.py`（`load_all` 去重）
 - **提交**：本次
+
+### 18.1 补充：AI 超时按实测调准（30s → 55s）
+
+- 实测这个配置（deepseek-flash，prompt 已瘦到 4.3KB）**一次挑选要 42 秒**。原来定 30 秒，AI 永远超时，
+  等于"AI 开关形同虚设"。改成服务端 55 秒、前端 60 秒；**票面在 0.03 秒时就用规则填好了**，
+  所以这 55 秒是纯后台复核，不挡人。点下一条流水会 `abort` 上一次未回的请求，不排队堆积。

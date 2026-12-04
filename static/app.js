@@ -5873,11 +5873,13 @@ async function jbpFill(id){
     jbpLog('没拿到任何模板信息，填不了票', 'bad');
   }
 
-  /* 第二步：AI 复核。不挡路，最多等 30 秒；这期间可以继续点别的流水 */
+  /* 第二步：AI 复核。不挡路，最多等 60 秒（实测这个模型要 40 秒上下）；这期间可以继续点别的流水，
+     点新的就把上一次还没回来的 AI 请求掐掉，免得排队堆积 */
   if(!JBP.useAI) return;
-  jbpLog('AI 正在复核模板与字段…');
-  const ctl = new AbortController();
-  const tm = setTimeout(() => ctl.abort(), 30000);
+  jbpLog('AI 正在复核模板与字段（票面已可用，不必等它）…');
+  if(JBP.aiCtl){ try{ JBP.aiCtl.abort(); }catch(e){} }
+  const ctl = (JBP.aiCtl = new AbortController());
+  const tm = setTimeout(() => ctl.abort(), 60000);
   try{
     const r1 = await api('/api/print/ai/pick',
       Object.assign(jsonInit('POST', { entry, tpl_id: tplPin, ai: true }), { signal: ctl.signal }));
@@ -5895,8 +5897,7 @@ async function jbpFill(id){
     clearTimeout(tm);
     if(tok !== JBP.fillTok) return;
     if(err && err.name === 'AbortError'){
-      jbpLog('AI 30 秒没回话，保留规则结果（嫌慢可以关掉 AI 开关）', 'bad');
-      jbpToast('AI 超时，票面用的是规则结果；可关掉右上角 AI 开关跳过这步', true);
+      jbpLog('AI 超时或已被下一次点击打断，票面保留规则结果（嫌慢可以关掉 AI 开关）', 'bad');
     }else{
       jbpLog('AI 出错：' + err.message, 'bad');
     }
