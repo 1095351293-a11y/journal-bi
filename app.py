@@ -354,7 +354,14 @@ def sync_pending_dates(db):
 # ---------------------------------------------------------------- static
 @app.get('/')
 def index():
-    return send_from_directory(app.static_folder, 'index.html')
+    """首页 HTML 不缓存：index.html 里带 ?v=x.y.z 的版本号，
+    只有每次都拿到最新 HTML，改完 js/css 刷新一下就能生效。
+    （踩过的坑：HTML 被浏览器缓存，版本号永远停在旧的，改了代码像没改）"""
+    resp = send_from_directory(app.static_folder, 'index.html')
+    resp.headers['Cache-Control'] = 'no-store, must-revalidate'
+    resp.headers['Pragma'] = 'no-cache'
+    resp.headers['Expires'] = '0'
+    return resp
 
 
 # ---------------------------------------------------------------- bootstrap

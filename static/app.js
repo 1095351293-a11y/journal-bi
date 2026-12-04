@@ -5522,11 +5522,38 @@ function jbpSend(msg){
   const f = $('#jbpFrame');
   if(f && f.contentWindow) f.contentWindow.postMessage(msg, '*');
 }
-function jbpToast(msg, bad){
+/* 面板里的状态条：进度整行显示、错误一直留着直到下次操作（以前挤在标题栏 150px 里被截掉，
+   用户根本看不见，表现成「点了没反应」） */
+function jbpToast(msg, bad, reload){
   const el = $('#jbpMsg'); if(!el) return;
-  el.textContent = msg || '';
-  el.style.color = bad ? 'var(--red)' : 'var(--muted)';
-  if(msg) clearTimeout(jbpToast._t), jbpToast._t = setTimeout(()=>{ el.textContent=''; }, 6000);
+  clearTimeout(jbpToast._t);
+  if(!msg){ el.className = 'jbp-msgbar'; el.innerHTML = ''; return; }
+  el.className = 'jbp-msgbar on' + (bad ? ' bad' : '');
+  el.innerHTML = `<span>${esc(msg)}</span>` + (reload
+    ? '<button class="btn sm" data-act="jbp-reload">重新加载编辑器</button>' : '');
+  jbpToast._t = setTimeout(()=>{ if(el) el.className = 'jbp-msgbar'; }, bad ? 25000 : 6000);
+}
+/* iframe 重载：带时间戳绕开缓存，重载后重新握手 */
+function jbpReloadFrame(){
+  const f = $('#jbpFrame');
+  if(!f) return;
+  JBP.ready = false;
+  JBP.state = null;
+  jbpDot(false);
+  const c = $('#jbpConn'); if(c) c.textContent = '重载中…';
+  f.src = '/print/editor.html?t=' + Date.now();
+  jbpWatchdog();
+}
+/* 看门狗：8 秒还没握手，就把「没连上」摆到明面上，并给一键重载 */
+function jbpWatchdog(){
+  clearTimeout(jbpWatchdog._t);
+  jbpWatchdog._t = setTimeout(()=>{
+    if(JBP.ready || S.view !== 'print') return;
+    jbpDot(false);
+    const c = $('#jbpConn'); if(c) c.textContent = '未连接';
+    jbpToast('打印编辑器没连上（右侧票面空白）。点「重新加载编辑器」；'
+      + '若一直空白，按 F12 看 Console 里的红字发我。', true, true);
+  }, 8000);
 }
 
 /* 全局只绑一次：编辑器发回来的消息 */
@@ -5540,7 +5567,11 @@ function jbpBindOnce(){
     if(f && e.source !== f.contentWindow) return;   /* 只认自己那一个 iframe */
     if(d.type === 'jb-ready'){
       JBP.ready = true;
+      clearTimeout(jbpWatchdog._t);
       jbpDot(true);
+      const c = $('#jbpConn');
+      if(c) c.textContent = '已连接 · ' + (d.count || 0) + ' 套模板';
+      jbpToast('');
       jbpPaint();
       return;
     }
@@ -5551,7 +5582,7 @@ function jbpBindOnce(){
       return;
     }
     if(d.type === 'jb-filled'){
-      jbpToast(d.ok ? `已填入 ${d.applied} 个字段` : ('填入失败：' + (d.errors||[]).join('；')), !d.ok);
+      jbpToast(d.ok ? `已填入 ${d.applied} 个字段，看右边票面` : ('填入失败：' + (d.errors||[]).join('；')), !d.ok);
       return;
     }
     if(d.type === 'jb-saved'){
@@ -5564,7 +5595,7 @@ function jbpBindOnce(){
       return;
     }
     if(d.type === 'jb-error'){
-      jbpToast(d.message || '编辑器报错', true);
+      jbpToast(d.message || '编辑器报错', true, true);
     }
   });
 }
@@ -5582,9 +5613,10 @@ async function renderPrint(){
       <div class="jbp-hd">
         <b>做账 ⇄ 打印</b>
         <span class="jbp-dot" id="jbpDot" title="编辑器连接状态"></span>
-        <span class="muted small" id="jbpMsg"></span>
+        <span class="jbp-conn" id="jbpConn">连接中…</span>
         <button class="btn sm ghost" data-act="jbp-fold" title="收起侧栏，只看票面">⟨</button>
       </div>
+      <div class="jbp-msgbar" id="jbpMsg"></div>
 
       <div class="jbp-sec">
         <div class="jbp-t">① 选模板 · 选流水 <span class="muted small" id="jbpCnt"></span></div>
@@ -5631,12 +5663,14 @@ async function renderPrint(){
   jbpBindOnce();
   jbpBindOnce2();
   const f = $('#jbpFrame');
-  if(f && !f.dataset.bound){
-    f.dataset.bound = '1';
-    f.addEventListener('load', () => { setTimeout(() => jbpSend({type:'jb-ask'}), 600); });
+  if(f){
+    f.addEventListener('load', () => { setTimeout(() => jbpSend({type:'jb-ask'}), 400); });
   }
   jbpDot(JBP.ready);
+  const conn = $('#jbpConn');
+  if(conn) conn.textContent = JBP.ready ? '已连接' : '连接中…';
   if(JBP.ready) jbpSend({type:'jb-ask'});
+  else jbpWatchdog();
   jbpPaint();
   await jbpLoadList();
 }
@@ -5720,46 +5754,17 @@ async function jbpLoadTpls(){
 async function jbpFill(id){
   const e = JBP.entries.find(x => x.id === id);
   if(!e) return;
-  if(!JBP.ready){ jbpToast('编辑器还在载入，稍等一下', true); return; }
   if(JBP.busy) return;
 
-  const entry = {
-    date: e.date || '', party: e.party || '', description: e.description || '',
-    check_no: e.check_no || '', project: e.project || '', note: e.note || '',
-    amount: +e.debit || +e.credit || 0,
-    dir: (+e.debit > 0) ? 'out' : 'in',
-    currency: e.account ? e.account.currency : '',
-    account: e.account ? e.account.name : '',
-    account_no: e.account ? (e.account.account_no || '') : '',
-    bank: e.account ? (e.account.bank || '') : ''
-  };
-
-  JBP.busy = true;
-  jbpToast(JBP.useAI ? '正在套模板填字段…' : '正在按字段用途填充…');
-  let r = null;
-  try{
-    r = await jpost('/api/print/ai/pick', { entry, tpl_id: JBP.tplId || '', ai: JBP.useAI });
-  }catch(err){
-    jbpToast('接口失败，改用本地规则：' + err.message, true);
-  }
-  JBP.busy = false;
-
-  if(r && r.ok){
-    if(!JBP.tplId && r.tpl_id){ JBP.tplId = r.tpl_id; jbpPaintTplSel(); }
-    JBP.why = (r.by === 'ai' ? 'AI：' : '规则：') + (r.reason || (r.tpl_name || ''));
-    jbpSend({ type:'jb-fill', tplId: r.tpl_id, values: r.values || {} });
-  }else if(JBP.state){
-    /* 接口整个挂了也不至于用不了：拿当前模板按本地规则填一份 */
-    const vals = jbpValuesFor(e, JBP.state.fields || []);
-    if(Object.keys(vals).length) jbpSend({ type:'jb-fill', tplId: JBP.state.tplId, values: vals });
-  }
-
   const amt = +e.debit || +e.credit || 0;
+  const dir = (+e.debit > 0) ? 'out' : 'in';
+
+  /* 先把「从哪笔带过来」和写回草稿落定，面板立刻有反馈，不用等模型 */
   JBP.src = e.id;
   JBP.draft = {
     entry_id: e.id,
     account_id: e.account_id,
-    dir: (+e.debit > 0) ? 'out' : 'in',
+    dir,
     date: e.date,
     amount: amt,
     party: e.party || '',
@@ -5769,7 +5774,48 @@ async function jbpFill(id){
     note: e.note || ''
   };
   jbpPaint();
-  jbpToast(`${(r && r.tpl_name) || '已带入'} · ${e.party || e.description || ''} ${fmt(amt)}`);
+
+  if(!JBP.ready){
+    /* 编辑器还没握手也别闷着：先把值发过去（桥一旦就绪就吃得到），同时提示原因 */
+    jbpToast('编辑器还没就绪，已先把数据排进队列；如果票面一直空白，点右边「重新加载编辑器」。', true, true);
+    jbpWatchdog();
+  }
+
+  const entry = {
+    date: e.date || '', party: e.party || '', description: e.description || '',
+    check_no: e.check_no || '', project: e.project || '', note: e.note || '',
+    amount: amt, dir,
+    currency: e.account ? e.account.currency : '',
+    account: e.account ? e.account.name : '',
+    account_no: e.account ? (e.account.account_no || '') : '',
+    bank: e.account ? (e.account.bank || '') : ''
+  };
+
+  JBP.busy = true;
+  jbpToast(`① 正在${JBP.useAI ? '让 AI 挑模板并' : '按字段用途'}填「${e.party || e.description || ''}」…`);
+  let r = null;
+  try{
+    r = await jpost('/api/print/ai/pick', { entry, tpl_id: JBP.tplId || '', ai: JBP.useAI });
+  }catch(err){
+    jbpToast('选模板接口失败，改用本地规则填：' + err.message, true);
+  }
+  JBP.busy = false;
+
+  if(r && r.ok){
+    if(!JBP.tplId && r.tpl_id){ JBP.tplId = r.tpl_id; jbpPaintTplSel(); }
+    JBP.why = (r.by === 'ai' ? 'AI：' : '规则：') + (r.reason || (r.tpl_name || ''));
+    const n = Object.keys(r.values || {}).length;
+    jbpSend({ type:'jb-fill', tplId: r.tpl_id, values: r.values || {} });
+    jbpToast(`② ${r.by === 'ai' ? 'AI' : '规则'}选了「${r.tpl_name}」，填 ${n} 栏`
+      + (r.reason ? '（' + r.reason + '）' : ''), false);
+  }else if(JBP.state){
+    /* 接口整个挂了也不至于用不了：拿当前模板按本地规则填一份 */
+    const vals = jbpValuesFor(e, JBP.state.fields || []);
+    if(Object.keys(vals).length){
+      jbpSend({ type:'jb-fill', tplId: JBP.state.tplId, values: vals });
+      jbpToast(`② 接口没通，按本地规则填了 ${Object.keys(vals).length} 栏`, true);
+    }
+  }
 }
 
 /* 改模板下拉（AI 选完模板要同步回下拉，否则下次又回到"让 AI 挑"） */
@@ -6022,6 +6068,7 @@ function jbpBindOnce2(){
       return;
     }
     if(act === 'jbp-fill'){ jbpFill(+b.dataset.id); return; }
+    if(act === 'jbp-reload'){ jbpReloadFrame(); return; }
     if(act === 'jbp-write'){ jbpWrite(); return; }
     if(act === 'jbp-book'){ jbpBook(); return; }
     if(act === 'jbp-reset'){

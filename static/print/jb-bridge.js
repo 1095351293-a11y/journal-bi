@@ -121,7 +121,9 @@
 
   window.__JB__ = { dirty: dirty, state: state, mute: function(v){ mute = !!v; }, flush: flush };
 
-  /* ---- 载入服务端模板（服务端为空就沿用编辑器自带的 6 套内置模板） ---- */
+  /* ---- 载入服务端模板（服务端为空就沿用编辑器自带的 6 套内置模板） ----
+     注意：失败必须往外抛，不能在这里吞掉 —— 以前 catch 里直接 return -1，
+     外层以为没事，永远不发 jb-ready，日记账那边就表现成「点流水没反应」。 */
   function loadFromServer(){
     return fetch(API + '/templates').then(function(r){
       if(!r.ok) throw new Error('HTTP ' + r.status);
@@ -130,7 +132,10 @@
       var items = (d.items || []);
       if(!items.length) return 0;
       return Promise.all(items.map(function(it){
-        return fetch(API + '/templates/' + encodeURIComponent(it.id)).then(function(r){ return r.json(); });
+        return fetch(API + '/templates/' + encodeURIComponent(it.id)).then(function(r){
+          if(!r.ok) throw new Error(it.id + ' HTTP ' + r.status);
+          return r.json();
+        });
       })).then(function(full){
         /* 服务端为准；本地独有的内置模板按名称追加，第一次同步就进服务端 */
         var have = {};
@@ -146,7 +151,7 @@
         }catch(e){}
         return importAll(full.concat(local));
       });
-    }).catch(function(){ return -1; });
+    });
   }
 
   function importAll(list){
@@ -234,6 +239,19 @@
      定时器：万一某些改动没触发 UI 重绘，也不至于丢同步 */
   setInterval(function(){ if(ready) state(); }, 2500);
 
-  loadFromServer();
+  loadFromServer().then(function(n){
+    if(n > 0) return;                    /* importAll 里已经发过 jb-ready */
+    /* 服务端没有模板 = 用编辑器自带的那些；照样算就绪，否则外层永远等不到握手 */
+    ready = true;
+    toParent({ type:'jb-ready', count: 0, builtin: true });
+    state();
+  }).catch(function(e){
+    /* 取模板失败也别卡死：内置模板能填能打印，只是没同步到服务端 */
+    ready = true;
+    toParent({ type:'jb-ready', count: 0, builtin: true });
+    toParent({ type:'jb-error', message:'服务端模板没取到，先用编辑器自带的：「'
+      + String(e && e.message || e) + '」' });
+    state();
+  });
   toParent({ type:'jb-boot' });
 })();

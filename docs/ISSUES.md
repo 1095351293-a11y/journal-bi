@@ -675,3 +675,21 @@
   - 入账成功后弹窗自动关闭并刷新列表，用新的浮动提示 `jfFlash()`（不阻塞、2.6 秒消失）报「已入账 N 笔」。
 - **涉及**：`agent.py`（`ENTRY_PARSE_BATCH_PROMPT`、`parse_entries`）、`app.py`（`add_entries_batch`）、`static/app.js`（`aiParseEntry`、`openBatch`、`jfFlash`）、`static/style.css`（`.ai-note/.ai-items/.aib-*/.jf-flash`）
 - **提交**：本次
+
+---
+
+### 17. 点流水「没反应」——其实是 iframe 404 + 桥静默失败 + 提示被裁掉
+
+- **现象**：票据打印页右侧一片空白；点左侧流水毫无反应，也看不到 AI 过程。
+- **原因**（三个叠加，任一都能让人以为"功能没做"）：
+  1. **首页 HTML 被浏览器缓存**：`/` 走 `send_from_directory` 没带缓存头，`index.html` 里的 `?v=x.y.z` 一直停在旧版本，于是浏览器继续用旧的 `app.js`——里面 iframe 还写着 `/static/print/editor.html`（这个 Flask `static_url_path=''`，正确是 `/print/editor.html`）。当时代码已修，但用户刷新拿不到新 JS，看起来就是"改了没用"。
+  2. **桥静默失败**：`jb-bridge.js` 的 `loadFromServer()` 末尾 `.catch(function(){ return -1; })` 把错误吞了，外层永远等不到 `jb-ready`，`JBP.ready` 一直是 `false`，`jbpFill()` 直接 `return`——点击等于没点。
+  3. **提示被裁**：`#jbpMsg` 挤在标题栏里 `max-width:150px;text-overflow:ellipsis`，那句"编辑器还在载入"根本看不见。
+- **解决**：
+  - `/` 返回时强制 `Cache-Control: no-store, must-revalidate`，HTML 永远最新，版本号才起作用；
+  - `loadFromServer()` 不再吞异常，错误一路抛到调用处；**取不到服务端模板也照样发 `jb-ready`**（编辑器自带 6 套内置模板能填能打印），并发 `jb-error` 说明原因；
+  - 状态条改成**整行** `.jbp-msgbar`：进度、错误都完整显示，错误带「重新加载编辑器」按钮（`data-act="jbp-reload"`，重载带时间戳绕缓存）；
+  - 加 **8 秒看门狗** `jbpWatchdog()`：还没握手就把「未连接」写进标题旁并给出重载按钮，不再静默；
+  - `jbpFill()` 不再因为 `!JBP.ready` 直接退出：先把草稿和选中态落定（面板立刻有反馈），照样把 `postMessage` 排进队列，并分两段报进度「① 正在挑模板… ② 选了 XX 模板，填 N 栏」。
+- **涉及**：`app.py`（`/` 缓存头）、`static/print/jb-bridge.js`（`loadFromServer` 异常传播 + ready 兜底）、`static/app.js`（`jbpToast/jbpWatchdog/jbpReloadFrame/jbpFill/renderPrint`）、`static/style.css`（`.jbp-conn/.jbp-msgbar`）
+- **提交**：本次

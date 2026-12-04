@@ -1004,7 +1004,13 @@ body.agent-open .agent-fab{opacity:0;pointer-events:none;transform:scale(.8)}
 .jbp-hd .btn{margin-left:auto}
 .jbp-dot{width:7px;height:7px;border-radius:50%;background:#cbd5e1;flex:none}
 .jbp-dot.on{background:var(--green);box-shadow:0 0 0 3px rgba(5,150,105,.14)}
-#jbpMsg{max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px}
+/* 状态条：整行显示，不再挤在标题栏里被省略号吃掉 */
+.jbp-conn{font-size:11.5px;color:var(--muted);flex:none}
+.jbp-msgbar{display:none;padding:7px 10px;font-size:12px;line-height:1.55;color:var(--muted);
+  background:#f8fafc;border-bottom:1px solid var(--line);word-break:break-word}
+.jbp-msgbar.on{display:block}
+.jbp-msgbar.bad{background:#fef2f2;color:#b91c1c}
+.jbp-msgbar .btn{margin-top:6px}
 
 .jbp-sec{padding:9px 10px;border-bottom:1px solid var(--line)}
 .jbp-sec.grow{flex:1;border-bottom:0;display:flex;flex-direction:column}
