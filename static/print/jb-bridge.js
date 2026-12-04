@@ -156,17 +156,25 @@
 
   function importAll(list){
     var clean = ensureMaps(list.map(unpack));
-    mute = true;
-    try{
-      window.TPLAgent.exec([{ op:'import', templates: clean }]);
-    }catch(e){
+    /* 编辑器的 import 只认 {json:字符串} 或 {data:{templates:[...]}}，
+       传 {templates:[...]} 它会抛「需要 {json} 字符串…」，一套模板都进不去，
+       于是后面 switch 到服务端 id 必然报「模板不存在」——票面永远空白。 */
+    var r = window.TPLAgent.exec([{ op:'import', json: JSON.stringify(clean) }]);
+    var one = r && r[0] || {};
+    if(!one.ok){
+      r = window.TPLAgent.exec([{ op:'import', data:{ templates: clean } }]);
+      one = r && r[0] || {};
+    }
+    if(!one.ok){
       mute = false;
-      toParent({ type:'jb-error', message:'模板载入失败：' + (e && e.message || e) });
+      toParent({ type:'jb-error', message:'模板载入失败：' + (one.error || '未知原因') });
       return -1;
     }
+    mute = true;
     setTimeout(function(){ mute = false; }, 900);
+    /* 导入后 activeTpl 被置 0，主动回报一次，外层才知道现在票面是哪套 */
     ready = true;
-    toParent({ type:'jb-ready', count: clean.length });
+    toParent({ type:'jb-ready', count: clean.length, ids: clean.map(function(t){ return t.id; }) });
     state();
     return clean.length;
   }
@@ -180,21 +188,43 @@
     return m;
   }
   function applyFill(d){
-    /* d: {tplId?, recordName?, values:{字段id 或 字段名: 值}} */
-    if(!window.TPLAgent) return;
-    var cmds = [];
-    if(d.tplId) cmds.push({ op:'switch', tpl:d.tplId });
-    if(cmds.length) window.TPLAgent.exec(cmds);
-    var map = idToNameMap();
-    var vals = {};
+    /* d: {tplId?, values:{字段id 或 字段名: 值}} */
+    if(!window.TPLAgent){
+      toParent({ type:'jb-error', message:'编辑器还没就绪（TPLAgent 未加载），票面填不了' });
+      return;
+    }
+    var tpl = d.tplId || '';
+    if(tpl){
+      var sw = window.TPLAgent.exec([{ op:'switch', tpl: tpl }]);
+      if(!sw[0] || !sw[0].ok){
+        toParent({ type:'jb-error', message:'切不到模板 ' + tpl + '：' + ((sw[0] && sw[0].error) || '模板不存在') });
+        return;
+      }
+    }
+    /* setValues 内部是 name2id(字段名→id)，按 id 传会被整批无声丢掉，
+       所以先按「目标模板自己的字段表」把 id 翻成名字。 */
+    var cur = null;
+    try{ cur = window.__JB_READ__ ? window.__JB_READ__() : null; }catch(e){}
+    var fs = (cur && cur.fields) || [];
+    var byId = {}, byName = {}, miss = [];
+    fs.forEach(function(f){ byId[f.id] = f.name; });
     Object.keys(d.values || {}).forEach(function(k){
       var v = d.values[k];
-      vals[map[k] || k] = (v === null || v === undefined) ? '' : String(v);
+      v = (v === null || v === undefined) ? '' : String(v);
+      if(byId[k]) byName[byId[k]] = v;
+      else if(fs.some(function(f){ return f.name === k; })) byName[k] = v;
+      else miss.push(k);
     });
-    var res = window.TPLAgent.exec([{ op:'setValues', values:vals }]);
+    var n = Object.keys(byName).length;
+    if(!n){
+      toParent({ type:'jb-filled', ok:false, applied:0,
+                 errors:['这套模板里没有可对应的栏位' + (miss.length ? '（' + miss.join('、') + '）' : '')] });
+      return;
+    }
+    var res = window.TPLAgent.exec([{ op:'setValues', values: byName }]);
     var ok = !!(res[0] && res[0].ok);
-    toParent({ type:'jb-filled', ok:ok, applied:Object.keys(vals).length,
-               errors: ok ? [] : [res[0] && res[0].error] });
+    toParent({ type:'jb-filled', ok:ok, applied:n, tplName:(cur && cur.tplName) || '',
+               missed:miss, errors: ok ? [] : [String((res[0] && res[0].error) || 'setValues 失败')] });
     state();
   }
 
@@ -239,7 +269,10 @@
      定时器：万一某些改动没触发 UI 重绘，也不至于丢同步 */
   setInterval(function(){ if(ready) state(); }, 2500);
 
-  loadFromServer().then(function(n){
+  /* 用 Promise.resolve().then(...) 起链：loadFromServer 里第一句就是 fetch()，
+     万一环境里没有 fetch（或同步抛错），普通 .catch 接不住，桥会「静默死掉」，
+     外层永远等不到握手。这样包一层，任何同步异常都会走到 catch 里报出来。 */
+  Promise.resolve().then(loadFromServer).then(function(n){
     if(n > 0) return;                    /* importAll 里已经发过 jb-ready */
     /* 服务端没有模板 = 用编辑器自带的那些；照样算就绪，否则外层永远等不到握手 */
     ready = true;

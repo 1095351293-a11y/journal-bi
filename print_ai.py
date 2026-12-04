@@ -132,6 +132,25 @@ def rule_values(tpl, entry):
     return out
 
 
+# 票面名称里出现的「币种线索」。光看 HKD/MOP 这类代码不够：像「澳门支票」
+# 名字里就没有代码，但它是 MOP 票 —— 拿它去打一张人民币的账就是错票。
+_CCY_WORDS = (
+    ('HKD', ('HKD', '港币', '港幣', '香港')),
+    ('MOP', ('MOP', '澳门', '澳門', '葡币', '葡幣')),
+    ('CNY', ('CNY', 'RMB', '人民币', '人民幣', '中银', '中銀', '国内', '國內')),
+    ('USD', ('USD', '美元', '美金')),
+)
+
+
+def _tpl_ccy(name):
+    """从模板名猜它属于哪个币种；猜不出返回 ''（= 币种中立，不扣分）。"""
+    up = (name or '').upper()
+    for code, words in _CCY_WORDS:
+        if any(w.upper() in up for w in words):
+            return code
+    return ''
+
+
 def rule_pick(tpls, entry):
     """挑模板：币种对不对得上、票种对不对得上，都是硬约束，其余看字段能填多少。"""
     ccy = str(entry.get('currency') or '').upper()
@@ -139,51 +158,22 @@ def rule_pick(tpls, entry):
     best, best_score = None, -999
     for t in tpls:
         name = t.get('name') or ''
-        up = name.upper()
         score = 0.0
-        for c in ('HKD', 'MOP', 'CNY', 'RMB', 'USD'):
-            if c in up:
-                hit = (c == ccy) or (c == 'RMB' and ccy == 'CNY')
-                score += 3 if hit else -4
+        tccy = _tpl_ccy(name)
+        if tccy and ccy:
+            score += 3.0 if tccy == ccy else -5.0      # 币种不合就别选了，宁可挑中立的
         if '支票' in name:
-            score += 2 if entry.get('check_no') else 0.5
+            score += 2.0 if entry.get('check_no') else 0.5
         if '汇款' in name or '匯款' in name:
-            score += 2 if re.search(r'汇|匯|电汇|電滙|货款|貨款|咨询费|咨詢費|付款|租金|費|费', text) else 0
+            score += 2 if re.search(r'汇|匯|电汇|電滙|货款|貨款|咨询费|咨詢費|付款|租金', text) else 0
         if '请款' in name or '請款' in name:
-            score += 1 if re.search(r'请款|請款|报销|報銷|费用|费用|費用', text) else 0
+            score += 1 if re.search(r'请款|請款|报销|報銷|费用|費用', text) else 0
         if '本票' in name:
             score -= 1
         fields = t.get('fields') or []
         filled = len(rule_values(t, entry))
         # 归一化：字段多的模板不该因为「能填 20 栏」就赢过专门的支票模板
         score += (filled / float(max(1, len(fields)))) * 2.0
-        if score > best_score:
-            best, best_score = t, score
-    return best
-
-
-def rule_pick(tpls, entry):
-    """挑模板：币种对不对得上、票种对不对得上，都是硬约束，其余看字段能填多少。"""
-    ccy = str(entry.get('currency') or '').upper()
-    text = ' '.join(str(entry.get(k) or '') for k in ('party', 'description', 'note', 'project'))
-    best, best_score = None, -999
-    for t in tpls:
-        name = t.get('name') or ''
-        up = name.upper()
-        score = 0.0
-        for c in ('HKD', 'MOP', 'CNY', 'RMB', 'USD'):
-            if c in up:
-                score += 3 if c in (ccy, 'RMB' if ccy == 'CNY' else ccy) else -4
-        if '支票' in name:
-            score += 2 if entry.get('check_no') else 0.5
-        if '汇款' in name or '匯款' in name:
-            score += 2 if re.search(r'汇|匯|电汇|電滙|货款|貨款|咨询费|咨詢費|付款', text) else 0
-        if '请款' in name or '請款' in name:
-            score += 1 if re.search(r'请款|請款|报销|報銷|费用|費用', text) else 0
-        if '本票' in name:
-            score -= 1
-        filled = len(rule_values(t, entry))
-        score += filled * 0.4
         if score > best_score:
             best, best_score = t, score
     return best
@@ -284,12 +274,19 @@ def ai_pick():
     if use_ai:
         cfg = _cfg()
         if _usable(cfg):
-            brief = [{
-                'id': t['id'], 'name': t['name'],
-                'fields': [{'id': f['id'], 'name': f['name'], 'map': _guess_map(f),
-                            'kind': f.get('kind') or '', 'auto': f.get('auto') or ''}
-                           for f in t['fields']]
-            } for t in tpls]
+            # 只把「能装流水信息」的字段发给模型：45 栏的汇款单里真正有用的就 5 栏，
+            # 全发一遍 prompt 又长又慢（实测能把一次挑选拖到 90 秒）。
+            brief = []
+            for t in tpls:
+                fs = []
+                for f in t['fields']:
+                    mp = _guess_map(f)
+                    if not mp or mp == '-':
+                        continue
+                    fs.append({'id': f['id'], 'name': f['name'], 'map': mp})
+                brief.append({'id': t['id'], 'name': t['name'],
+                              'fields': fs,
+                              'auto': [f['name'] for f in t['fields'] if f.get('auto') in ('words', 'figs')]})
             prompt = (
                 '你是银行票据填单助手。下面是一条日记账流水和全部可用的打印模板。\n'
                 '任务：挑一套最合适的模板（币种、票种、能填的字段都要对得上），'
@@ -306,7 +303,7 @@ def ai_pick():
                    want_tpl or '未指定')
             )
             try:
-                obj = _ask_json(cfg, prompt, 70)
+                obj = _ask_json(cfg, prompt, 30)
                 tid = str(obj.get('tpl_id') or '')
                 picked = next((t for t in tpls if t['id'] == tid), None)
                 if picked and (not want_tpl or picked['id'] == want_tpl):
@@ -366,7 +363,7 @@ def ai_book():
                 % (json.dumps(fields, ensure_ascii=False), json.dumps(brief, ensure_ascii=False))
             )
             try:
-                obj = _ask_json(cfg, prompt, 60)
+                obj = _ask_json(cfg, prompt, 30)
                 aid = obj.get('account_id')
                 try:
                     aid = int(aid)

@@ -693,3 +693,26 @@
   - `jbpFill()` 不再因为 `!JBP.ready` 直接退出：先把草稿和选中态落定（面板立刻有反馈），照样把 `postMessage` 排进队列，并分两段报进度「① 正在挑模板… ② 选了 XX 模板，填 N 栏」。
 - **涉及**：`app.py`（`/` 缓存头）、`static/print/jb-bridge.js`（`loadFromServer` 异常传播 + ready 兜底）、`static/app.js`（`jbpToast/jbpWatchdog/jbpReloadFrame/jbpFill/renderPrint`）、`static/style.css`（`.jbp-conn/.jbp-msgbar`）
 - **提交**：本次
+
+---
+
+### 18. 点流水一个字都不出来 —— 桥把模板导错了参数 + AI 要等 90 秒
+
+- **现象**：进「票据打印」，左边 60 条流水都在，点任意一条，右侧票面**毫无变化**，面板上也没有任何过程提示。
+- **原因**（三处叠加，任何一处都足以让它看起来像"功能没做"）：
+  1. **导入参数写错**（主因）：`jb-bridge.js` 调 `TPLAgent.exec([{op:'import', templates: clean}])`，但编辑器 `import` 只认 `{json:'字符串'}` 或 `{data:{templates:[...]}}`。传 `templates` 会抛「import: 需要 {json} 字符串或 {templates:[...]} 数据」，**一套服务端模板都进不去**。之后 `jb-fill` 里的 `switch` 找不到那个 id，报「模板不存在」——票面自然一格不动。
+  2. **setValues 只认字段名**：`ops.setValues` 内部是 `name2id(t.fields)`，按字段 id 传会被 `remapValues` **整批丢掉且不报错**，还回报"已填 N 栏"。原桥先 `switch` 再从当前模板推 id→名，一旦映射落空就静默失败。
+  3. **AI 太慢**：`/api/print/ai/pick` 把 9 套模板的**全部字段**（含 45 栏汇款单）塞进 prompt，实测 **96 秒**才回。前端是"先等 AI 再填"，这 96 秒里界面上只有一行「① 正在…」，人早就以为死了。
+- **解决**：
+  - 桥的导入改 `{op:'import', json: JSON.stringify(clean)}`，失败再退 `{op:'import', data:{templates:clean}}`；失败必回报，不再静默。
+  - `applyFill` 重写：显式校验 `switch` 结果；id→名用**目标模板自己的字段表**换算；一栏都对不上时明确报错（附缺的字段 id），不再谎报"已填"。
+  - 桥启动改 `Promise.resolve().then(loadFromServer)`：环境里没 `fetch` 这类**同步异常**也能走到 `catch`，照样发 `jb-ready` + 说明原因，不会「静默死掉」。
+  - **规则先填、AI 后补**：点流水先用 `ai:false` 走纯规则（实测 **0.03 秒**）把票面填出来，再在后台发 `ai:true` 复核，**30 秒 AbortController 超时**；返回若模板/值有变就换并记一行，没变就写"AI 认同规则的判断"。这期间可以继续点别的流水（`JBP.fillTok` 令牌防止旧结果覆盖新票）。
+  - 服务端 prompt 只发**有 map 语义的字段**（45 栏 → 5 栏），超时 70→30 秒，超时自动回落规则并在 `reason` 里说明。
+  - 面板新增**过程记录**（`.jbp-log`）：时间 + 每一步（选中哪笔 / 规则选了哪套填了几栏 / AI 复核结果 / 失败原因），最多留 12 行，不再靠一闪而过的提示。
+  - `print_tpl.load_all()` 按**名称去重**（保留记录最多→字段最多→文件最新）：编辑器首次运行给内置模板随机生成 id，换浏览器就会多出一份同名「默认支票」。磁盘不删，只在读取时合并。
+- **验证方式**（这轮补上了浏览器侧验证，之前只能靠猜）：
+  - 用 `jsdom` 真加载 `editor.html` + 桥，注入 `fetch` 打到本地 8765，模拟父窗口发 `jb-fill` → 断言 `__JB_READ__()` 里字段值落到票面上：**4/4 命中，PASS**。
+  - 再用 `jsdom` 加载真实首页 → 调 `renderPrint()` → 用 `source` 伪造 iframe 的 `jb-ready/jb-filled` → 点 `.jbp-item` → 断言面板日志、`JBP.draft`、按钮文案（`更新流水`）都对。
+- **涉及**：`static/print/jb-bridge.js`、`static/app.js`（`jbpFill/jbpLog/jbpPaint`）、`static/style.css`（`.jbp-log`）、`print_ai.py`（`_tpl_ccy`、`rule_pick` 合并重复定义、prompt 瘦身）、`print_tpl.py`（`load_all` 去重）
+- **提交**：本次

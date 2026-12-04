@@ -5473,7 +5473,8 @@ const JBP = {
   useAI:true,          /* 填字段/判账户都让模型参与；关掉就是纯规则 */
   src:null,            /* 当前票据是从哪条流水带过来的（有值就是「更新」，无值就是「新建」） */
   draft:null,          /* 写回区正在编辑的草稿 */
-  fold:false, busy:false, jobs:0, why:''
+  fold:false, busy:false, jobs:0, why:'',
+  log:[]               /* 过程记录：点了什么、AI 挑了哪套、填了几栏、哪里失败——都留在面板上 */
 };
 
 /* 字段没标 map 时按名字猜（和服务端 print_ai.py、编辑器 jb-bridge.js 同一套，改要三处一起改）。
@@ -5533,6 +5534,29 @@ function jbpToast(msg, bad, reload){
     ? '<button class="btn sm" data-act="jbp-reload">重新加载编辑器</button>' : '');
   jbpToast._t = setTimeout(()=>{ if(el) el.className = 'jbp-msgbar'; }, bad ? 25000 : 6000);
 }
+/* 过程记录：AI 走到哪一步、成功还是失败，都留一行在面板上，
+   不用靠一闪而过的提示去猜（用户反馈「点了看不到 AI 过程」就是这个问题） */
+function jbpLog(msg, kind){
+  const t = new Date();
+  const hh = String(t.getHours()).padStart(2, '0');
+  const mm = String(t.getMinutes()).padStart(2, '0');
+  const ss = String(t.getSeconds()).padStart(2, '0');
+  JBP.log.push({ t: `${hh}:${mm}:${ss}`, msg: String(msg || ''), kind: kind || '' });
+  if(JBP.log.length > 12) JBP.log.shift();
+  jbpPaintLog();
+}
+function jbpPaintLog(){
+  const box = $('#jbpLog'); if(!box) return;
+  if(!JBP.log.length){
+    box.innerHTML = '<div class="jbp-log-empty">还没有操作。选一条流水，这里会一行行记下 AI 的每一步。</div>';
+    return;
+  }
+  box.innerHTML = JBP.log.map(x =>
+    `<div class="jbp-log-l${x.kind ? ' ' + x.kind : ''}"><i>${x.t}</i><span>${esc(x.msg)}</span></div>`
+  ).join('');
+  box.scrollTop = box.scrollHeight;
+}
+
 /* iframe 重载：带时间戳绕开缓存，重载后重新握手 */
 function jbpReloadFrame(){
   const f = $('#jbpFrame');
@@ -5572,6 +5596,7 @@ function jbpBindOnce(){
       const c = $('#jbpConn');
       if(c) c.textContent = '已连接 · ' + (d.count || 0) + ' 套模板';
       jbpToast('');
+      jbpLog(`编辑器就绪 · ${d.count || 0} 套模板` + (d.builtin ? '（用的编辑器内置那几套）' : '，已同步服务端'));
       jbpPaint();
       return;
     }
@@ -5582,7 +5607,15 @@ function jbpBindOnce(){
       return;
     }
     if(d.type === 'jb-filled'){
-      jbpToast(d.ok ? `已填入 ${d.applied} 个字段，看右边票面` : ('填入失败：' + (d.errors||[]).join('；')), !d.ok);
+      if(d.ok){
+        jbpLog(`票面已填 ${d.applied} 栏` + (d.tplName ? `（${d.tplName}）` : '')
+          + (d.missed && d.missed.length ? `，这套模板没有：${d.missed.length} 栏` : ''), 'ok');
+        jbpToast(d.ok ? `已填入 ${d.applied} 个字段，看右边票面` : '');
+      }else{
+        const why = (d.errors || []).join('；') || '没填进去';
+        jbpLog('填票失败：' + why, 'bad');
+        jbpToast('填票失败：' + why, true);
+      }
       return;
     }
     if(d.type === 'jb-saved'){
@@ -5595,6 +5628,7 @@ function jbpBindOnce(){
       return;
     }
     if(d.type === 'jb-error'){
+      jbpLog('编辑器报错：' + (d.message || '未知错误'), 'bad');
       jbpToast(d.message || '编辑器报错', true, true);
     }
   });
@@ -5640,8 +5674,13 @@ async function renderPrint(){
       </div>
 
       <div class="jbp-sec">
-        <div class="jbp-t">② 当前票据</div>
+        <div class="jbp-t">② 当前票据 <span class="muted small" id="jbpWhy"></span></div>
         <div id="jbpCur" class="jbp-cur"></div>
+      </div>
+
+      <div class="jbp-sec">
+        <div class="jbp-t">过程记录</div>
+        <div id="jbpLog" class="jbp-log"></div>
       </div>
 
       <div class="jbp-sec grow">
@@ -5774,9 +5813,11 @@ async function jbpFill(id){
     note: e.note || ''
   };
   jbpPaint();
+  jbpPaintLog();
 
   if(!JBP.ready){
     /* 编辑器还没握手也别闷着：先把值发过去（桥一旦就绪就吃得到），同时提示原因 */
+    jbpLog('编辑器还没就绪，数据先排进队列', 'bad');
     jbpToast('编辑器还没就绪，已先把数据排进队列；如果票面一直空白，点右边「重新加载编辑器」。', true, true);
     jbpWatchdog();
   }
@@ -5792,30 +5833,78 @@ async function jbpFill(id){
   };
 
   JBP.busy = true;
-  jbpToast(`① 正在${JBP.useAI ? '让 AI 挑模板并' : '按字段用途'}填「${e.party || e.description || ''}」…`);
-  let r = null;
+  const tok = (JBP.fillTok = (JBP.fillTok || 0) + 1);
+  const tplPin = JBP.tplId || '';
+  const nOf = r => Object.keys((r && r.values) || {}).length;
+  const apply = r => {
+    if(!r || !r.ok) return;
+    if(!tplPin && r.tpl_id){ JBP.tplId = r.tpl_id; jbpPaintTplSel(); }
+    JBP.why = (r.by === 'ai' ? 'AI：' : '规则：') + (r.reason || r.tpl_name || '');
+    jbpSend({ type:'jb-fill', tplId: r.tpl_id, values: r.values || {} });
+  };
+
+  jbpLog(`选中流水 #${e.id} · ${e.date} · ${e.party || e.description || '—'} · ${fmt(amt)}`);
+
+  /* 第一步：规则先填。毫秒级，票面立刻见字 —— 以前是先等模型（实测 90 秒+），
+     界面上只有一行「正在…」，人以为坏了。 */
+  jbpToast('① 先按字段用途填…');
+  let r0 = null;
   try{
-    r = await jpost('/api/print/ai/pick', { entry, tpl_id: JBP.tplId || '', ai: JBP.useAI });
+    r0 = await jpost('/api/print/ai/pick', { entry, tpl_id: tplPin, ai: false });
   }catch(err){
-    jbpToast('选模板接口失败，改用本地规则填：' + err.message, true);
+    jbpLog('选模板接口失败：' + err.message, 'bad');
+    jbpToast('选模板接口失败：' + err.message, true);
   }
   JBP.busy = false;
 
-  if(r && r.ok){
-    if(!JBP.tplId && r.tpl_id){ JBP.tplId = r.tpl_id; jbpPaintTplSel(); }
-    JBP.why = (r.by === 'ai' ? 'AI：' : '规则：') + (r.reason || (r.tpl_name || ''));
-    const n = Object.keys(r.values || {}).length;
-    jbpSend({ type:'jb-fill', tplId: r.tpl_id, values: r.values || {} });
-    jbpToast(`② ${r.by === 'ai' ? 'AI' : '规则'}选了「${r.tpl_name}」，填 ${n} 栏`
-      + (r.reason ? '（' + r.reason + '）' : ''), false);
+  if(r0 && r0.ok){
+    apply(r0);
+    jbpLog(`规则填好：模板「${r0.tpl_name}」，${nOf(r0)} 栏`, 'ok');
+    jbpToast(`② 已按规则填好「${r0.tpl_name}」${nOf(r0)} 栏` + (JBP.useAI ? '，AI 还在复核…' : ''));
   }else if(JBP.state){
-    /* 接口整个挂了也不至于用不了：拿当前模板按本地规则填一份 */
     const vals = jbpValuesFor(e, JBP.state.fields || []);
     if(Object.keys(vals).length){
       jbpSend({ type:'jb-fill', tplId: JBP.state.tplId, values: vals });
-      jbpToast(`② 接口没通，按本地规则填了 ${Object.keys(vals).length} 栏`, true);
+      jbpLog(`接口没通，按本地规则填了 ${Object.keys(vals).length} 栏`, 'bad');
+    }else{
+      jbpLog('这套模板没有可联动的栏位，票面填不进去', 'bad');
+    }
+  }else{
+    jbpLog('没拿到任何模板信息，填不了票', 'bad');
+  }
+
+  /* 第二步：AI 复核。不挡路，最多等 30 秒；这期间可以继续点别的流水 */
+  if(!JBP.useAI) return;
+  jbpLog('AI 正在复核模板与字段…');
+  const ctl = new AbortController();
+  const tm = setTimeout(() => ctl.abort(), 30000);
+  try{
+    const r1 = await api('/api/print/ai/pick',
+      Object.assign(jsonInit('POST', { entry, tpl_id: tplPin, ai: true }), { signal: ctl.signal }));
+    clearTimeout(tm);
+    if(tok !== JBP.fillTok) return;                 /* 人已经点了别的流水，别覆盖 */
+    if(!r1 || !r1.ok) { jbpLog('AI 没给出结果，保留规则填写', 'bad'); return; }
+    const same = r1.tpl_id === (r0 && r0.tpl_id)
+      && JSON.stringify(r1.values || {}) === JSON.stringify((r0 && r0.values) || {});
+    if(r1.by !== 'ai'){ jbpLog('AI 没接手，保留规则填写'); return; }
+    if(same){ jbpLog('AI 认同规则的判断，票面保持不变', 'ok'); return; }
+    apply(r1);
+    jbpLog(`AI 改用「${r1.tpl_name}」重填 ${nOf(r1)} 栏` + (r1.reason ? `：${r1.reason}` : ''), 'ok');
+    jbpToast(`② AI 选了「${r1.tpl_name}」，填 ${nOf(r1)} 栏`);
+  }catch(err){
+    clearTimeout(tm);
+    if(tok !== JBP.fillTok) return;
+    if(err && err.name === 'AbortError'){
+      jbpLog('AI 30 秒没回话，保留规则结果（嫌慢可以关掉 AI 开关）', 'bad');
+      jbpToast('AI 超时，票面用的是规则结果；可关掉右上角 AI 开关跳过这步', true);
+    }else{
+      jbpLog('AI 出错：' + err.message, 'bad');
     }
   }
+}
+function jbpPaintWhy(){
+  const el = $('#jbpWhy');
+  if(el) el.textContent = JBP.why || '';
 }
 
 /* 改模板下拉（AI 选完模板要同步回下拉，否则下次又回到"让 AI 挑"） */
@@ -6022,6 +6111,8 @@ function jbpPaint(){
   const btn = $('#jbpWriteBtn');
   if(btn) btn.textContent = JBP.src ? '更新流水' : '写入流水';
   jbpPaintDraft();
+  jbpPaintWhy();
+  jbpPaintLog();
   jbpDot(JBP.ready);
 }
 

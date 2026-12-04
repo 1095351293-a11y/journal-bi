@@ -333,16 +333,36 @@ def _path(tid):
 
 
 def load_all():
+    """读出全部模板。同名只留一份（记录最多 → 字段最多 → 文件最新）。
+
+    为什么要去重：编辑器首次运行时给内置模板随机生成 id，换浏览器/清了缓存的
+    时候会再生成一套新 id，同步上来就成了两份「默认支票」。用户在下拉里看到
+    两个一模一样的名字，选谁都怕选错。磁盘上不删（还能手动搬回），只在读取时合并。
+    """
     out = []
     for fn in sorted(os.listdir(TPL_DIR)):
-        if not fn.endswith('.json'):
+        if not fn.endswith('.json') or fn.startswith('_'):
             continue
+        p = os.path.join(TPL_DIR, fn)
         try:
-            with open(os.path.join(TPL_DIR, fn), encoding='utf-8') as fh:
-                out.append(normalize(json.load(fh), len(out)))
+            with open(p, encoding='utf-8') as fh:
+                t = normalize(json.load(fh), len(out))
+            t['_mtime'] = os.path.getmtime(p)
+            out.append(t)
         except Exception as e:
             print('[print] 模板读取失败', fn, e)
-    return out
+
+    best = {}
+    for t in out:
+        key = (t.get('name') or '').strip() or t['id']
+        cur = best.get(key)
+        score = (len(t.get('records') or []), len(t.get('fields') or []), t.get('_mtime') or 0)
+        if cur is None or score > cur[0]:
+            best[key] = (score, t)
+    picked = [v[1] for v in best.values()]
+    for t in picked:
+        t.pop('_mtime', None)
+    return picked
 
 
 def load(tid):

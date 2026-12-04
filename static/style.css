@@ -1122,3 +1122,16 @@ body.agent-open .agent-fab{opacity:0;pointer-events:none;transform:scale(.8)}
   .aib-tr{grid-template-columns:24px 1fr 1fr;grid-auto-rows:auto}
   .aib-th{display:none}
 }
+
+/* 过程记录：点一次流水，AI 走了哪几步都留在面板上（不再靠一闪而过的提示） */
+#jbpWhy{font-weight:400;color:var(--muted);font-size:11.5px;max-width:190px;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jbp-log{max-height:148px;overflow:auto;border:1px solid var(--line);border-radius:8px;
+  background:#fff;padding:4px 7px;font-size:11.5px;line-height:1.55}
+.jbp-log-l{display:flex;gap:5px;padding:1.5px 0;border-bottom:1px dashed #f1f5f9}
+.jbp-log-l:last-child{border-bottom:0}
+.jbp-log-l i{color:#94a3b8;font-style:normal;font-variant-numeric:tabular-nums;flex:none}
+.jbp-log-l span{min-width:0;word-break:break-word}
+.jbp-log-l.ok span{color:var(--green)}
+.jbp-log-l.bad span{color:var(--red)}
+.jbp-log-empty{color:var(--muted);font-size:11.5px;padding:3px 1px;line-height:1.65}
