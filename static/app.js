@@ -87,6 +87,11 @@ var _jbcResolve = null;            /* 确认弹层的挂起 Promise（Esc/点遮
 function openModal(html){ modalBox.innerHTML = html; overlay.classList.remove('hidden'); }
 function closeModal(){
   if(typeof _jbcResolve === 'function'){ const r = _jbcResolve; _jbcResolve = null; r(false); }
+  /* 记账弹窗里填了一半的打印资料：关之前先落盘，别让人白填 */
+  if(typeof window.__entPayFlush === 'function'){
+    const f = window.__entPayFlush; window.__entPayFlush = null;
+    try{ f(); }catch(e){}
+  }
   overlay.classList.add('hidden'); modalBox.innerHTML=''; modalBox.style.width='';
   overlay.style.zIndex = '';                       /* 临时抬高过，关掉要还原 */
   if(pendingRefresh){ pendingRefresh = false; setTimeout(()=>{ refreshAfterWrite(); }, 0); }
@@ -1514,6 +1519,12 @@ function openEntryModal(entryId){
     + '<input type="file" id="aiFile" accept="image/*,.pdf" multiple hidden>'
     + '<textarea class="inp ai-note" id="aiNote" rows="2" '
     + 'placeholder="补充一句，AI 会照做。例如：这是付给XX公司的9月租金（HKD）；这张回单里有两笔，分开记；只记一笔"></textarea>'
+    + '<div id="aiQueue" class="ai-queue" style="display:none"></div>'
+    + '<div class="ai-send">'
+    + '<button type="button" class="btn primary" id="aiSendBtn" disabled>发送给 AI 识别</button>'
+    + '<button type="button" class="btn sm" id="aiQueueClear" style="display:none">清空文件</button>'
+    + '<span class="hint" id="aiSendHint">选好文件、写好备注，再点左边按钮发送</span>'
+    + '</div>'
     + '<div id="aiState" class="ai-state" style="display:none"></div>'
     + '<div id="aiItems" class="ai-items" style="display:none"></div>'
     + '</div>' : '';
@@ -1524,6 +1535,25 @@ function openEntryModal(entryId){
         ${aiBlock}
         <div class="field"><label>日期 *<span class="hint" id="entDateTip" style="font-weight:400"></span></label><input class="inp" type="date" name="date" id="entDate" value="${e.date}" required></div>
         <div class="field"><label>单据号 / 支票号码</label><input class="inp" name="check_no" value="${esc(e.check_no)}" placeholder="支票号、银行单据号…"></div>
+        <div class="field"><label>支付方式<span class="hint" style="font-weight:400">　选汇款要补打印资料</span></label>
+          <select class="inp" name="pay_method" id="entPayMethod">
+            <option value="" ${!e.pay_method?'selected':''}>（不指定）</option>
+            <option value="check" ${e.pay_method==='check'?'selected':''}>支票</option>
+            <option value="remit" ${e.pay_method==='remit'?'selected':''}>汇款</option>
+          </select>
+        </div>
+        <div class="field"><label>打印模板<span class="hint" style="font-weight:400">　打印时直接用它</span></label>
+          <select class="inp" name="print_tpl" id="entPrintTpl">
+            <option value="">（不指定，打印时再挑）</option>
+          </select>
+        </div>
+        <div class="field full" id="entPayBox" style="display:none">
+          <label style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+            <span>🖨 打印资料<span class="muted small" style="font-weight:400">　这套模板里流水带不出来的栏位，填一次就按公司记住，下次自动带出</span></span>
+            <span class="hint" id="entPayState" style="font-weight:400"></span>
+          </label>
+          <div id="entPayFields" class="pay-fields"></div>
+        </div>
         <div class="field full"><label>摘要 *</label><input class="inp" name="description" value="${esc(e.description)}" required placeholder="例如：付 2026年9月员工工资（梁烈）"></div>
         <div class="field"><label>对方单位</label><input class="inp" name="party" value="${esc(e.party)}"></div>
         <div class="field"><label>资金计划项目</label><input class="inp" name="project" value="${esc(e.project)}"></div>
@@ -1594,6 +1624,120 @@ function openEntryModal(entryId){
     </form>`);
 
   const form = $('#entryForm');
+
+  /* ---------- 支付方式 / 打印模板 / 打印资料 ----------
+     汇款单这类模板有一大半栏位流水里根本没有（收款银行地址、SWIFT、国家、收款账号…），
+     以前只能到打印页一个个手填。这里让它们在记账时就填好，并按「公司 + 模板」自动存一份，
+     下次新增流水选到同一个模板直接带出来。存的是 data/print/pay_profiles.json。 */
+  (function payBlock(){
+    const pm = $('#entPayMethod'), tp = $('#entPrintTpl'), box = $('#entPayBox'),
+          fieldsBox = $('#entPayFields'), stateEl = $('#entPayState');
+    if(!pm || !tp || !box || !fieldsBox) return;
+    const coId = (accById(e.account_id) || {}).company_id || (isAllCo() ? 0 : S.company) || 0;
+    let tpls = null, timer = null, curTpl = '';
+
+    const say = (t, cls)=>{
+      if(!stateEl) return;
+      stateEl.textContent = t || '';
+      stateEl.style.color = cls === 'bad' ? 'var(--red)' : (cls === 'ok' ? 'var(--green)' : '');
+    };
+    const KW = {
+      check: ['支票', '本票', '提款'],
+      remit: ['汇款', '匯款', '电汇', '電滙', '匯款單', '汇款单']
+    };
+    const like = t => (KW[pm.value] || []).some(k => (t.name || '').includes(k));
+
+    async function loadTpls(){
+      if(tpls) return tpls;
+      try{ tpls = (await api('/api/print/templates')).items || []; }
+      catch(err){ tpls = []; say('取模板列表失败：' + err.message, 'bad'); }
+      return tpls;
+    }
+    function paintTpl(){
+      const cur = tp.value;
+      const list = (tpls || []).slice().sort((a, b) => (like(b) ? 1 : 0) - (like(a) ? 1 : 0));
+      tp.innerHTML = '<option value="">（不指定，打印时再挑）</option>'
+        + list.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
+      if(cur && list.some(t => t.id === cur)) tp.value = cur;
+    }
+    /* 选了支付方式就替人挑一个名字对得上的模板；人已经挑了匹配的就别动 */
+    function autoPick(){
+      if(!pm.value || !(tpls || []).length) return;
+      const cur = tpls.find(t => t.id === tp.value);
+      if(cur && like(cur)) return;
+      const first = tpls.find(like);
+      if(first) tp.value = first.id;
+    }
+
+    async function loadManual(){
+      curTpl = tp.value;
+      if(!curTpl){
+        box.style.display = 'none'; fieldsBox.innerHTML = ''; say('');
+        return;
+      }
+      let r;
+      try{ r = await api('/api/print/tpl-fields/' + encodeURIComponent(curTpl)); }
+      catch(err){ say('取模板栏位失败：' + err.message, 'bad'); return; }
+      const manual = r.manual || [];
+      if(!manual.length){
+        box.style.display = 'none'; fieldsBox.innerHTML = '';
+        say('这套模板的栏位都能从流水带出来，不用补填');
+        return;
+      }
+      let saved = {};
+      try{
+        saved = (await api('/api/print/pay-profile?company_id=' + coId
+                           + '&tpl_id=' + encodeURIComponent(curTpl))).values || {};
+      }catch(_){ /* 带不出来不挡事，照样给空表单 */ }
+      box.style.display = '';
+      fieldsBox.innerHTML = manual.map(f => `
+        <div class="pay-f">
+          <label title="${esc(f.name)}">${esc(f.name)}</label>
+          <input class="inp" data-payf="${esc(f.id)}" value="${esc(saved[f.id] || '')}"
+                 placeholder="${esc(f.name)}">
+        </div>`).join('');
+      const n = Object.keys(saved).length;
+      say(n ? `已带出上次填的 ${n} 栏，改了会自动存` : '第一次填，填完自动保存');
+    }
+
+    function collect(){
+      const out = {};
+      $$('[data-payf]', fieldsBox).forEach(el => {
+        const v = el.value.trim();
+        if(v) out[el.dataset.payf] = v;
+      });
+      return out;
+    }
+    async function saveNow(){
+      if(!curTpl) return;
+      const values = collect();
+      if(!Object.keys(values).length) return;      /* 全空就不碰服务端，别把上次存的清掉 */
+      try{
+        await jput('/api/print/pay-profile', { company_id: coId, tpl_id: curTpl, values });
+        say('已自动保存，下次自动带出', 'ok');
+      }catch(err){
+        say('自动保存失败：' + err.message, 'bad');
+      }
+    }
+    const touch = ()=>{ clearTimeout(timer); timer = setTimeout(saveNow, 900); };
+
+    fieldsBox.addEventListener('input', touch);
+    pm.addEventListener('change', async ()=>{
+      await loadTpls(); paintTpl(); autoPick(); await loadManual();
+    });
+    tp.addEventListener('change', ()=>{ loadManual(); });
+
+    /* 弹窗关掉前把没发出去的改动落盘（防抖还没到点就关了） */
+    window.__entPayFlush = ()=>{ clearTimeout(timer); saveNow(); };
+
+    (async ()=>{
+      await loadTpls();
+      paintTpl();
+      if(e.print_tpl) tp.value = e.print_tpl;
+      else autoPick();
+      if(tp.value) await loadManual();
+    })();
+  })();
 
   /* ---------- 资金调拨模式（新增时可切换） ---------- */
   let entMode = 'normal';
@@ -1828,6 +1972,51 @@ function openEntryModal(entryId){
            </div>`;
     }
 
+    /* ---- 待发送队列：选文件/拖进来/粘贴都只是排队，点「发送」才真的调模型 ---- */
+    let queue = [];
+    function paintQueue(){
+      const q = $('#aiQueue'), btn = $('#aiSendBtn'), clr = $('#aiQueueClear'), hint = $('#aiSendHint');
+      if(!q) return;
+      if(!queue.length){
+        q.style.display = 'none'; q.innerHTML = '';
+        if(btn){ btn.disabled = true; btn.textContent = '发送给 AI 识别'; }
+        if(clr) clr.style.display = 'none';
+        if(hint) hint.textContent = '选好文件、写好备注，再点左边按钮发送';
+        return;
+      }
+      q.style.display = 'block';
+      q.innerHTML = queue.map((f, i) => `<div class="ai-q-item">
+          <span class="ai-q-name">📄 ${esc(f.name)}</span>
+          <span class="muted small">${(f.size/1024).toFixed(0)} KB</span>
+          <button type="button" class="btn sm danger" data-aiq="${i}">移除</button>
+        </div>`).join('');
+      if(btn){ btn.disabled = false; btn.textContent = `发送给 AI 识别（${queue.length} 个文件）`; }
+      if(clr) clr.style.display = '';
+      if(hint) hint.textContent = '还没发出去 —— 点左边按钮才会开始识别';
+    }
+    function queueFiles(list){
+      const add = [...(list || [])].filter(f => f && f.size);
+      if(!add.length) return;
+      if(queue.length + add.length > 8){
+        say(`一次最多 8 个文件，现在已选 ${queue.length} 个，先发一批再添。`, 'err');
+        return;
+      }
+      queue.push(...add);
+      paintQueue();
+      say(`已选 <b>${queue.length}</b> 个文件，还没发送。写好备注后点「发送给 AI 识别」。`, 'info');
+    }
+    async function sendQueue(){
+      if(!queue.length){ say('先选文件，再点发送。', 'warn'); return; }
+      const btn = $('#aiSendBtn');
+      if(btn) btn.disabled = true;
+      const list = queue.slice();
+      queue = [];
+      paintQueue();
+      if(btn) btn.disabled = true;              /* paintQueue 会因队列空而置灰，这里保持发送中不可点 */
+      await runFiles(list);
+      paintQueue();
+    }
+
     async function runFiles(fileList){
       const list = [...(fileList || [])].filter(f => f && f.size);
       if(!list.length) return;
@@ -1894,7 +2083,7 @@ function openEntryModal(entryId){
           }
         }
       }
-      if(got.length){ ev.preventDefault(); runFiles(got); }
+      if(got.length){ ev.preventDefault(); queueFiles(got); }
     }
     if(window.__aiPaste) document.removeEventListener('paste', window.__aiPaste);
     window.__aiPaste = onPaste;
@@ -2126,9 +2315,20 @@ function openEntryModal(entryId){
     drop.addEventListener('dragleave', ()=>drop.classList.remove('drag'));
     drop.addEventListener('drop', ev=>{
       ev.preventDefault(); drop.classList.remove('drag');
-      runFiles(ev.dataTransfer ? ev.dataTransfer.files : null);
+      queueFiles(ev.dataTransfer ? ev.dataTransfer.files : null);
     });
-    picker.addEventListener('change', ()=>{ runFiles(picker.files); picker.value = ''; });
+    picker.addEventListener('change', ()=>{ queueFiles(picker.files); picker.value = ''; });
+    const sendBtn = $('#aiSendBtn'), clrBtn = $('#aiQueueClear'), qBox = $('#aiQueue');
+    if(sendBtn) sendBtn.addEventListener('click', ()=>{ sendQueue(); });
+    if(clrBtn) clrBtn.addEventListener('click', ()=>{ queue = []; paintQueue(); say('已清空待发送的文件。', ''); });
+    if(qBox) qBox.addEventListener('click', ev=>{
+      const b = ev.target.closest('[data-aiq]');
+      if(!b) return;
+      queue.splice(+b.dataset.aiq, 1);
+      paintQueue();
+      if(!queue.length) say('', '');
+    });
+    paintQueue();
   })();
   const dz = $('#dropzone');
   if(dz){
@@ -2207,6 +2407,8 @@ function openEntryModal(entryId){
       description: fd.get('description').trim(), party: fd.get('party').trim(),
       project: fd.get('project').trim(), note: (fd.get('note')||'').trim(),
       debit, credit, pending: form.pending.checked,
+      pay_method: fd.get('pay_method') || '',
+      print_tpl: fd.get('print_tpl') || '',
       tag_ids: [...tmpTags],
       items: combo ? itms.map(it=>({
         description: (it.description||'').trim(),
@@ -5830,7 +6032,7 @@ async function renderPrint(){
     </aside>
 
     <div class="jbp-main">
-      <iframe id="jbpFrame" class="jbp-frame" src="/print/editor.html?v=2.19.8" title="票据打印编辑器"></iframe>
+      <iframe id="jbpFrame" class="jbp-frame" src="/print/editor.html?v=2.20.0" title="票据打印编辑器"></iframe>
     </div>
   </div>`;
 
@@ -6027,13 +6229,31 @@ async function jbpFill(id){
 
   JBP.busy = true;
   const tok = (JBP.fillTok = (JBP.fillTok || 0) + 1);
-  const tplPin = JBP.tplId || '';
+  /* 模板优先级：人在下拉里指定的 > 这笔流水记账时选的 > 让 AI 挑 */
+  const tplFromEntry = e.print_tpl || '';
+  const tplPin = JBP.tplId || tplFromEntry || '';
+  if(tplFromEntry && !JBP.tplId){ JBP.tplId = tplFromEntry; jbpPaintTplSel(); }
   const nOf = r => Object.keys((r && r.values) || {}).length;
+  /* 这套模板里流水带不出来的栏位（收款银行地址/SWIFT/收款账号…），用公司存的那份补上 */
+  const fillProfile = async tplId => {
+    if(!tplId) return;
+    try{
+      const cid = e.account ? e.account.company_id : 0;
+      const pr = await api('/api/print/pay-profile?company_id=' + cid
+                           + '&tpl_id=' + encodeURIComponent(tplId));
+      const vals = pr.values || {};
+      if(Object.keys(vals).length){
+        jbpSend({ type:'jb-fill', tplId: tplId, values: vals });
+        jbpLog(`补上公司存的打印资料 ${Object.keys(vals).length} 栏`, 'ok');
+      }
+    }catch(_){ /* 没有资料就算了，不挡打印 */ }
+  };
   const apply = r => {
     if(!r || !r.ok) return;
     if(!tplPin && r.tpl_id){ JBP.tplId = r.tpl_id; jbpPaintTplSel(); }
     JBP.why = (r.by === 'ai' ? 'AI：' : '规则：') + (r.reason || r.tpl_name || '');
     jbpSend({ type:'jb-fill', tplId: r.tpl_id, values: r.values || {} });
+    fillProfile(r.tpl_id);
   };
 
   jbpLog(`选中流水 #${e.id} · ${e.date} · ${e.party || e.description || '—'} · ${fmt(amt)}`);

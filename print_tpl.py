@@ -788,6 +788,87 @@ def _unknown_names(tpl, values):
     return bad
 
 
+# ---------------------------------------------------------------- 支付资料（按公司 + 模板各记一套）
+# 汇款单这类模板有一大半栏位是流水里没有的（收款银行地址、SWIFT、国家、收款账号、
+# 付款账号、手续费扣款账号…）。每次重填太费劲，所以按「公司|模板」存一份，
+# 下次新增流水选到同一个模板就直接带出来。放在 data/print/ 下，不入 git。
+
+PAY_PROFILE_PATH = os.path.join(PRINT_DIR, 'pay_profiles.json')
+
+
+def _load_pay_profiles():
+    try:
+        with open(PAY_PROFILE_PATH, encoding='utf-8') as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except Exception as e:
+        print('[print] 支付资料读取失败', e)
+        return {}
+
+
+def _save_pay_profiles(d):
+    tmp = PAY_PROFILE_PATH + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        json.dump(d, fh, ensure_ascii=False, indent=1)
+    os.replace(tmp, PAY_PROFILE_PATH)      # 原子替换，写一半断电也不会留半个文件
+
+
+@bp.get('/pay-profile')
+def pay_profile_get():
+    """某公司 + 某模板上次填的那堆打印资料。键是模板字段 id。"""
+    cid = str(request.args.get('company_id') or '').strip()
+    tid = str(request.args.get('tpl_id') or '').strip()
+    if not cid or not tid:
+        return jsonify({'ok': True, 'values': {}})
+    d = _load_pay_profiles()
+    return jsonify({'ok': True, 'values': d.get(cid + '|' + tid, {})})
+
+
+@bp.put('/pay-profile')
+def pay_profile_put():
+    """合并保存：只覆盖这次带过来的栏位，没带的保持原样；values 传空字典=整份清掉。"""
+    data = request.get_json(force=True, silent=True) or {}
+    cid = str(data.get('company_id') or '').strip()
+    tid = str(data.get('tpl_id') or '').strip()
+    values = data.get('values')
+    if not cid or not tid or not isinstance(values, dict):
+        return jsonify({'ok': False, 'error': '参数不对：需要 company_id / tpl_id / values'}), 400
+    clean = {str(k): str(v) for k, v in values.items() if str(v or '').strip()}
+    key = cid + '|' + tid
+    with _lock:
+        d = _load_pay_profiles()
+        if clean:
+            cur = d.get(key) or {}
+            cur.update(clean)
+            d[key] = cur
+        else:
+            d.pop(key, None)
+        _save_pay_profiles(d)
+    return jsonify({'ok': True, 'count': len(d.get(key, {}))})
+
+
+@bp.get('/tpl-fields/<tid>')
+def tpl_fields(tid):
+    """给「新增流水」弹窗用：这套模板哪些栏位必须手填（流水里没有、规则也带不出来）。
+    只回 name/id/map/auto，字段坐标什么的用不上。"""
+    t = load(tid)
+    if not t:
+        return jsonify({'ok': False, 'error': '模板不存在'}), 404
+    manual = [f for f in t['fields']
+              if not (f.get('map') or '') or f.get('map') == '-']
+    manual = [f for f in manual if not (f.get('auto') or '')]
+    return jsonify({
+        'ok': True,
+        'id': t['id'], 'name': t['name'],
+        'manual': [{'id': f['id'], 'name': f['name'],
+                    'size': f.get('size'), 'kind': f.get('kind') or ''} for f in manual],
+        'linked': [f['name'] for f in t['fields']
+                   if (f.get('map') or '') and f.get('map') != '-'],
+    })
+
+
 # 启动时灌种子（幂等）
 try:
     seed_if_empty()

@@ -880,3 +880,30 @@
 **涉及**：`static/app.js`（`accOptionsByCo`/`coOrder`/`jbpAccOptions`/`jbpGroupByCo`/`renderPrint`/`jbpLoadList`/`jbpDraftForm`）、`static/style.css`（`.jbp-grp`、`.jbp-search`）、`static/index.html`（版本 2.19.8）
 **验证**：Edge headless 实测——全部公司 6 家公司 optgroup 顺序与侧栏一致、列表 5 段（60/8/2/14/36 笔）；单公司平铺且不含别家账户；选账户后筛到单户；切到另一家公司时筛选自动清空、草稿账户跟着换；`account_id` 过滤后端确认只返回单户
 **提交**：本次
+
+### 26. 新增流水不能选支付方式/打印模板；汇款单那一堆栏位每次都要重填；AI 上传没有发送键
+
+**现象**
+- 记一笔汇款时，票面要填的收款银行地址、SWIFT、国家、收款账号、付款账号等十来个栏位，流水里根本没有，只能到打印页一个个手填；同一家公司每次都要重填一遍
+- 记账时不知道这笔是支票还是汇款，打印页只能靠规则/AI 猜模板
+- AI 上传区选了文件（或粘贴截图）就立刻调模型，备注还没写就发出去了，没有「发送」这一步
+
+**原因**
+- `entries` 表没有支付方式/模板字段，`/api/print/ai/pick` 只能按规则猜模板
+- 模板里 `map` 为空或 `-` 的栏位（地址/SWIFT/国家/账号…）没有任何地方存，每次都从零填
+- `aiParseEntry()` 在 `picker.change` / `drop` / `paste` 三个入口里直接 `runFiles()`，备注框形同虚设
+
+**解决**
+- **流水加两列**（`_migrate`，不展示在列表/编辑页之外）：`pay_method`（`''`/`check`/`remit`，非法值一律清空）、`print_tpl`（模板 id）。`add_entry` / `upd_entry` 都写入
+- **公司级打印资料**：新增 `data/print/pay_profiles.json`，键 `公司id|模板id`，值是 `{字段id: 值}`
+  - `GET/PUT /api/print/pay-profile`（PUT 合并写入，传空字典=整份清掉；原子替换写文件）
+  - `GET /api/print/tpl-fields/<tid>`：回这套模板「必须手填」的栏位（`map` 空或 `-` 且非 auto）
+- **新增流水弹窗**：加「支付方式」+「打印模板」两个下拉。选支付方式会按模板名关键词（支票/本票/提款、汇款/匯款/电汇）预选一个模板，人可改；
+  选了模板就把「必须手填」的栏位渲染成表单，按公司自动带出上次填的，**改完 900ms 防抖自动存**，关弹窗时再兜一次底
+- **打印页联动**：`jbpFill()` 的模板优先级改为「人指定 > 流水带的 print_tpl > AI 挑」；规则填完后追加 `fillProfile()`，把公司存的那份资料补进票面（AI 复核换模板后会再补一次）
+- **AI 发送键**：选文件/拖拽/粘贴只进待发送队列（列表可逐个移除、可清空），点「发送给 AI 识别」才调模型，备注跟着一起发
+
+**涉及**：`app.py`（`_migrate`/`_pay_method`/`add_entry`/`upd_entry`）、`print_tpl.py`（`pay-profile`、`tpl-fields`）、`static/app.js`（`payBlock`、`jbpFill`、`aiParseEntry`、`closeModal`）、`static/style.css`、`static/index.html`（版本 2.20.0）
+**验证**：隔离实例 8766 + Edge headless——选「汇款」自动挑「华人银行汇款单」并出 15 个手填栏；填 2 栏后提示「已自动保存」；重开弹窗带出这 2 栏；另一家公司为空；
+选文件后按钮变「发送给 AI 识别（1 个文件）」且未开始识别；`pay_method` 传非法值被清空；打印页点带 `print_tpl` 的流水自动切到「中银汇款单」，规则填 6 栏 + 补公司资料 3 栏，无 console 报错
+**提交**：本次

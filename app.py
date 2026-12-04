@@ -171,6 +171,12 @@ def _migrate():
         con.execute("ALTER TABLE entries ADD COLUMN transfer_id TEXT DEFAULT ''")
     if 'transfer_peer' not in cols:
         con.execute("ALTER TABLE entries ADD COLUMN transfer_peer INTEGER DEFAULT 0")
+    # 支付方式（''/check/remit）与指定的打印模板 id：新增流水时选好，打印时直接挑对模板。
+    # 刻意不在流水表/编辑页展示，只给票据打印用。
+    if 'pay_method' not in cols:
+        con.execute("ALTER TABLE entries ADD COLUMN pay_method TEXT DEFAULT ''")
+    if 'print_tpl' not in cols:
+        con.execute("ALTER TABLE entries ADD COLUMN print_tpl TEXT DEFAULT ''")
     con.commit()
     con.close()
 
@@ -294,6 +300,16 @@ def set_entry_tags(db, entry_id, tag_ids):
     for tid in tag_ids or []:
         db.execute('INSERT OR IGNORE INTO entry_tags(entry_id, tag_id) VALUES(?,?)',
                    (entry_id, int(tid)))
+
+
+PAY_METHODS = ('', 'check', 'remit')
+
+
+def _pay_method(v):
+    """支付方式只认三种：''(不指定) / check 支票 / remit 汇款。别的一律当没指定，
+    免得前端传错值把打印模板带偏。"""
+    v = str(v or '').strip().lower()
+    return v if v in PAY_METHODS else ''
 
 
 def validate_entry_payload(data, partial=False):
@@ -563,11 +579,12 @@ def add_entry():
     with _write_lock:
         cur = db.execute(
             'INSERT INTO entries(account_id,date,check_no,description,party,'
-            'debit,credit,pending,project,note,created_at) '
-            'VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+            'debit,credit,pending,project,note,pay_method,print_tpl,created_at) '
+            'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
             (f['account_id'], f['date'], f['check_no'], f['description'],
              f['party'], f['debit'], f['credit'], f['pending'], f['project'],
-             f['note'], now_iso()))
+             f['note'], _pay_method(data.get('pay_method')),
+             str(data.get('print_tpl') or ''), now_iso()))
         eid = cur.lastrowid
         if items:
             total = sync_entry_items(db, eid, items)
@@ -960,10 +977,16 @@ def upd_entry(eid):
     with _write_lock:
         db.execute(
             'UPDATE entries SET date=?, check_no=?, description=?, party=?, '
-            'debit=?, credit=?, pending=?, project=?, note=? WHERE id=?',
+            'debit=?, credit=?, pending=?, project=?, note=?, '
+            'pay_method=?, print_tpl=? WHERE id=?',
             (merged['date'], merged['check_no'], merged['description'],
              merged['party'], merged['debit'], merged['credit'],
-             merged['pending'], merged['project'], merged['note'], eid))
+             merged['pending'], merged['project'], merged['note'],
+             (_pay_method(data['pay_method']) if 'pay_method' in data
+              else (row['pay_method'] if 'pay_method' in row.keys() else '')),
+             (str(data.get('print_tpl') or '') if 'print_tpl' in data
+              else (row['print_tpl'] if 'print_tpl' in row.keys() else '')),
+             eid))
         if 'items' in data:
             total = sync_entry_items(db, eid, data.get('items'))
             if total > 0:
