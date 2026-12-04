@@ -1012,8 +1012,10 @@ body.agent-open .agent-fab{opacity:0;pointer-events:none;transform:scale(.8)}
 .jbp-msgbar.bad{background:#fef2f2;color:#b91c1c}
 .jbp-msgbar .btn{margin-top:6px}
 
-.jbp-sec{padding:9px 10px;border-bottom:1px solid var(--line)}
-.jbp-sec.grow{flex:1;border-bottom:0;display:flex;flex-direction:column}
+.jbp-sec{padding:9px 10px;border-bottom:1px solid var(--line);flex:none}
+/* grow 块必须能缩：不给 min-height:0 时 flex 项按内容撑开，草稿区一长就把
+   「写入流水」按钮顶出可视区（2026-12-04 实测 950px 屏下按钮全被切掉） */
+.jbp-sec.grow{flex:1 1 auto;min-height:150px;border-bottom:0;display:flex;flex-direction:column}
 .jbp-t{font-size:12px;font-weight:600;color:var(--muted);margin-bottom:6px;display:flex;align-items:center;gap:6px}
 .jbp-tplrow{display:flex;gap:6px;align-items:center;margin-bottom:6px}
 .jbp-tplrow select{flex:1;min-width:0}
@@ -1022,7 +1024,8 @@ body.agent-open .agent-fab{opacity:0;pointer-events:none;transform:scale(.8)}
 .jbp-search .inp{flex:1;min-width:0}
 .jbp-search select{flex:0 0 116px;width:116px}
 
-.jbp-list{max-height:34vh;overflow:auto;border:1px solid var(--line);border-radius:8px;background:#fff}
+/* 34vh 太贪：850px 屏下会把 ③ 的「写入流水」按钮挤出可视区，压到 26vh 封顶 240px */
+.jbp-list{max-height:min(26vh,240px);overflow:auto;border:1px solid var(--line);border-radius:8px;background:#fff}
 .jbp-item{padding:6px 8px;border-bottom:1px solid #f1f5f9;cursor:pointer}
 .jbp-item:last-child{border-bottom:0}
 .jbp-item:hover{background:var(--blue-soft)}
@@ -1050,7 +1053,8 @@ body.agent-open .agent-fab{opacity:0;pointer-events:none;transform:scale(.8)}
 .jbp-f .inp{width:100%}
 .jbp-f2{display:flex;gap:6px}
 .jbp-f2 .jbp-f{flex:1;min-width:0}
-.jbp-btns{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+.jbp-btns{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;flex:none;position:sticky;bottom:0;
+  background:var(--card);padding-top:6px}
 .jbp-btns .btn{flex:1;justify-content:center;min-width:72px}
 .jbp-link{font-size:11px;color:#92400e;background:#fffbeb;border:1px solid #fde68a;
   border-radius:6px;padding:4px 6px;margin-top:4px}

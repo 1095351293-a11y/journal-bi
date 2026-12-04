@@ -722,3 +722,27 @@
 - 实测这个配置（deepseek-flash，prompt 已瘦到 4.3KB）**一次挑选要 42 秒**。原来定 30 秒，AI 永远超时，
   等于"AI 开关形同虚设"。改成服务端 55 秒、前端 60 秒；**票面在 0.03 秒时就用规则填好了**，
   所以这 55 秒是纯后台复核，不挡人。点下一条流水会 `abort` 上一次未回的请求，不排队堆积。
+
+---
+
+### 19. 收支方向整个反了 + 「写入流水」按钮被挤出屏幕
+
+- **现象**：点流水之后票据确实填出来了，但
+  1. 左侧草稿「方向」把**付出去的支票显示成收入**；
+  2. 流水列表金额颜色是反的（付电费 245,810 显示绿色，收款 500,000 显示红色），跟「日记账」页的表格对不上；
+  3. ① 候选流水占掉 34vh 后，③ 区域的「更新流水／AI 判断／重置」三个按钮被挤到可视区外，能看见的只有标题和账户下拉。
+- **原因**：
+  1. **方向语义两套并存**。全系统口径是**借方=收入、贷方=支出**（流水表标签就写着「收入（借方）」）。`jbpFill()` 里写成了 `dir = debit>0 ? 'out' : 'in'`——**正好反了**，而 `jbpWrite()` 里又写成 `debit: dir==='out'`，**再反一次**。两次抵消，**写回库的数字碰巧是对的**，所以纯看金额发现不了；但界面上显示的方向、颜色全错。
+     更危险的是 **打印→做账**这条路：`/api/print/ai/book` 返回的 `dir` 语义是标准口径（`in`=收到 / `out`=付出），只经过 `jbpWrite()` 一次映射就变成**真错**——AI 判断的「支出」会被写成借方。
+  2. 侧栏是 `flex-direction:column` + `overflow:auto`，`.jbp-sec.grow` 没给 `min-height:0`，flex 项按内容撑开不收缩，总高 860px > 容器 836px，底部 24px 直接被裁掉。
+- **解决**：
+  - `dir` 全局统一成 `in`=收入(借)/`out`=支出(贷)：`jbpFill()` 改 `debit>0?'in':'out'`，列表同改；`jbpWrite()` 改 `debit: dir==='in'`、`credit: dir==='out'`，与批量识别那条路（`app.js` 内 `r.dir==='in'?debit:credit`）完全一致。这样 `.jbp-amt.in` 绿、`.out` 红 也就跟流水表（`e.credit?'red':'green'`）对上了。
+  - `.jbp-sec` 加 `flex:none`，`.jbp-sec.grow` 改 `flex:1 1 auto;min-height:150px`，`.jbp-btns` 加 `flex:none;position:sticky;bottom:0`；`.jbp-list` 上限 `34vh → min(26vh,240px)`。改完侧栏 `scrollHeight == clientHeight`（836/836），按钮常驻可见。
+- **验证**：新增**真浏览器**页面级回归 `tools/print_ui_e2e.mjs`（本机 Edge headless + puppeteer-core，只读，不写库）：
+  ```
+  cd tools && npm i && npm run test:ui      # 需 NO_BROWSER=1 python app.py 已在 8765
+  ```
+  断言四件事：编辑器握手 → 点流水 17ms 出过程记录 → 票面真有值（这次 8 栏：存根/支票两联的日期、收款人、金额大小写） → 草稿方向 `out`（付电费） → 「更新流水」按钮在可视区内。当前 **PASS**。
+  另：首页会自动弹「待办提醒」，遮罩挡住所有点击，脚本里先关掉它——这也是人工复测时必须先点的。
+- **涉及**：`static/app.js`（`jbpFill` / `jbpLoadList` / `jbpWrite`）、`static/style.css`（`.jbp-sec/.jbp-list/.jbp-btns`）、`tools/print_ui_e2e.mjs`（新增）、`tools/package.json`
+- **提交**：本次

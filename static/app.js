@@ -5739,7 +5739,7 @@ async function jbpLoadList(){
   }
   box.innerHTML = items.map(e => {
     const amt = +e.debit || +e.credit || 0;
-    const dir = (+e.debit > 0) ? 'out' : 'in';
+    const dir = (+e.debit > 0) ? 'in' : 'out';   /* 借方=收入→in(绿)，贷方=支出→out(红)，与流水表一致 */
     const acc = e.account ? e.account.name : ('账户' + e.account_id);
     const ccy = e.account ? e.account.currency : '';
     const on = JBP.src === e.id ? ' on' : '';
@@ -5796,7 +5796,10 @@ async function jbpFill(id){
   if(JBP.busy) return;
 
   const amt = +e.debit || +e.credit || 0;
-  const dir = (+e.debit > 0) ? 'out' : 'in';
+  /* 本系统的记账口径：借方=收入，贷方=支出（见流水表「收入（借方）」）。
+     这里 dir 必须跟后端 /api/print/ai/book 同一套语义：in=收到，out=付出。
+     2026-12-04 曾写成 debit>0?'out'，方向整个反了（支出显示成收入）。 */
+  const dir = (+e.debit > 0) ? 'in' : 'out';
 
   /* 先把「从哪笔带过来」和写回草稿落定，面板立刻有反馈，不用等模型 */
   JBP.src = e.id;
@@ -6010,8 +6013,8 @@ async function jbpWrite(){
     account_id: +d.account_id, date: d.date,
     party: d.party || '', description: d.description || '',
     check_no: d.check_no || '', project: d.project || '', note: '',
-    debit: d.dir === 'out' ? r2(d.amount) : 0,
-    credit: d.dir === 'in' ? r2(d.amount) : 0,
+    debit: d.dir === 'in' ? r2(d.amount) : 0,
+    credit: d.dir === 'out' ? r2(d.amount) : 0,
     pending: 0
   };
   JBP.busy = true;

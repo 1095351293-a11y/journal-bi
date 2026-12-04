@@ -44,3 +44,6 @@ node_modules/
 
 # 测试依赖（cd tools && npm i 自己装）
 tools/node_modules/
+
+# 页面测试产生的截图
+tools/_ui_shot.png
