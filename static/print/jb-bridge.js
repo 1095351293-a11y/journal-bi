@@ -1,0 +1,239 @@
+/* ============================================================
+   票据打印编辑器 ↔ 日记账 的桥
+   ------------------------------------------------------------
+   编辑器本身仍是那个单文件工具的完整版（拖拽、多页、底图对齐、
+   导出 PDF 全都在），这层只做三件事：
+
+   1) 模板存储从 localStorage 搬到服务端：编辑器每次存盘，顺手
+      POST /api/print/sync 一份，换机器/换浏览器都还在。
+   2) 进来先用服务端模板覆盖本地，保证看到的是最新校准版。
+   3) 和父窗口（日记账 #print 视图）用 postMessage 交换数据：
+      做账 → 打印：父窗口发 jb-fill，把流水金额/日期/收款人填进当前票据
+      打印 → 做账：父窗口发 jb-ask 取回已填内容，再决定写成流水
+   ============================================================ */
+(function(){
+  var API = '/api/print';
+  var mute = false;            /* import 期间不往回写，避免自己覆盖自己 */
+  var pending = {};            /* id -> 模板（待同步） */
+  var timer = null;
+  var lastSync = '';
+  var ready = false;
+
+  function parent(){ try{ return window.parent !== window ? window.parent : null; }catch(e){ return null; } }
+  function toParent(msg){ var p = parent(); if(p){ try{ p.postMessage(msg, '*'); }catch(e){} } }
+  function toast(msg){ if(window.TPLAgent && TPLAgent.toast) {} }
+
+  /* ---- bg 路径：服务端只认 assets/ 与 file/ 前缀，编辑器要能直接当 URL 用 ---- */
+  function bgToServer(v){
+    if(typeof v !== 'string' || !v) return v;
+    var m = v.match(/^\/api\/print\/bg\/(.+)$/);
+    if(m) return m[1];
+    return v;                       /* dataURL / 外链原样发，服务端会把 dataURL 落盘 */
+  }
+  function bgToEditor(v){
+    if(typeof v !== 'string' || !v) return v;
+    if(/^(assets|file)\//.test(v)) return API + '/bg/' + v;
+    return v;
+  }
+
+  /* ---- 编辑器模板 → 服务端模板 ---- */
+  function pack(t){
+    var o = JSON.parse(JSON.stringify(t));
+    o.bg = bgToServer(o.bg);
+    (o.extraPages || []).forEach(function(p){ p.bg = bgToServer(p.bg); });
+    /* value 是运行期值，服务端只存 records.values，别把屏幕值写进字段定义 */
+    delete o.__v;
+    return o;
+  }
+  function unpack(t){
+    var o = JSON.parse(JSON.stringify(t));
+    o.bg = bgToEditor(o.bg);
+    (o.extraPages || []).forEach(function(p){ p.bg = bgToEditor(p.bg); });
+    (o.fields || []).forEach(function(f){ delete f.value; });   /* 记录值只在 records 里 */
+    return o;
+  }
+
+  /* ---- 字段联动语义：服务端没标 map 时按名字推断，省得每套模板手点一遍 ----
+     与 print_ai.py 的 RULES、app.js 的 JBP_RULES 同一套；'-' = 显式不联动。 */
+  var RULES = [
+    [/^\s*(存根|支票|票據)?[·.\s]*(日期|date|日)\s*$/i, 'date'],
+    [/[年份]\s*$/, 'year'],
+    [/月份?\s*$/, 'month'],
+    [/^(支票|票據)?\s*[·.\s]*號碼|支票號|支票号|check\s*no|票號/i, 'checkno'],
+    [/收款人?賬號|收款人账号|收款賬號|account\s*no/i, 'account'],
+    [/賬號|账号|a\/c/i, '-'],
+    [/地址|address|城市|國家|国家|country|swift|清算|代理行/i, '-'],
+    [/收款人姓名|收款單位|收款单位|收款人\s*$|收款人[^賬账]/, 'party'],
+    [/收款銀行|收款银行|銀行名稱|银行名称|開戶行|开户行|bank\s*name|^bank$/i, 'bank'],
+    [/附言|用途|摘要|理由|事由|note|desc|memo|msg/i, 'desc'],
+    [/幣別|币别|貨幣|货币|ccy|currency/i, 'ccy'],
+    [/項目|项目|project|部門|部门/i, 'project'],
+    [/金額|金额|amount/i, 'amount']
+  ];
+  function guessMap(f){
+    if(f.map === '-') return '-';
+    if(f.map) return f.map;
+    if(f.auto === 'words') return 'words';
+    if(f.auto === 'figs') return 'figs';
+    if(f.kind === 'check') return '';
+    var nm = String(f.name || '');
+    for(var i = 0; i < RULES.length; i++){ if(RULES[i][0].test(nm)) return RULES[i][1]; }
+    return '';
+  }
+  function ensureMaps(list){
+    (list || []).forEach(function(t){
+      (t.fields || []).forEach(function(f){ f.map = guessMap(f); });
+    });
+    return list;
+  }
+
+  /* ---- 同步到服务端 ---- */
+  function flush(){
+    var list = Object.keys(pending).map(function(k){ return pending[k]; });
+    pending = {};
+    if(!list.length) return;
+    var payload = { templates: list.map(pack) };
+    var sig = JSON.stringify(payload).length + ':' + list.map(function(t){ return t.id; }).join(',');
+    fetch(API + '/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).then(function(r){ return r.json(); }).then(function(d){
+      lastSync = new Date().toLocaleTimeString('zh-CN', {hour12:false});
+      toParent({ type:'jb-saved', at:lastSync, ok:true, count:(d.items||[]).length, ids:(d.items||[]).map(function(x){return x.id;}) });
+    }).catch(function(e){
+      toParent({ type:'jb-saved', ok:false, error:String(e && e.message || e) });
+    });
+  }
+  function dirty(t){
+    if(mute || !t || !t.id) return;
+    pending[t.id] = JSON.parse(JSON.stringify(t));
+    clearTimeout(timer);
+    timer = setTimeout(flush, 700);
+  }
+
+  /* ---- 状态广播 ---- */
+  function state(){
+    var s = null;
+    try{ s = window.__JB_READ__ ? window.__JB_READ__() : null; }catch(e){}
+    if(s) toParent({ type:'jb-state', state:s });
+  }
+
+  window.__JB__ = { dirty: dirty, state: state, mute: function(v){ mute = !!v; }, flush: flush };
+
+  /* ---- 载入服务端模板（服务端为空就沿用编辑器自带的 6 套内置模板） ---- */
+  function loadFromServer(){
+    return fetch(API + '/templates').then(function(r){
+      if(!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    }).then(function(d){
+      var items = (d.items || []);
+      if(!items.length) return 0;
+      return Promise.all(items.map(function(it){
+        return fetch(API + '/templates/' + encodeURIComponent(it.id)).then(function(r){ return r.json(); });
+      })).then(function(full){
+        /* 服务端为准；本地独有的内置模板按名称追加，第一次同步就进服务端 */
+        var have = {};
+        full.forEach(function(t){ have[t.name] = 1; });
+        var local = [];
+        try{
+          var idx = JSON.parse(localStorage.getItem('checkPrintTemplate_index_v2') || '[]');
+          idx.forEach(function(m){
+            if(!m || have[m.name]) return;
+            var raw = localStorage.getItem('checkPrintTemplate_tpl_' + m.id);
+            if(raw){ try{ local.push(JSON.parse(raw)); }catch(e){} }
+          });
+        }catch(e){}
+        return importAll(full.concat(local));
+      });
+    }).catch(function(){ return -1; });
+  }
+
+  function importAll(list){
+    var clean = ensureMaps(list.map(unpack));
+    mute = true;
+    try{
+      window.TPLAgent.exec([{ op:'import', templates: clean }]);
+    }catch(e){
+      mute = false;
+      toParent({ type:'jb-error', message:'模板载入失败：' + (e && e.message || e) });
+      return -1;
+    }
+    setTimeout(function(){ mute = false; }, 900);
+    ready = true;
+    toParent({ type:'jb-ready', count: clean.length });
+    state();
+    return clean.length;
+  }
+
+  /* ---- 父窗口指令 ---- */
+  function idToNameMap(){
+    /* 编辑器内部的 setValues 只认「字段名」；外层按 id 传更稳，这里转一道 */
+    var snap = window.__JB_READ__ ? window.__JB_READ__() : null;
+    var m = {};
+    if(snap) snap.fields.forEach(function(f){ m[f.id] = f.name; });
+    return m;
+  }
+  function applyFill(d){
+    /* d: {tplId?, recordName?, values:{字段id 或 字段名: 值}} */
+    if(!window.TPLAgent) return;
+    var cmds = [];
+    if(d.tplId) cmds.push({ op:'switch', tpl:d.tplId });
+    if(cmds.length) window.TPLAgent.exec(cmds);
+    var map = idToNameMap();
+    var vals = {};
+    Object.keys(d.values || {}).forEach(function(k){
+      var v = d.values[k];
+      vals[map[k] || k] = (v === null || v === undefined) ? '' : String(v);
+    });
+    var res = window.TPLAgent.exec([{ op:'setValues', values:vals }]);
+    var ok = !!(res[0] && res[0].ok);
+    toParent({ type:'jb-filled', ok:ok, applied:Object.keys(vals).length,
+               errors: ok ? [] : [res[0] && res[0].error] });
+    state();
+  }
+
+  function applyNewRecord(d){
+    var res = window.TPLAgent.exec([{ op:'addRecord', name:d.name || '新记录', values:d.values || {} }]);
+    toParent({ type:'jb-newrecord', ok: !!(res[0] && res[0].ok), result: res[0] });
+    state();
+  }
+
+  function applyValuesByName(d){
+    var res = window.TPLAgent.exec([{ op:'setValues', values:d.values || {} }]);
+    toParent({ type:'jb-filled', ok: !!(res[0] && res[0].ok), errors: res[0] && !res[0].ok ? [res[0].error] : [] });
+    state();
+  }
+
+  window.addEventListener('message', function(e){
+    var d = e.data;
+    if(!d || !d.type) return;
+    try{
+      switch(d.type){
+        case 'jb-ask':        state(); break;
+        case 'jb-fill':       applyFill(d); break;
+        case 'jb-fillByName': applyValuesByName(d); break;
+        case 'jb-newrecord':  applyNewRecord(d); break;
+        case 'jb-switch':     window.TPLAgent.exec([{ op:'switch', tpl:d.tplId }]); state(); break;
+        case 'jb-import':     importAll(d.templates || []); break;
+        case 'jb-reload':     loadFromServer(); break;
+        case 'jb-print':      window.TPLAgent.exec([{ op:'print' }]); break;
+      }
+    }catch(err){
+      toParent({ type:'jb-error', message:String(err && err.message || err) });
+    }
+  });
+
+  /* 真出纸才回调：打印窗口关闭后浏览器会派 afterprint，
+     外层据此把这笔流水记进打印台账（不是点按钮就算打过）。 */
+  window.addEventListener('afterprint', function(){
+    setTimeout(function(){ toParent({ type:'jb-printed' }); state(); }, 400);
+  });
+
+  /* 编辑器内切换模板/记录、改值都会走到 renderRecordUI → __JB__.state()，这里再兜一层
+     定时器：万一某些改动没触发 UI 重绘，也不至于丢同步 */
+  setInterval(function(){ if(ready) state(); }, 2500);
+
+  loadFromServer();
+  toParent({ type:'jb-boot' });
+})();

@@ -641,3 +641,37 @@
 - **现象**：让 AI 改上一张草稿会丢内容；写入后界面数据不刷新；刷新页面会跳回首页。
 - **解决**：重调 `propose_update_entry` 时作废旧草稿；写入后即时刷新视图；记住当前视图。
 - **提交**：`47f298b`
+
+---
+
+## 2026-12-04 桌面版打印工具并入 + 做账⇄打印双向打通
+
+### 15. 票据打印换成桌面版最新编辑器，并与日记账双向接线
+
+- **现象**：日记账里的「票据打印」还是 2026-11-19 那套左侧表单式界面，字段一个个手点坐标；桌面上独立的「打印模板.html」已经进化到整页编辑器（多页、底图对齐、导出 PDF），两边功能越差越远。
+- **原因**：两套代码各自演进，打印侧只做了「模板 JSON 存服务端」，没有做「哪笔流水 → 哪张票」的联动。
+- **解决**：
+  - 把 `打印模板.html` 原样并入 `static/print/editor.html`（完整保留编辑器能力），新增 `static/print/jb-bridge.js` 作桥：①模板存盘顺手 `POST /api/print/sync`；②进来先用服务端模板覆盖本地；③与父窗口 `postMessage` 通信（`jb-ask / jb-fill / jb-switch / jb-print`）。
+  - 编辑器里加 `window.__JB_READ__()` 只读快照（当前模板、记录、字段 + `map` 语义 + 当前值），外层不必解析 DOM。
+  - `#print` 视图重做为 `.jbprint` 两栏：左「做账 ⇄ 打印」接线面板，右整页 iframe；旧版 `renderPrintLegacy` 保留不删，便于回退。
+  - **做账 → 打印**：左栏选一条流水 → `POST /api/print/ai/pick`（人指定模板就只填字段，没指定就让模型挑）→ 桥把值写进票面；同时把该笔预填进左下「写回流水」区，存完是**更新**而不是新增。
+  - **打印 → 做账**：票面填好后点「AI 判断」→ `POST /api/print/ai/book` 反推「记到哪个账户 / 收还是支 / 摘要」→ 填进草稿区，人确认后写库；票面本身就是凭证来源，`POST /api/entries` 复用同一套校验。
+  - 出纸才记台账：监听 iframe 的 `afterprint` → `POST /api/print/link/jobs`，列表上打「已打过」标。
+- **踩到并修掉的坑**：
+  - 静态目录是 `static_url_path=''`（资源挂在根上），iframe 一开始写成 `/static/print/editor.html` 直接 404，正确是 **`/print/editor.html`**；编辑器里的 `jb-bridge.js` 也走相对路径 `/print/jb-bridge.js`。底图 `assets/x.jpg` 由桥转成 `/api/print/bg/assets/x.jpg`。
+  - 字段联动语义（哪栏该填日期/收款人/金额/大写）在**四处**各有一份：`print_ai.py` 的 `RULES`、`app.js` 的 `JBP_RULES`、`jb-bridge.js` 的 `RULES`、模板 JSON 的 `map` 字段。约定 **`map='-'` 表示「这栏明确不联动」**（地址、SWIFT、国家这类编不得），空串才代表「没标过、可以按名字猜」。改规则必须四处一起改。
+  - 大写/小写金额（`auto=words|figs`）一律不交给模型填，由编辑器自己算，模型只填其余栏。
+- **涉及**：`print_tpl.py`、`print_ai.py`、`app.py`（`/api/print/link/*`）、`static/print/editor.html`、`static/print/jb-bridge.js`、`static/app.js`（`JBP` 模块）、`static/style.css`（`.jbprint/.jbp-*`）
+- **提交**：本次
+
+### 16. 新增流水的 AI 识别：备注、粘贴截图、一次多笔、汇总确认
+
+- **现象**：上传单据识别只能一次一张、只能填一张表；用户想说明「这是9月租金」「这张回单里有两笔，分开记」没地方写；截了图得先存成文件再选。
+- **解决**：
+  - 后端新增 `POST /api/agent/parse-entries`（复数）：最多 8 个文件并行识别（线程池 3 路），带 `note` 人话备注，提示词明确「补充说明是权威信息，冲突时以说明为准」「明细表按行拆，最多 30 笔」「合计/小计行不算一笔」；返回 `{items:[...], errors:[...]}`，单张失败不影响其它张。
+  - 前端 AI 区加备注框（`#aiNote`）+ 多选 + 拖拽 + 全局 `paste` 监听：剪贴板里有 `image/*` 就接住转成 File 上传（纯文字粘贴不劫持，照常进输入框）。监听器用 `window.__aiPaste` 先摘后挂，避免弹窗反复打开累积。
+  - 只认出 1 笔 → 仍按老习惯直接填表单；认出多笔 → 不硬塞表单，进「汇总确认」弹层 `.aib-overlay`：**每页 6 行可翻页**、逐格改日期/摘要/对方/收支/金额/票号、单行勾选 + 全选、底部实时合计与「确认入账 N 笔」。
+  - 批量入库走新增的 `POST /api/entries/batch`：**先逐条校验，任一条不合格整批拒掉**并告诉人是第几笔（避免只进一半还以为全进了）；通过则单事务插入，复用 `validate_entry_payload` / `sync_entry_items` / `set_entry_tags`，口径与单笔新增完全一致。
+  - 入账成功后弹窗自动关闭并刷新列表，用新的浮动提示 `jfFlash()`（不阻塞、2.6 秒消失）报「已入账 N 笔」。
+- **涉及**：`agent.py`（`ENTRY_PARSE_BATCH_PROMPT`、`parse_entries`）、`app.py`（`add_entries_batch`）、`static/app.js`（`aiParseEntry`、`openBatch`、`jfFlash`）、`static/style.css`（`.ai-note/.ai-items/.aib-*/.jf-flash`）
+- **提交**：本次

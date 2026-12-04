@@ -1346,6 +1346,155 @@ def parse_entry():
                     'fields': fields, 'raw': text[:600]})
 
 
+# ---------------------------------------------------------------- 单据识别（批量 + 备注）
+ENTRY_PARSE_BATCH_PROMPT = """你是记账助手。用户上传了业务单据（发票 / 收据 / 付款回单 / 银行水单 / 报销单 /
+对账单 / 流水明细表），请把它整理成银行日记账流水。
+
+当前账户：{acc}
+今天日期：{today}
+用户补充说明：{note}
+
+只输出一个 JSON 对象，不要解释、不要 markdown 代码块：
+{{"entries":[{{"date":"YYYY-MM-DD","description":"摘要","party":"对方单位","check_no":"单据号","debit":0,"credit":0,"note":"备注"}}]}}
+
+规则：
+1. 一张单据一般只对应一笔；但如果单据本身是多行明细（对账单、流水表、费用清单），
+   每一行金额输出一笔，最多 30 笔。宁可少拆，也不要把合计行、小计行当成一笔。
+2. date 用单据上的业务日期，看不出来就用今天；必须 YYYY-MM-DD。
+3. description 是这笔钱干什么，20 字以内，动词开头，例如「付XX公司货款」「收XX服务费」。
+4. party 填对方单位全称，看不出来留空字符串。
+5. check_no 填发票号 / 回单号 / 支票号，没有就留空。
+6. 方向：钱从当前账户付出去 → credit 填金额、debit 填 0；钱收进来 → debit 填金额、credit 填 0。
+   两者只能有一个大于 0。金额只写数字，不带币种、千分位和多余符号。
+7. note 写补充信息（如「含税」「月结」），没有就留空。
+8. 用户的补充说明是权威信息：和单据冲突时以说明为准（例如说明里写「这笔是付给XX的租金」，
+   就按这个写 party 和 description）。
+9. 说明里提到的笔数、币种、付款账户、怎么分摊，都要照做；说明要求「只记一笔」时不要拆。
+10. 单据看不清或不是财务单据时，entries 输出空数组，不要编数字。
+"""
+
+
+@bp.post('/api/agent/parse-entries')
+def parse_entries():
+    """新增流水：一次上传多张单据（可带一句人话备注）→ 识别成多笔待确认流水。
+
+    只读不写：返回的是「候选流水」，人确认/改完才进库（走 /api/entries/batch）。
+    多个文件并行识别，单张失败不影响其它张。
+    """
+    files = [f for f in request.files.getlist('file') if f and f.filename]
+    if not files:
+        return jsonify({'ok': False, 'error': '没有收到文件'}), 400
+    if len(files) > 8:
+        return jsonify({'ok': False, 'error': '一次最多 8 个文件，多了先分批'}), 200
+    cfg = load_config()
+    base = cfg.get('base_url') or ''
+    if not base or not cfg.get('model'):
+        return jsonify({'ok': False, 'error':
+                        '还没配置 AI 模型，请到「设置 → AI 模型」填 Base URL 和模型名'}), 200
+    if not (cfg.get('api_key') or '').strip() and 'localhost' not in base and '127.0.0.1' not in base:
+        return jsonify({'ok': False, 'error': '还没填 API Key，请到「设置 → AI 模型」填写'}), 200
+
+    note = str(request.form.get('note') or '').strip()[:500]
+    try:
+        aid = int(request.form.get('account_id') or 0)
+    except (TypeError, ValueError):
+        aid = 0
+    acc = None
+    if aid:
+        acc = one('SELECT a.name, a.currency, c.name AS company_name FROM accounts a '
+                  'JOIN companies c ON c.id = a.company_id WHERE a.id = ?', (aid,))
+    acc_label = (f"{acc['company_name']} · {acc['name']}（{acc['currency']}）"
+                 if acc else '（未指定，按单据自身判断）')
+
+    from agent_files import save_upload, load_att
+    from agent_core import build_user_content, vision_capable
+
+    prompt = ENTRY_PARSE_BATCH_PROMPT.format(
+        acc=acc_label, today=date.today().isoformat(), note=note or '（无）')
+
+    def _one_file(fs):
+        """识别一个文件，返回 (items, err)。"""
+        try:
+            meta = save_upload(fs)
+        except Exception as exc:
+            return [], f'{type(exc).__name__}: {exc}'
+        if meta.get('kind') == 'image' and not vision_capable(cfg):
+            return [], (f"{meta.get('name')}：当前模型（{cfg.get('model')}）读不了图片，"
+                        f"请换成视觉模型或改传 PDF")
+        att = load_att(meta['fid']) or meta
+        content = build_user_content(prompt, [att], cfg)
+        c = dict(cfg)
+        c['timeout'] = max(45, int(cfg.get('timeout') or 90))
+        try:
+            resp = llm_chat(c, [{'role': 'user', 'content': content}], None)
+            text = (_msg_of(resp).get('content') or '').strip()
+        except Exception as exc:
+            return [], f"{meta.get('name')}：{exc}"
+
+        obj = _json_of(text) or {}
+        rows = obj.get('entries')
+        if not isinstance(rows, list):
+            rows = [obj] if (obj.get('date') or obj.get('description')
+                             or obj.get('debit') or obj.get('credit')) else []
+        out = []
+        for r in rows[:30]:
+            if not isinstance(r, dict):
+                continue
+
+            def _s(k, n):
+                return str(r.get(k) or '').strip()[:n]
+
+            def _n(k):
+                try:
+                    return round(float(str(r.get(k) or 0).replace(',', '').replace('，', '')), 2)
+                except (TypeError, ValueError):
+                    return 0.0
+
+            day = _s('date', 10)
+            if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day):
+                day = date.today().isoformat()
+            debit, credit = abs(_n('debit')), abs(_n('credit'))
+            if debit > 0 and credit > 0:
+                if debit >= credit:
+                    credit = 0.0
+                else:
+                    debit = 0.0
+            if not (debit or credit) and not _s('description', 40):
+                continue                       # 空行/合计行丢了就丢了
+            out.append({
+                'date': day, 'description': _s('description', 60),
+                'party': _s('party', 60), 'check_no': _s('check_no', 40),
+                'debit': debit, 'credit': credit, 'note': _s('note', 80),
+                'src': meta.get('name') or fs.filename,
+                'fid': meta.get('fid'), 'url': meta.get('url'),
+                'kind': meta.get('kind'),
+            })
+        return out, ''
+
+    items, errors = [], []
+    if len(files) == 1:
+        got, err = _one_file(files[0])
+        items += got
+        if err:
+            errors.append(err)
+    else:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=min(3, len(files))) as ex:
+            futs = [ex.submit(_one_file, f) for f in files]
+            for fut in futs:
+                got, err = fut.result()
+                items += got
+                if err:
+                    errors.append(err)
+
+    for i, it in enumerate(items, 1):
+        it['idx'] = i
+    return jsonify({'ok': bool(items), 'items': items, 'errors': errors,
+                    'count': len(items), 'note': note,
+                    'error': ('' if items else (errors[0] if errors else
+                              '没认出有效内容，换张更清晰的单据，或在备注里说一句这是什么'))})
+
+
 @bp.post('/api/agent/chat')
 def agent_chat():
     data = request.get_json(force=True) or {}

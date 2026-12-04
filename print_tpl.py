@@ -145,7 +145,14 @@ def _gen_id(prefix='f'):
 
 
 DEFAULT_SETTINGS = {'w': 275, 'h': 90, 'offx': 0, 'offy': 0,
-                    'rot': '90cw', 'showbg': True}
+                    'rot': '90cw', 'showbg': True,
+                    # 以下键来自桌面版编辑器（2026-12 并入）：打印底图 / 底图自身对齐 / 落纸位置
+                    'printbg': False, 'bgT': None, 'bgOp': 0.45,
+                    'papW': 0, 'papH': 0, 'pdx': 0, 'pdy': 0}
+
+# 字段上属于「版式」的属性，服务端原样保留（桌面版的字体/颜色/字距/联动语义）
+FIELD_EXTRA_DEFAULTS = {'font': '', 'bold': False, 'color': '#111111',
+                        'spacing': 0, 'map': ''}
 
 
 def normalize_field(f, idx=0):
@@ -166,6 +173,16 @@ def normalize_field(f, idx=0):
         'dsize': _num(f.get('dsize'), size),
         'def': '' if f.get('def') is None else str(f.get('def')),
     }
+    # 版式扩展：font/bold/color/spacing（桌面版可调）与 map（联动语义）
+    out['font'] = str(f.get('font') or '')
+    out['bold'] = bool(f.get('bold'))
+    col = str(f.get('color') or '#111111')
+    out['color'] = col if re.match(r'^#[0-9a-fA-F]{6}$', col) else '#111111'
+    out['spacing'] = _num(f.get('spacing'), 0)
+    mp = str(f.get('map') or '')
+    out['map'] = mp if mp in ('date', 'party', 'amount', 'desc', 'checkno',
+                              'project', 'account', 'bank', 'ccy', 'words', 'figs',
+                              'year', 'month', 'day', '-') else ''
     return out
 
 
@@ -199,7 +216,31 @@ def normalize(tpl, idx=0):
     st['offy'] = _num(st.get('offy'), 0)
     st['rot'] = st.get('rot') if st.get('rot') in ('0', '90cw', '90ccw') else '90cw'
     st['showbg'] = st.get('showbg') is not False
+    st['printbg'] = bool(st.get('printbg'))
+    bt = st.get('bgT') if isinstance(st.get('bgT'), dict) else {}
+    st['bgT'] = {'s': _num(bt.get('s'), 1) or 1,
+                 'x': _num(bt.get('x'), 0), 'y': _num(bt.get('y'), 0)}
+    st['bgOp'] = min(1, max(0.1, _num(st.get('bgOp'), 0.45) or 0.45))
+    st['papW'] = max(0, _num(st.get('papW'), 0))
+    st['papH'] = max(0, _num(st.get('papH'), 0))
+    st['pdx'] = _num(st.get('pdx'), 0)
+    st['pdy'] = _num(st.get('pdy'), 0)
     t['settings'] = st
+
+    # 多页模板（PDF 多页/正反面）：第 2 页起只存底图与字段，纸质尺寸统一跟第 1 页
+    eps = t.get('extraPages')
+    out_eps = []
+    if isinstance(eps, list):
+        for p in eps:
+            if not isinstance(p, dict) or not p.get('bg'):
+                continue
+            out_eps.append({
+                'bg': str(p.get('bg')),
+                'w': _num(p.get('w'), 210), 'h': _num(p.get('h'), 297),
+                'offx': _num(p.get('offx'), 0), 'offy': _num(p.get('offy'), 0),
+                'fields': [normalize_field(f, i) for i, f in enumerate(p.get('fields') or [])],
+            })
+    t['extraPages'] = out_eps
     return t
 
 
@@ -638,6 +679,58 @@ def api_import():
 
 
 # ---------------------------------------------------------------- 内部工具
+def _absorb_bg(tpl):
+    """把 data:image/... 底图落盘成文件，模板里只留 file/xxx。
+
+    桌面版编辑器把底图直接塞在模板 JSON 里（base64），一套支票就 1MB 级；
+    同步上来必须落盘，否则模板文件越滚越大、每次读接口都要传图片。
+    """
+    import base64
+
+    def land(v):
+        m = re.match(r'data:image/([a-zA-Z0-9.+-]+);base64,(.*)$', str(v or ''), re.S)
+        if not m:
+            return v
+        sub = m.group(1).lower()
+        ext = 'png' if 'png' in sub else ('gif' if 'gif' in sub else 'jpg')
+        nm = '%s_%s.%s' % (time.strftime('%Y%m%d%H%M%S'), uuid.uuid4().hex[:6], ext)
+        try:
+            with open(os.path.join(BG_DIR, nm), 'wb') as fh:
+                fh.write(base64.b64decode(m.group(2)))
+        except Exception as e:
+            print('[print] 底图落盘失败', e)
+            return v
+        return BG_PREFIX_FILE + nm
+
+    tpl['bg'] = land(tpl.get('bg'))
+    for p in (tpl.get('extraPages') or []):
+        p['bg'] = land(p.get('bg'))
+    return tpl
+
+
+@bp.post('/sync')
+def api_sync():
+    """编辑器整份同步：桌面版每次存盘把它那份发过来，服务端落地并保留一切版式属性。
+
+    与 /import 的区别：这里**按 id 覆盖**，不按名称合并，也不新建 id ——
+    编辑器与服务端必须始终是同一批 id，否则联动时会填错模板。
+    """
+    data = request.get_json(force=True, silent=True) or {}
+    arr = data.get('templates')
+    if not isinstance(arr, list):
+        return jsonify({'error': '需要 {templates:[...]}'}), 400
+    items = []
+    with _lock:
+        for item in arr:
+            if not isinstance(item, dict):
+                continue
+            t = _absorb_bg(normalize(item))
+            save(t)
+            items.append({'id': t['id'], 'name': t['name'],
+                          'fields': len(t['fields']), 'records': len(t['records'])})
+    return jsonify({'ok': True, 'items': items})
+
+
 def _values_by_name(tpl, values):
     """{字段名或id: 值} → {字段id: 值}；未知键丢弃。"""
     out = {}

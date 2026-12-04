@@ -50,6 +50,10 @@ app.register_blueprint(agent_core_bp)
 from print_tpl import bp as print_bp  # noqa: E402
 app.register_blueprint(print_bp, url_prefix='/api/print')
 
+# 打印的 AI 接线：做账→打印（选模板+填字段）、打印→做账（判断账户与方向）
+from print_ai import bp as print_ai_bp  # noqa: E402
+app.register_blueprint(print_ai_bp, url_prefix='/api/print')
+
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS companies(
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, sort INTEGER DEFAULT 0);
@@ -121,6 +125,14 @@ CREATE TABLE IF NOT EXISTS cash_count_denoms(
 CREATE INDEX IF NOT EXISTS ix_cc_company ON cash_counts(company_id, count_date);
 CREATE INDEX IF NOT EXISTS ix_cci_count ON cash_count_items(count_id);
 CREATE INDEX IF NOT EXISTS ix_ccd_item ON cash_count_denoms(item_id);
+
+-- 票据打印台账：哪笔流水打过什么票（防重打，也让「打印→做账」有据可查）
+CREATE TABLE IF NOT EXISTS print_jobs(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  entry_id INTEGER NOT NULL,
+  tpl_id TEXT DEFAULT '', tpl_name TEXT DEFAULT '', record_name TEXT DEFAULT '',
+  printed_at TEXT);
+CREATE INDEX IF NOT EXISTS ix_pj_entry ON print_jobs(entry_id);
 '''
 
 CASH_DENOMS = [1000, 500, 100, 50, 20, 10, 5, 2, 1, 0.5, 0.2, 0.1]
@@ -560,6 +572,143 @@ def add_entry():
         db.commit()
     row = db.execute('SELECT * FROM entries WHERE id=?', (eid,)).fetchone()
     return jsonify(serialize_entries(db, [row])[0])
+
+
+@app.post('/api/entries/batch')
+def add_entries_batch():
+    """批量入账（AI 识图一次识别出多笔时用）。
+
+    要么全成功、要么全不写：先逐条校验，任一条不合格就整批拒掉并告诉人是第几条，
+    免得人以为都记上了、实际只进了一半。
+    """
+    data = request.get_json(force=True, silent=True) or {}
+    rows = data.get('entries') or []
+    if not isinstance(rows, list) or not rows:
+        return bad('没有要入账的流水')
+    if len(rows) > 200:
+        return bad('一次最多 200 笔')
+
+    prepared = []
+    for i, one_row in enumerate(rows, 1):
+        err, f = validate_entry_payload(one_row or {})
+        if err:
+            return bad('第 %d 笔：%s' % (i, err))
+        f['date'] = pend_date(f['pending'], f['date'])
+        prepared.append((f, one_row))
+
+    db = get_db()
+    ids = []
+    with _write_lock:
+        try:
+            for f, one_row in prepared:
+                cur = db.execute(
+                    'INSERT INTO entries(account_id,date,check_no,description,party,'
+                    'debit,credit,pending,project,note,created_at) '
+                    'VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                    (f['account_id'], f['date'], f['check_no'], f['description'],
+                     f['party'], f['debit'], f['credit'], f['pending'], f['project'],
+                     f['note'], now_iso()))
+                eid = cur.lastrowid
+                ids.append(eid)
+                items = one_row.get('items') or []
+                if items:
+                    total = sync_entry_items(db, eid, items)
+                    if total > 0:
+                        db.execute('UPDATE entries SET debit=?, credit=? WHERE id=?',
+                                   (total if f['debit'] else 0,
+                                    total if f['credit'] else 0, eid))
+                set_entry_tags(db, eid, one_row.get('tag_ids'))
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+    return jsonify({'ok': True, 'ids': ids, 'count': len(ids)})
+
+
+# ============ 票据打印 ↔ 日记账 联动 ============
+# 「做账 → 打印」在这里取候选流水；「打印 → 做账」直接用 POST /api/entries，
+# 不另开头（校验、审计、附件逻辑全复用同一处，才不会两个口子两种口径）。
+
+def _print_acc_map(db):
+    return {a['id']: {'id': a['id'], 'name': a['name'], 'currency': a['currency'],
+                      'bank': a['bank'], 'account_no': a['account_no'],
+                      'company_id': a['company_id'], 'kind': a['kind']}
+            for a in db.execute('SELECT id,name,currency,bank,account_no,company_id,kind FROM accounts')}
+
+
+@app.get('/api/print/link/entries')
+def print_link_entries():
+    """待打印候选流水：按公司/账户/关键字筛最近的，附账户信息和已打印状态。"""
+    q = (request.args.get('q') or '').strip()
+    try:
+        limit = max(1, min(300, int(request.args.get('limit') or 60)))
+    except (TypeError, ValueError):
+        limit = 60
+    aid = request.args.get('account_id') or ''
+    cid = request.args.get('company_id') or ''
+    done = request.args.get('done') or ''      # '1' 只看已打印 / '0' 只看未打印
+    db = get_db()
+    where, args = [], []
+    try:
+        if aid:
+            where.append('e.account_id=?')
+            args.append(int(aid))
+        if cid:
+            where.append('a.company_id=?')
+            args.append(int(cid))
+    except (TypeError, ValueError):
+        return bad('账户/公司参数不正确')
+    if q:
+        like = '%' + q + '%'
+        where.append('(e.party LIKE ? OR e.description LIKE ? OR e.check_no=? '
+                     'OR e.project LIKE ? OR e.note LIKE ?)')
+        args += [like, like, q, like, like]
+    sql = ('SELECT e.* FROM entries e JOIN accounts a ON a.id=e.account_id'
+           + (' WHERE ' + ' AND '.join(where) if where else '')
+           + ' ORDER BY e.date DESC, e.id DESC LIMIT ?')
+    args.append(limit)
+    rows = db.execute(sql, args).fetchall()
+    items = serialize_entries(db, rows)
+    amap = _print_acc_map(db)
+    jobs = {}
+    for j in db.execute('SELECT entry_id,tpl_name,record_name,printed_at '
+                        'FROM print_jobs ORDER BY id DESC'):
+        if j['entry_id'] not in jobs:
+            jobs[j['entry_id']] = {'tpl_name': j['tpl_name'],
+                                   'record_name': j['record_name'],
+                                   'printed_at': j['printed_at']}
+    out = []
+    for it in items:
+        it['account'] = amap.get(it['account_id'])
+        it['print_job'] = jobs.get(it['id'])
+        if done == '1' and not it['print_job']:
+            continue
+        if done == '0' and it['print_job']:
+            continue
+        out.append(it)
+    return jsonify({'items': out})
+
+
+@app.post('/api/print/link/jobs')
+def print_link_job_add():
+    """记一笔「这张票打过了」，指给某条流水。重复打同一笔允许，但会留下多条记录。"""
+    data = request.get_json(force=True, silent=True) or {}
+    try:
+        eid = int(data.get('entry_id') or 0)
+    except (TypeError, ValueError):
+        return bad('流水 id 不正确')
+    if not eid:
+        return bad('缺少流水 id')
+    db = get_db()
+    if not db.execute('SELECT 1 FROM entries WHERE id=?', (eid,)).fetchone():
+        return bad('流水不存在', 404)
+    with _write_lock:
+        db.execute('INSERT INTO print_jobs(entry_id,tpl_id,tpl_name,record_name,printed_at) '
+                   'VALUES(?,?,?,?,?)',
+                   (eid, str(data.get('tpl_id') or ''), str(data.get('tpl_name') or ''),
+                    str(data.get('record_name') or ''), now_iso()))
+        db.commit()
+    return jsonify({'ok': True})
 
 
 @app.post('/api/transfers')
