@@ -5890,7 +5890,11 @@ function pPaintSide(){
    ============================================================ */
 const JBP = {
   ready:false, state:null, entries:[], q:'', accId:'',
-  tpls:[], tplId:'',   /* 模板清单与「这次要用哪套」——由人指定，AI 只在没指定时推荐 */
+  tpls:[], tplId:'',   /* 模板清单与「当前票面正在用哪套」（自动挑的也会写进来，只用于显示） */
+  tplPin:(()=>{ try{ return localStorage.getItem('jbPrintTplPin') || ''; }catch(_){ return ''; } })(),
+                        /* 人在「② 选模板」下拉里明确指定的模板；空 = 每笔流水各自自动挑。
+                          2026-12-07 踩过：自动挑的结果写回 tplId 又被当成「人指定」，
+                          结果第一笔挑了香港支票，后面点 MOP 流水也全在 HKD 上出票。 */
   useAI:true,          /* 填字段/判账户都让模型参与；关掉就是纯规则 */
   dir:'out',           /* 候选流水方向：out=只看支出（默认，票据都是付款）/ in / all */
   from:'', to:'',      /* 候选流水日期范围（yyyy-mm-dd，空=不限） */
@@ -6135,7 +6139,7 @@ async function renderPrint(){
           <div class="jbp-t">② 选模板</div>
           <div class="jbp-tplrow">
             <select id="jbpTpl" class="inp">
-              <option value="">（按这笔流水自动挑）</option>
+              <option value="">（每笔流水各自自动挑）</option>
               ${JBP.tpls.map(t => `<option value="${t.id}" ${t.id===JBP.tplId?'selected':''}>${esc(t.name)}</option>`).join('')}
             </select>
             <label class="jbp-chk" title="关掉就只按字段用途做确定性填充，不调用模型">
@@ -6328,11 +6332,27 @@ function jbpValuesFor(e, fields){
   return out;
 }
 
+/* 模板名 → 币种；猜不出返回 ''（币种中立）。关键词与 print_ai._CCY_WORDS 保持一致 */
+function jbpTplCcy(name){
+  const up = String(name || '').toUpperCase();
+  const W = [['HKD', ['HKD', '港币', '港幣', '香港']],
+             ['MOP', ['MOP', '澳门', '澳門', '葡币', '葡幣']],
+             ['CNY', ['CNY', 'RMB', '人民币', '人民幣', '中银', '中銀', '国内', '國內']],
+             ['USD', ['USD', '美元', '美金']]];
+  for(const [code, words] of W) if(words.some(w => up.includes(w.toUpperCase()))) return code;
+  return '';
+}
+
 async function jbpLoadTpls(){
   try{
     const d = await api('/api/print/templates');
     JBP.tpls = d.items || [];
   }catch(e){ JBP.tpls = []; }
+  /* 记住的模板可能已经被删掉了：留着会让下拉空着、票面也用不上 */
+  if(JBP.tplPin && !JBP.tpls.some(t => t.id === JBP.tplPin)){
+    JBP.tplPin = '';
+    try{ localStorage.removeItem('jbPrintTplPin'); }catch(_){}
+  }
 }
 
 /* 新建票据记录的默认名字：摘要 → 收款人 → 票号 → 日期。
@@ -6410,10 +6430,23 @@ async function jbpFill(id, opts){
   const tok = (JBP.fillTok = (JBP.fillTok || 0) + 1);
   /* 模板优先级：人在下拉里指定的 > 这笔流水记账时选的 > 让 AI 挑 */
   const tplFromEntry = e.print_tpl || '';
-  /* forceAI：人不认系统/流水带来的模板，点「让 AI 重新挑」——这时谁指定的都不算 */
-  const tplPin = opts.forceAI ? '' : (JBP.tplId || tplFromEntry || '');
-  if(tplFromEntry && !JBP.tplId && !opts.forceAI){ JBP.tplId = tplFromEntry; jbpPaintTplSel(); }
-  if(opts.forceAI){ JBP.tplId = ''; jbpPaintTplSel(); jbpLog('按你的要求，让 AI 重新挑模板'); }
+  /* 锁定优先级：人在下拉里明确指定的 > 这笔流水记账时选的 > 按流水自动挑。
+     注意只认 tplPin：tplId 是「当前票面用的」，自动挑的也会写进去，不能当锁定用。
+     forceAI：人不认系统/流水带来的模板，点「让 AI 重新挑」——这次谁指定的都不算。 */
+  const tplPin = opts.forceAI ? '' : (JBP.tplPin || tplFromEntry || '');
+  if(tplFromEntry && !JBP.tplPin && !opts.forceAI){ JBP.tplId = tplFromEntry; jbpPaintTplSel(); }
+  if(opts.forceAI){ jbpLog('按你的要求，让 AI 重新挑模板'); }
+  /* 模板币种与这笔流水账户币种对不上就明说 —— 票面会印成另一个币种，是硬错 */
+  if(tplPin){
+    const pinName = (JBP.tpls.find(t => t.id === tplPin) || {}).name || '';
+    const eCcy = String((e.account && e.account.currency) || '').toUpperCase();
+    const tCcy = jbpTplCcy(pinName);
+    if(tCcy && eCcy && tCcy !== eCcy){
+      jbpLog(`注意：模板「${pinName}」是 ${tCcy}，这笔流水的账户是 ${eCcy}，票面币种会对不上`,
+             'bad');
+      jbpToast(`模板「${pinName}」是 ${tCcy}，这笔流水是 ${eCcy} —— 要换模板就在下面「② 选模板」里改`, true, true);
+    }
+  }
   const nOf = r => Object.keys((r && r.values) || {}).length;
   /* 这套模板里流水带不出来的栏位（手续费扣款账号这类），用公司存的那份补上 */
   const fillProfile = async tplId => {
@@ -6537,8 +6570,9 @@ function jbpPaintWhy(){
   const t = $('#jbpTplWhy');
   if(t){
     const cur = JBP.tpls.find(x => x.id === JBP.tplId);
+    const how = JBP.tplPin ? '你指定的' : '自动挑的';
     t.innerHTML = JBP.why
-      ? `当前：<b>${esc(cur ? cur.name : '自动挑的')}</b>　${esc(JBP.why)}`
+      ? `当前：<b>${esc(cur ? cur.name : '—')}</b>（${how}）　${esc(JBP.why)}`
       : '还没选流水。点上面一条流水，系统会按币种、票种、票号自动挑模板。';
   }
 }
@@ -6547,7 +6581,7 @@ function jbpPaintWhy(){
 function jbpPaintTplSel(){
   const sel = $('#jbpTpl');
   if(!sel) return;
-  sel.innerHTML = `<option value="">（按这笔流水自动挑）</option>` +
+  sel.innerHTML = `<option value="">（每笔流水各自自动挑）</option>` +
     JBP.tpls.map(t => `<option value="${t.id}" ${t.id === JBP.tplId ? 'selected' : ''}>${esc(t.name)}</option>`).join('');
 }
 
@@ -6934,7 +6968,9 @@ function jbpBindOnce2(){
     if(e.target.id === 'jbpFrom'){ JBP.from = e.target.value; jbpLoadList(); return; }
     if(e.target.id === 'jbpTo'){ JBP.to = e.target.value; jbpLoadList(); return; }
     if(e.target.id === 'jbpTpl'){
+      JBP.tplPin = e.target.value;      /* 只有这里选了才算「人指定」 */
       JBP.tplId = e.target.value;
+      try{ localStorage.setItem('jbPrintTplPin', JBP.tplPin); }catch(_){}
       jbpPaint();
       /* 顺序是「先选流水、再选模板」：流水已经选中了才重填，没选就只是记下模板 */
       if(JBP.src && !JBP.busy) jbpFill(JBP.src);
