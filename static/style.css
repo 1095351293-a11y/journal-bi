@@ -1321,21 +1321,3 @@ body.agent-open #jrTable .desc-cell{max-width:165px}
 @media (max-width:1439px){
   body.agent-open #jrTable .jr-no{display:none}
 }
-
-/* ============ 2026-12-07 主区跟着 Agent 一起缩：表格按容器宽重排，一列不缺 ============ */
-/* 之前只缩了 #main 的外边距，表格还按原宽撑开 → 右列被裁在面板边上，
-   看起来就像被侧栏「盖住」。列宽由 jrFitTable() 按容器实测宽度分配，
-   这里只负责让单元格够紧、摘要能折行。 */
-body.agent-open #jrTable th,body.agent-open #jrTable td{padding-left:4px;padding-right:4px}
-body.agent-open #jrTable th.num,body.agent-open #jrTable td.num{padding-left:3px;padding-right:3px}
-body.agent-open #jrTable .desc-cell{max-width:none;word-break:break-word;white-space:normal}
-body.agent-open #jrTable td.num{white-space:nowrap}
-/* 操作列：两个按钮挤到最小，别占掉余额列的位置 */
-body.agent-open #jrTable th.jr-ops,body.agent-open #jrTable td.jr-ops{padding-left:2px;padding-right:2px}
-body.agent-open #jrTable td.jr-ops .btn{padding:2px 4px;font-size:11px;line-height:16px}
-body.agent-open #jrTable td.jr-ops .btn + .btn{margin-left:3px}
-/* 工具栏：变窄时按钮更紧凑，靠换行而不是被裁 */
-body.agent-open .toolbar{gap:6px;row-gap:6px}
-body.agent-open .toolbar .btn{padding:5px 8px;font-size:12px}
-body.agent-open #jrQ{width:150px}
-body.agent-open #jrFrom,body.agent-open #jrTo{width:120px !important}
