@@ -6164,7 +6164,7 @@ async function renderPrint(){
 
       <div class="jbp-pane" data-pane="book"${JBP.tab === 'book' ? '' : ' hidden'}>
         <div class="jbp-sec grow">
-          <div class="jbp-t">上传流水${JBP.src ? ' · 会覆盖 #' + JBP.src : ''}</div>
+          <div class="jbp-t">上传流水</div>
           <div class="jbp-tip">把右边票面填好，再点「AI 判断」让它反推账户和收支，确认无误就上传。</div>
           <div id="jbpDraft" class="jbp-draft"></div>
           <div class="jbp-btns">
@@ -6182,7 +6182,7 @@ async function renderPrint(){
     </aside>
 
     <div class="jbp-main">
-      <iframe id="jbpFrame" class="jbp-frame" src="/print/editor.html?v=2.24.1" title="票据打印编辑器"></iframe>
+      <iframe id="jbpFrame" class="jbp-frame" src="/print/editor.html?v=2.24.2" title="票据打印编辑器"></iframe>
     </div>
   </div>`;
 
@@ -6404,7 +6404,9 @@ async function jbpFill(id, opts){
     description: e.description || '',
     check_no: e.check_no || '',
     project: e.project || '',
-    note: e.note || ''
+    note: e.note || '',
+    pay_method: e.pay_method || '',
+    pending: e.pending ? 1 : 0
   };
   jbpPaint();
   jbpPaintLog();
@@ -6650,9 +6652,26 @@ function jbpDraftForm(d){
     <div class="jbp-f"><label>摘要</label>
       <input class="inp" data-jbp="description" value="${esc(d.description || '')}"></div>
     <div class="jbp-f2">
-      <div class="jbp-f"><label>票号</label><input class="inp" data-jbp="check_no" value="${esc(d.check_no || '')}"></div>
+      <div class="jbp-f"><label>票号 <span class="muted small">手填</span></label>
+        <input class="inp" data-jbp="check_no" value="${esc(d.check_no || '')}" placeholder="支票号 / 单据号"></div>
       <div class="jbp-f"><label>项目</label><input class="inp" data-jbp="project" value="${esc(d.project || '')}"></div>
     </div>
+    <div class="jbp-f2">
+      <div class="jbp-f"><label>支付方式</label>
+        <select class="inp" data-jbp="pay_method">
+          <option value="" ${!d.pay_method ? 'selected' : ''}>（不指定）</option>
+          <option value="check" ${d.pay_method === 'check' ? 'selected' : ''}>支票</option>
+          <option value="remit" ${d.pay_method === 'remit' ? 'selected' : ''}>汇款</option>
+        </select>
+      </div>
+      <div class="jbp-f"><label>&nbsp;</label>
+        <label class="jbp-chk" style="height:32px;display:flex;align-items:center;gap:6px">
+          <input type="checkbox" data-jbp="pending" ${d.pending ? 'checked' : ''}> 未兑现 / 未到账
+        </label>
+      </div>
+    </div>
+    <div class="jbp-f"><label>备注</label>
+      <textarea class="inp" rows="2" data-jbp="note" placeholder="款项用途、跟进事项…">${esc(d.note || '')}</textarea></div>
     `;
 }
 function jbpReadDraft(){
@@ -6660,6 +6679,7 @@ function jbpReadDraft(){
   const out = {};
   $$('[data-jbp]', box).forEach(el => {
     const k = el.dataset.jbp;
+    if(el.type === 'checkbox'){ out[k] = el.checked ? 1 : 0; return; }
     out[k] = (k === 'amount' || k === 'account_id') ? (+el.value || 0) : el.value;
   });
   return out;
@@ -6675,10 +6695,11 @@ async function jbpWrite(){
   const body = {
     account_id: +d.account_id, date: d.date,
     party: d.party || '', description: d.description || '',
-    check_no: d.check_no || '', project: d.project || '', note: '',
+    check_no: d.check_no || '', project: d.project || '', note: d.note || '',
     debit: d.dir === 'in' ? r2(d.amount) : 0,
     credit: d.dir === 'out' ? r2(d.amount) : 0,
-    pending: 0
+    pending: d.pending ? 1 : 0,
+    pay_method: d.pay_method || ''
   };
 
   /* ① 先查重：只提示不拦。查重接口自己挂了也不许挡住记账，记一行日志就行 */
@@ -6719,7 +6740,7 @@ async function jbpWrite(){
     </div>`;
   const snap = JBP.src ? JBP.srcSnap : null;
   const confirmP = jbConfirm({
-    title: snap ? `上传流水 · 会覆盖 #${snap.id}` : '上传流水',
+    title: '上传流水',
     html: form + jbcDupList(hits)
       + (snap ? `<div id="jbcOwWrap">${jbcOverwrite(snap, d)}</div>`
               : (JBP.src ? '<div class="jbc-note">这张票面之前传过，再传会覆盖 #' + JBP.src + ' 原来的内容，不会新增一笔。</div>' : '')),
@@ -6853,10 +6874,15 @@ async function jbpBook(){
   try{
     const r = await jpost('/api/print/ai/book', { ticket, accounts: accs, ai: JBP.useAI });
     if(!r || !r.ok){ jbpToast((r && r.error) || '判断失败', true); return; }
-    JBP.draft = Object.assign({}, JBP.draft || {}, {
+    const prev = JBP.draft || {};
+    JBP.draft = Object.assign({}, prev, {
       account_id: r.account_id, dir: r.dir, date: r.date || S.today,
       amount: r.amount, party: r.party, description: r.description,
-      check_no: r.check_no, project: r.project
+      /* 票号是手填的：模板上没有票号栏（底图自带号码），模型必然返回空，
+         直接赋值会把人刚敲进去的号抹掉 —— 只在识别出东西时才覆盖。 */
+      check_no: r.check_no || prev.check_no || '',
+      project: r.project || prev.project || '',
+      note: prev.note || '', pay_method: prev.pay_method || '', pending: prev.pending || 0
     });
     jbpPaint();
     /* AI 是按当前票面反推的，很可能跟原来绑着的那笔完全不是一回事。
