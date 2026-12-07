@@ -19,9 +19,10 @@ import mimetypes
 import webbrowser
 import sqlite3
 from datetime import date, datetime, timedelta
+from urllib.parse import quote
 
 from flask import (Flask, g, request, jsonify, abort,
-                   send_from_directory, send_file)
+                   send_from_directory, send_file, Response)
 
 sys.stdout.reconfigure(encoding='utf-8')
 
@@ -38,6 +39,7 @@ app.config['MAX_CONTENT_LENGTH'] = 200 * 1024 * 1024  # 200MB
 # AI Agent（自然语言查账）：路由在 agent.py
 from agent import bp as agent_bp  # noqa: E402
 app.register_blueprint(agent_bp)
+from html_export import build_html  # noqa: E402
 
 # AI 写入（草稿确认 / 撤销）
 from agent_write import bp as agent_write_bp  # noqa: E402
@@ -3602,6 +3604,65 @@ def export_excel():
     wb.save(tmp.name)
     tmp.close()
     return send_file(tmp.name, as_attachment=True, download_name=fname)
+
+
+@app.get('/api/export/html')
+def export_html():
+    """导出单文件 HTML 账页：只读，可切公司 / 改日期 / 勾账户 / 打印存 PDF。
+
+    数据全部内嵌，不依赖后端与网络；口径与 Excel 账页一致（只含已入账流水）。
+    """
+    frm = (request.args.get('from') or '').strip()
+    to = (request.args.get('to') or '').strip()
+    if frm and not DATE_RE.match(frm):
+        return bad('开始日期格式应为 YYYY-MM-DD')
+    if to and not DATE_RE.match(to):
+        return bad('结束日期格式应为 YYYY-MM-DD')
+    db = get_db()
+    want = [int(x) for x in (request.args.get('companies') or '').split(',')
+            if x.strip().isdigit()]
+    comps = db.execute('SELECT * FROM companies ORDER BY sort, id').fetchall()
+    if want:
+        comps = [c for c in comps if c['id'] in want]
+    if not comps:
+        return bad('没有可导出的公司')
+
+    out = []
+    for c in comps:
+        accs = db.execute('SELECT * FROM accounts WHERE company_id=? '
+                          'ORDER BY sort, id', (c['id'],)).fetchall()
+        ac = []
+        for a in accs:
+            rows = db.execute(
+                'SELECT date, description, party, debit, credit, check_no, note, '
+                'pending FROM entries WHERE account_id=? ORDER BY date, id',
+                (a['id'],)).fetchall()
+            ents = [{'date': r['date'], 'desc': r['description'] or '',
+                     'party': r['party'] or '',
+                     'debit': round(r['debit'] or 0, 2),
+                     'credit': round(r['credit'] or 0, 2),
+                     'check': r['check_no'] or '', 'note': r['note'] or ''}
+                    for r in rows if not r['pending']]
+            ac.append({'id': a['id'], 'name': a['name'],
+                       'no': a['account_no'] or '', 'bank': a['bank'] or '',
+                       'currency': a['currency'] or '',
+                       'opening': round(a['opening'] or 0, 2),
+                       'entries': ents})
+        out.append({'id': c['id'], 'name': c['name'], 'accounts': ac})
+
+    span = f'{frm or "全部"}至{to or "全部"}'
+    title = (out[0]['name'] if len(out) == 1
+             else f'集团日记账（{len(out)} 家公司）')
+    page = build_html(out, title, frm, to,
+                      datetime.now().strftime('%Y-%m-%d %H:%M'))
+    fname = (f'{out[0]["name"]}_{span}_日记账.html' if len(out) == 1
+             else f'日记账_{span}_{len(out)}家公司.html')
+    fname = re.sub(r'[\\/:*?"<>|]', '_', fname)
+    resp = Response(page)   # 默认 text/html; charset=utf-8
+    resp.headers['Content-Disposition'] = (
+        'attachment; filename="journal.html"; filename*=UTF-8\'\''
+        + quote(fname))
+    return resp
 
 
 @app.get('/api/export/agent/<path:name>')

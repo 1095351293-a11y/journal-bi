@@ -2975,13 +2975,14 @@ function renderSettings(){
   <div class="card mb">
     <b>数据管理</b>
     <div class="row mt">
-      <button class="btn primary" data-action="master-export">📤 全量导出 Excel（可选日期）</button>
+      <button class="btn primary" data-action="master-export">📤 导出（Excel / 网页版）</button>
       <a class="btn" href="/api/backup">📦 备份（下载 zip）</a>
       <button class="btn" data-action="restore-pick">♻️ 恢复备份</button>
       <input type="file" id="restoreFile" accept=".zip" style="display:none">
     </div>
     <div class="hint mt">
-      · 全量导出＝每个公司一个 Excel（公司名_日期_日记账.xlsx）：首页「目录」是公司信息概览＋各账户余额（点账户名跳到该账户所在列），<b>账页把该公司勾选的账户横向并排在一页</b>（月/日/摘要 + 每个账户一组「收入/支出/余额」，期初余额作首行、余额逐行累计）；<b>想导出哪几个账户就勾哪些，目录会自动只列已导出的账户</b>；<b>选多家公司时，定期存款不再每家一页，统一汇总成《定期存款汇总》一个 sheet 按公司列明细</b>；选多家公司时打包为 zip；<b>日期可整体选年月/季度</b>
+      · 全量导出＝每个公司一个 Excel（公司名_日期_日记账.xlsx）：首页「目录」是公司信息概览＋各账户余额（点账户名跳到该账户所在列），<b>账页把该公司勾选的账户横向并排在一页</b>（月/日/摘要 + 每个账户一组「收入/支出/余额」，期初余额作首行、余额逐行累计）；<b>想导出哪几个账户就勾哪些，目录会自动只列已导出的账户</b>；<b>选多家公司时，定期存款不再每家一页，统一汇总成《定期存款汇总》一个 sheet 按公司列明细</b>；选多家公司时打包为 zip；<b>日期可整体选年月/季度</b><br>
+      · <b>导出网页版</b>＝一个 .html 文件（约几百 KB），双击就能看，不用装 Excel、不用连系统；打开后能切公司、改日期、勾账户、直接打印或存 PDF，适合发给同事 / 存档
     </div>
     <div class="hint mt" style="line-height:1.9">
       · 数据全部保存在本机系统文件夹内：data/journal.db（数据库）与 data/uploads/（凭证附件）<br>
@@ -3046,7 +3047,8 @@ function openMasterModal(){
     <div class="hint mb" style="line-height:1.8">
       <b>一个公司一个 Excel</b>：文件名＝公司名_开始日期至结束日期_日记账.xlsx<br>
       首页固定是「目录」；下面<b>勾选的账户横向并排在该公司的「日记账」页</b>（单独设了期间的账户才另起一页）。目录会自动跟着勾选调整（只列已导出的账户）。<br>
-      选中<b>多家公司</b>时会打包成一个 zip，其中<b>定期存款统一汇总成一份《定期存款汇总》</b>，一个 sheet 按公司列明细；只选一家公司时仍在本公司 Excel 里出一页「定期存款」。
+      选中<b>多家公司</b>时会打包成一个 zip，其中<b>定期存款统一汇总成一份《定期存款汇总》</b>，一个 sheet 按公司列明细；只选一家公司时仍在本公司 Excel 里出一页「定期存款」。<br>
+      <b>导出网页版</b>只出流水：单个 .html 文件，打开后可切公司、改日期、勾账户、打印存 PDF，不需要 Excel。
     </div>
     <div class="form-grid">
       <div class="field full"><label>导出期间（整体选）</label>
@@ -3100,7 +3102,8 @@ function openMasterModal(){
     </div>
     <div class="modal-actions">
       <button class="btn" data-action="modal-close">取消</button>
-      <button class="btn primary" data-action="mx-go">📥 开始导出</button>
+      <button class="btn" data-action="mx-go-html" title="单文件 HTML，双击即可看流水，可切公司/改日期/勾账户/打印">🌐 导出网页版</button>
+      <button class="btn primary" data-action="mx-go">📥 导出 Excel</button>
     </div>`);
   $$('.mx-cb').forEach(cb=>cb.addEventListener('change', ()=>mxToggleCompany(+cb.value, cb.checked)));
   $$('.mx-scb').forEach(cb=>cb.addEventListener('change', ()=>{
@@ -3307,11 +3310,22 @@ function mxToggleSheet(kind, id, on){
   }
   mxPaint();
 }
-function doMasterExport(){
+function doMasterExport(kind){
+  kind = kind || 'excel';
   const from = $('#mxFrom').value, to = $('#mxTo').value;
   if(from && to && from > to){ alert('整体期间：开始日期不能晚于结束日期'); return; }
   const ids = $$('.mx-cb').filter(cb=>cb.checked).map(cb=>+cb.value);
   if(!ids.length){ alert('请至少勾选一家公司（或它下面的某个工作表）'); return; }
+  // 网页版：只要公司和期间，账户在 HTML 里自己勾
+  if(kind === 'html'){
+    const q2 = new URLSearchParams({companies: ids.join(',')});
+    if(from) q2.set('from', from);
+    if(to) q2.set('to', to);
+    S.mxFrom = from; S.mxTo = to; S.mxComps = ids;
+    closeModal();
+    location.href = '/api/export/html?' + q2.toString();
+    return;
+  }
   // 只导出勾选的工作表
   const off = S.mxOff || [], depOff = S.mxDepOff || [];
   const sheets = S.accounts
@@ -5135,7 +5149,8 @@ document.addEventListener('click', async e=>{
       case 'mx-quick': e.preventDefault(); mxQuick(el.dataset.y, el.dataset.p); break;
       case 'mx-all': S.mxOff=[]; S.mxDepOff=[]; mxPaint(); break;
       case 'mx-none': S.mxOff=S.accounts.map(a=>a.id); S.mxDepOff=S.companies.map(c=>c.id); mxPaint(); break;
-      case 'mx-go': doMasterExport(); break;
+      case 'mx-go': doMasterExport('excel'); break;
+      case 'mx-go-html': doMasterExport('html'); break;
       case 'goto': switchView(el.dataset.view); break;
       case 'modal-close': closeModal(); break;
       case 'peek-journal': {
