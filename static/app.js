@@ -1377,7 +1377,10 @@ function journalRow(e, sec){
       <td style="max-width:220px">${tagChips(e.tags)}${e.note?`<div class="party" style="margin-top:3px">📝 ${esc(e.note)}</div>`:''}</td>
       <td>${e.attachments.length?`<button class="attach-btn" data-action="entry-att" data-id="${e.id}">📎${e.attachments.length}</button>`:''}</td>
       <td>${badge(e)}</td>
-      <td><button class="btn sm danger" data-action="entry-del" data-id="${e.id}"${e.transfer_id?' data-tr="1"':''}>删除</button></td>
+      <td style="white-space:nowrap">
+        <button class="btn sm ghost" data-action="agent-ask" title="让 Agent 看看这一笔"
+                data-ctx="${esc(`看看流水 #${e.id}：${e.date} ${e.description || ''}${e.party ? '，对方 ' + e.party : ''}，${e.debit ? '收入 ' + fmt(e.debit) : '支出 ' + fmt(e.credit)}`)}">🤖</button>
+        <button class="btn sm danger" data-action="entry-del" data-id="${e.id}"${e.transfer_id?' data-tr="1"':''}>删除</button></td>
     </tr>` + (open ? itemRows(e, sec) : '');
 }
 
@@ -4528,10 +4531,18 @@ function agentBindDrop(){
 }
 /* ---- 右侧抽屉 ---- */
 const AGENT_W_KEY = 'journal_agent_width';
+const AGENT_SIZE_KEY = 'journal_agent_size';   /* narrow | wide | full；拖动后变成 custom */
+const AGENT_SIZES = { narrow: 380, wide: 560 };
+let agentSizeMode = (()=>{ try{ return localStorage.getItem(AGENT_SIZE_KEY) || 'narrow'; }catch(e){ return 'narrow'; } })();
 const agentIsNarrow = () => window.innerWidth <= 900;
 function agentWidth(){
   const saved = +(localStorage.getItem(AGENT_W_KEY) || 0);
   const vw = window.innerWidth;
+  /* 点了「窄/宽」就按档位走；只有自己拖过（custom）才用拖出来的宽度 */
+  if(agentSizeMode === 'narrow' || agentSizeMode === 'wide'){
+    const maxW = Math.max(300, vw - 420);
+    return Math.max(300, Math.min(AGENT_SIZES[agentSizeMode], maxW));
+  }
   // 默认宽度随窗口收缩：宽屏 400，中等 360，较窄 320
   const base = (saved >= 300 && saved <= 900) ? saved
              : (vw <= 1180 ? 320 : vw <= 1440 ? 360 : 400);
@@ -4542,10 +4553,25 @@ function agentWidth(){
 function agentApplyWidth(w){
   document.documentElement.style.setProperty('--agent-w', Math.round(w) + 'px');
 }
+/* 三档：窄 / 宽 / 整屏。整屏时抽屉盖满窗口，主区不参与挤压 */
+function agentSetSize(mode){
+  if(mode !== 'narrow' && mode !== 'wide' && mode !== 'full') mode = 'narrow';
+  agentSizeMode = mode;
+  try{ localStorage.setItem(AGENT_SIZE_KEY, mode); }catch(e){}
+  document.body.classList.toggle('agent-full', mode === 'full');
+  if(mode !== 'full') agentApplyWidth(agentWidth());
+  agentPaintSize();
+  agentRelayout();
+}
+function agentPaintSize(){
+  $$('#agentSize [data-size]').forEach(b => b.classList.toggle('on', b.dataset.size === agentSizeMode));
+}
 function agentOpen(){
   const dock = $('#agentDock');
   if(!dock) return;
+  document.body.classList.toggle('agent-full', agentSizeMode === 'full');
   agentApplyWidth(agentIsNarrow() ? window.innerWidth : agentWidth());
+  agentPaintSize();
   dock.classList.add('open');
   dock.setAttribute('aria-hidden', 'false');
   document.body.classList.add('agent-open');
@@ -4571,6 +4597,15 @@ function agentClose(){
   document.body.classList.remove('agent-open');
   $('#navAgent')?.classList.remove('active');
   try{ localStorage.setItem('journal_agent_open', '0'); }catch(e){}
+}
+/* 页内「问 AI」：把当前这条对象带进对话，人按发送才算数 */
+function agentAsk(ctx){
+  agentOpen();
+  const ta = $('#agentInput');
+  if(!ta) return;
+  ta.value = ctx || '';
+  try{ ta.dispatchEvent(new Event('input')); }catch(e){}
+  setTimeout(()=>{ try{ ta.focus(); }catch(e){} }, 260);
 }
 function agentToggle(){
   const dock = $('#agentDock');
@@ -4948,6 +4983,11 @@ async function initAgentDock(){
       dragging = false;
       document.body.classList.remove('agent-resizing');
       try{ localStorage.setItem(AGENT_W_KEY, String(Math.round(chatW()))); }catch(e){}
+      if(agentSizeMode !== 'custom'){
+        agentSizeMode = 'custom';
+        try{ localStorage.setItem(AGENT_SIZE_KEY, 'custom'); }catch(e){}
+        agentPaintSize();
+      }
     });
   }
 
@@ -4957,9 +4997,9 @@ async function initAgentDock(){
   });
 
   agentPaint();
-  let wasOpen = false;
-  try{ wasOpen = localStorage.getItem('journal_agent_open') === '1'; }catch(e){}
-  if(wasOpen) agentOpen();
+  /* 2026-12-07：不再记住「上次开着」。一进来就弹半屏会把主区挤成细条，
+     要用就按 Alt+A / 点右下角 / 点页面里的「问 AI」。#agent 深链接仍然直接打开。 */
+  try{ localStorage.setItem('journal_agent_open', '0'); }catch(e){}
 }
 
 /* ================================================================
@@ -5032,6 +5072,8 @@ document.addEventListener('click', async e=>{
         break;
       }
       case 'agent-toggle': agentToggle(); break;
+      case 'agent-size': agentSetSize(el.dataset.size); break;
+      case 'agent-ask': agentAsk(el.dataset.ctx || ''); break;
       case 'agent-close': agentClose(); break;
       case 'agent-send': await agentSend(); break;
       case 'agent-chip': await agentSend(el.dataset.q); break;
@@ -6182,7 +6224,7 @@ async function renderPrint(){
     </aside>
 
     <div class="jbp-main">
-      <iframe id="jbpFrame" class="jbp-frame" src="/print/editor.html?v=2.24.2" title="票据打印编辑器"></iframe>
+      <iframe id="jbpFrame" class="jbp-frame" src="/print/editor.html?v=2.25.0" title="票据打印编辑器"></iframe>
     </div>
   </div>`;
 
@@ -6270,7 +6312,7 @@ async function jbpLoadList(){
       const acc = e.account ? e.account.name : ('账户' + e.account_id);
       const ccy = e.account ? e.account.currency : '';
       const on = JBP.src === e.id ? ' on' : '';
-      return `<div class="jbp-item${on}" data-act="jbp-fill" data-id="${e.id}" title="按这条流水填票面；填完点保存会改掉这一笔（不新增）">
+      return `<div class="jbp-item${on}" data-act="jbp-fill" data-id="${e.id}" title="按这条流水填票面">
         <div class="jbp-it1">
           <span class="jbp-date">${esc(e.date)}</span>
           <b class="jbp-amt ${dir}">${esc(ccy)} ${fmt(amt)}</b>
@@ -6280,6 +6322,8 @@ async function jbpLoadList(){
           <span>${esc(acc)}</span>
           ${e.check_no ? `<span>· 票号 ${esc(e.check_no)}</span>` : ''}
           ${e.print_job ? `<span class="jbp-tag" title="${esc(e.print_job.tpl_name)} ${esc(e.print_job.printed_at||'')}">已打过</span>` : ''}
+          <button class="btn sm ghost jbp-ask" data-act="jbp-ask" title="让 Agent 看看这一笔"
+                  data-ctx="${esc(`看看流水 #${e.id}：${e.date} ${e.party || e.description || ''}，${ccy} ${fmt(amt)}`)}">🤖</button>
         </div>
       </div>`;
     }).join('');
@@ -7021,6 +7065,7 @@ function jbpBindOnce2(){
       return;
     }
     if(act === 'jbp-fill'){ jbpFill(+b.dataset.id); return; }
+    if(act === 'jbp-ask'){ agentAsk(b.dataset.ctx || ''); return; }
     if(act === 'jbp-ai-tpl'){
       if(!JBP.src){ jbpToast('先在上面点一条要打印的流水', true); return; }
       JBP.useAI = true;

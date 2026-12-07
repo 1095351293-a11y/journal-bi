@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>日记账 BI 系统</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="style.css?v=2.24.2">
+<link rel="stylesheet" href="style.css?v=2.25.0">
 </head>
 <body>
 <div id="app">
@@ -21,7 +21,6 @@
     <nav id="nav">
       <button class="nav-btn active" data-action="nav" data-view="dashboard">📊 总览看板</button>
       <button class="nav-btn" data-action="reminders">🔔 待办提醒</button>
-      <button class="nav-btn" data-action="agent-toggle" id="navAgent">🤖 Agent</button>
       <button class="nav-btn" data-action="nav" data-view="journal">📖 日记账</button>
       <button class="nav-btn" data-action="nav" data-view="cash">💵 现金管理</button>
       <button class="nav-btn" data-action="nav" data-view="deposits">💰 定期存款</button>
@@ -69,6 +68,11 @@
       <span class="muted small" id="agentModelHint"></span>
     </div>
     <div class="row" style="gap:6px;flex-wrap:nowrap">
+      <span class="agent-size" id="agentSize" title="面板宽度">
+        <button class="btn sm" data-action="agent-size" data-size="narrow" title="窄（380）">窄</button>
+        <button class="btn sm" data-action="agent-size" data-size="wide" title="宽（560）">宽</button>
+        <button class="btn sm" data-action="agent-size" data-size="full" title="整屏对话，看长回答用；Esc 收起">整屏</button>
+      </span>
       <button class="btn sm" data-action="agent-capabilities" title="技能与 MCP 工具">🧩</button>
       <select id="agentModeSel" class="agent-mode-sel" title="AI 访问模式">
         <option value="ask">逐条确认</option>
@@ -92,7 +96,7 @@
   </div>
 </aside>
 
-<script src="app.js?v=2.24.2"></script>
+<script src="app.js?v=2.25.0"></script>
 <script>
 /* 深链接：#agent 直接打开助手（方便收藏 / 排查问题） */
 if(/[#&]agent/.test(location.hash)){

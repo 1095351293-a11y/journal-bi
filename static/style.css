@@ -1283,3 +1283,16 @@ body.agent-open .agent-fab{opacity:0;pointer-events:none;transform:scale(.8)}
 .jbp-sec.list{overflow:hidden}
 .jbp-sec.list .jbp-list{min-height:130px}
 .jbp-sec.logw .jbp-log{max-height:60px}
+
+/* ============ Agent 抽屉：2026-12-07 三档宽度 + 默认收起 ============ */
+.agent-size{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.agent-size .btn{border:0;border-radius:0;padding:3px 8px;background:transparent;color:var(--muted)}
+.agent-size .btn + .btn{border-left:1px solid var(--line)}
+.agent-size .btn.on{background:var(--blue);color:#fff}
+/* 整屏：抽屉盖满窗口，主区不再被挤压 */
+body.agent-full .agent-dock{inset:0;width:auto;border-radius:0;z-index:60}
+body.agent-full #main,
+body.agent-full.side-open #main{margin-right:0}
+body.agent-full #modalOverlay{padding-right:16px}
+/* 列表里的「问 AI」小按钮 */
+.jbp-it3 .jbp-ask{margin-left:auto;padding:0 5px;font-size:12px;line-height:18px}
