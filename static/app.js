@@ -2981,7 +2981,7 @@ function renderSettings(){
       <input type="file" id="restoreFile" accept=".zip" style="display:none">
     </div>
     <div class="hint mt">
-      · 全量导出＝每个公司一个 Excel（公司名_日期_日记账.xlsx）：首页「目录」是公司信息概览＋各账户余额（点账户名跳到该账户所在列），<b>账页把该公司勾选的账户横向并排在一页</b>（月/日/摘要 + 每个账户一组「借方/贷方/余额」，期初余额作首行、余额逐行累计）；<b>想导出哪几个账户/定期存款页就勾哪些，目录会自动只列已导出的账户</b>；选多家公司时打包为 zip；<b>日期可整体选年月/季度</b>
+      · 全量导出＝每个公司一个 Excel（公司名_日期_日记账.xlsx）：首页「目录」是公司信息概览＋各账户余额（点账户名跳到该账户所在列），<b>账页把该公司勾选的账户横向并排在一页</b>（月/日/摘要 + 每个账户一组「收入/支出/余额」，期初余额作首行、余额逐行累计）；<b>想导出哪几个账户就勾哪些，目录会自动只列已导出的账户</b>；<b>选多家公司时，定期存款不再每家一页，统一汇总成《定期存款汇总》一个 sheet 按公司列明细</b>；选多家公司时打包为 zip；<b>日期可整体选年月/季度</b>
     </div>
     <div class="hint mt" style="line-height:1.9">
       · 数据全部保存在本机系统文件夹内：data/journal.db（数据库）与 data/uploads/（凭证附件）<br>
@@ -3045,8 +3045,8 @@ function openMasterModal(){
   openModal(modalHead('📤 全量导出')+`
     <div class="hint mb" style="line-height:1.8">
       <b>一个公司一个 Excel</b>：文件名＝公司名_开始日期至结束日期_日记账.xlsx<br>
-      首页固定是「目录」；下面<b>勾选的每个账户各出一页</b>，勾选的「定期存款」再出一页。目录会自动跟着勾选调整（只列已导出的账户）。<br>
-      选中<b>多家公司</b>时会打包成一个 zip 下载。
+      首页固定是「目录」；下面<b>勾选的账户横向并排在该公司的「日记账」页</b>（单独设了期间的账户才另起一页）。目录会自动跟着勾选调整（只列已导出的账户）。<br>
+      选中<b>多家公司</b>时会打包成一个 zip，其中<b>定期存款统一汇总成一份《定期存款汇总》</b>，一个 sheet 按公司列明细；只选一家公司时仍在本公司 Excel 里出一页「定期存款」。
     </div>
     <div class="form-grid">
       <div class="field full"><label>导出期间（整体选）</label>
@@ -3163,10 +3163,11 @@ function mxAccRow(a){
 /* 定期存款页（每家公司一张）：有存单才显示这一行 */
 function mxDepRow(cp, n){
   const off = (S.mxDepOff || []).includes(cp.id);
+  const multi = (S.companies || []).length > 1;
   return `<div class="mx-acc mx-dep ${off?'off':''}" data-dep="${cp.id}">
     <label class="mx-sheet">
       <input type="checkbox" class="mx-scb" data-dep="${cp.id}" ${off?'':'checked'}>
-      <span class="mx-acc-name" title="定期存款明细">💰 定期存款（明细页）</span>
+      <span class="mx-acc-name" title="${multi?'多公司导出时并入《定期存款汇总》一个 sheet':'定期存款明细页'}">💰 定期存款${multi?'（并入汇总）':'（明细页）'}</span>
     </label>
     <span class="muted small">${n} 张存单</span>
     <span class="acc-range muted">不受日期范围筛选</span>
@@ -3276,7 +3277,8 @@ function mxPaint(){
   const el = $('#mxCount');
   if(el){
     el.textContent = nComp
-      ? `已选 ${nComp} 家公司 · ${nAcc} 个账户${nDep?` · ${nDep} 个定期存款页`:''}`
+      ? `已选 ${nComp} 家公司 · ${nAcc} 个账户`
+        + (nDep ? (nComp > 1 ? ` · 定期汇总（${nDep} 家）` : ' · 定期存款页') : '')
         + (nComp>1 ? '（打包为 zip）' : '（直接下载 xlsx）')
       : '请至少勾选一个工作表';
   }

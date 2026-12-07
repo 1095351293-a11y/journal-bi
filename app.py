@@ -2295,7 +2295,7 @@ def export_excel():
             open_row = r
             r += 1
 
-        headers = ['日期', '单据号', '摘要', '对方单位', '收入（借方）', '支出（贷方）',
+        headers = ['日期', '单据号', '摘要', '对方单位', '收入', '支出',
                    '实际余额', '标签 / 备注', '状态']
         for c, h in enumerate(headers, 1):
             ws.cell(r, c, h)
@@ -2521,7 +2521,7 @@ def export_excel():
     _yr_bg2 = PatternFill('solid', fgColor='F1F5F9')
 
     def write_multi_account_block(ws, start_row, accs, rng=None):
-        """一页横向铺开多个账户：月|日|摘要 + n×(借方|贷方|余额) [+ 备注]
+        """一页横向铺开多个账户：月|日|摘要 + n×(收入|支出|余额) [+ 备注]
         余额列逐行累计公式；期初余额作为第一条数据行。
         返回 (next_row, header_row, first_data_row, acc_col_map)
         """
@@ -2688,7 +2688,7 @@ def export_excel():
                 lab += '·' + a['bank']
             lab += '）'
             _hcell(hr, d_, lab)
-            for cc, nm in ((d_, '借方'), (e_, '贷方'), (f_, '余额')):
+            for cc, nm in ((d_, '收入'), (e_, '支出'), (f_, '余额')):
                 _hcell(hr + 2, cc, nm)
         if c_note:
             _hcell(hr, c_note, '备注')
@@ -2904,17 +2904,23 @@ def export_excel():
         except (ValueError, TypeError):
             return None
 
-    def write_deposits_sheet(company_id=None):
-        if wb.active.title == 'Sheet' and wb.active.max_row == 1:
-            ws2 = wb.active
+    def write_deposits_sheet(company_id=None, target=None, summary=False,
+                             span='', rates=None, company_ids=None):
+        """定期存款明细页。
+        company_id 指定 → 只列该公司；None → 全部公司（按公司排序）。
+        summary=True → 加汇总标题、按公司分组小计、末尾总计（折 MOP）。
+        target 指定时写到该工作簿，否则写进当前全量导出的 wb。
+        """
+        wb2 = target if target is not None else wb
+        if wb2.active.title == 'Sheet' and wb2.active.max_row == 1:
+            ws2 = wb2.active
             ws2.title = '定期存款'
         else:
-            ws2 = wb.create_sheet('定期存款')
-        h2 = ['公司', '银行', '定单号', '币别', '本金', '定存期', '年利率',
+            ws2 = wb2.create_sheet('定期存款')
+        ws2.sheet_view.showGridLines = False
+        h2 = ['序号', '公司', '银行', '定单号', '币别', '本金', '定存期', '年利率',
               '开始日期', '到期日', '总天数', '到期利息', '状态', '备注']
-        ws2.append(h2)
-        style_header(ws2, 1, len(h2))
-        ws2.row_dimensions[1].height = 24
+        ncol2 = len(h2)
         today = date.today()
         if company_id:
             dep_rows = db.execute(
@@ -2924,40 +2930,138 @@ def export_excel():
         else:
             dep_rows = db.execute(
                 'SELECT d.*, c.name company_name FROM deposits d '
-                'JOIN companies c ON c.id=d.company_id ORDER BY c.sort, d.start_date').fetchall()
-        for i, d in enumerate(dep_rows, start=2):
-            sd, ed = to_date(d['start_date']), to_date(d['end_date'])
-            if not ed:
-                status = '未设到期日'
-            else:
-                left = (ed - today).days
-                status = (f'已到期 {-left} 天' if left < 0 else
-                          '今天到期' if left == 0 else
-                          f'{left} 天后到期' if left <= 30 else '存续中')
-            vals = [d['company_name'], d['bank'], d['order_no'], d['currency'],
-                    d['principal'], d['period'], d['rate'], sd, ed, None, None,
-                    status, d['note']]
-            for c, v in enumerate(vals, 1):
-                cell = ws2.cell(i, c, v)
+                'JOIN companies c ON c.id=d.company_id '
+                'ORDER BY c.sort, c.id, d.start_date, d.id').fetchall()
+            if company_ids:
+                dep_rows = [d for d in dep_rows if d['company_id'] in company_ids]
+        fx = lambda cur: ((rates or {}).get(cur, 1) or 1)
+
+        r = 1
+        if summary:
+            ws2.merge_cells(start_row=1, start_column=1,
+                            end_row=1, end_column=ncol2)
+            t = ws2.cell(1, 1, '集团定期存款汇总')
+            t.font = Font(bold=True, size=16, color='1F4E79')
+            t.alignment = Alignment(horizontal='center', vertical='center')
+            ws2.row_dimensions[1].height = 34
+            nco = len({d['company_id'] for d in dep_rows})
+            ws2.merge_cells(start_row=2, start_column=1,
+                            end_row=2, end_column=ncol2)
+            ic0 = ws2.cell(2, 1, f'日期范围：{span or "全部"}　　'
+                                 f'生成时间：{datetime.now():%Y-%m-%d %H:%M}　　'
+                                 f'共 {nco} 家公司 · {len(dep_rows)} 张存单　　'
+                                 f'小计 / 合计按「设置 → 汇率」折 MOP')
+            ic0.font = Font(size=9, color='64748B')
+            ic0.alignment = Alignment(horizontal='right', vertical='center')
+            ws2.row_dimensions[2].height = 18
+            r = 3
+
+        for c, v in enumerate(h2, 1):
+            ws2.cell(r, c, v)
+        style_header(ws2, r, ncol2)
+        ws2.row_dimensions[r].height = 24
+        ws2.freeze_panes = f'A{r + 1}'
+        try:
+            ws2.print_title_rows = f'{r}:{r}'
+        except Exception:
+            pass
+        r += 1
+
+        # 按公司切段（dep_rows 已按公司排序）
+        groups, seg, last = [], [], None
+        for d in dep_rows:
+            if last is not None and d['company_name'] != last:
+                groups.append((last, seg))
+                seg = []
+            seg.append(d)
+            last = d['company_name']
+        if seg:
+            groups.append((last, seg))
+        idx = 0
+        tot_p = tot_i = 0.0
+        for co_name, rows in groups:
+            g_p = g_i = 0.0
+            for d in rows:
+                idx += 1
+                sd, ed = to_date(d['start_date']), to_date(d['end_date'])
+                if not ed:
+                    status = '未设到期日'
+                else:
+                    left = (ed - today).days
+                    status = (f'已到期 {-left} 天' if left < 0 else
+                              '今天到期' if left == 0 else
+                              f'{left} 天后到期' if left <= 30 else '存续中')
+                vals = [idx, d['company_name'], d['bank'], d['order_no'],
+                        d['currency'], d['principal'], d['period'], d['rate'],
+                        sd, ed, None, None, status, d['note']]
+                for c, v in enumerate(vals, 1):
+                    cell = ws2.cell(r, c, v)
+                    cell.border = border
+                    cell.font = base_font
+                    cell.alignment = left_wrap if c in (2, 3, 4, 14) else ctr
+                    if c == 6:
+                        cell.number_format = '#,##0.00'
+                        cell.alignment = right
+                    if c == 8:
+                        cell.number_format = '0.00%'
+                    if c in (9, 10):
+                        cell.number_format = 'yyyy-mm-dd'
+                if sd and ed:
+                    dc = ws2.cell(r, 11, f'=J{r}-I{r}')
+                    dc.number_format = '0'
+                    dc.font = base_font
+                    dc.alignment = ctr
+                    ic2 = ws2.cell(r, 12, f'=ROUND(F{r}*H{r}*K{r}/365,2)')
+                    ic2.number_format = '#,##0.00'
+                    ic2.font = base_font
+                    ic2.alignment = right
+                    g_i += round((d['principal'] or 0) * (d['rate'] or 0)
+                                 * (ed - sd).days / 365, 2) * fx(d['currency'])
+                g_p += (d['principal'] or 0) * fx(d['currency'])
+                ws2.row_dimensions[r].height = 22
+                r += 1
+            if summary and len(groups) > 1:
+                # 每家公司小计（折 MOP），公司名单独成行更清楚
+                ws2.merge_cells(start_row=r, start_column=1,
+                                end_row=r, end_column=4)
+                for c in range(1, ncol2 + 1):
+                    cell = ws2.cell(r, c)
+                    cell.border = border
+                    cell.fill = _tot_bg2
+                    cell.font = Font(bold=True, size=10, color='1F4E79')
+                lc = ws2.cell(r, 1, f'{co_name}　小计（折 MOP）')
+                lc.alignment = Alignment(horizontal='left', vertical='center')
+                pc = ws2.cell(r, 6, round(g_p, 2))
+                pc.number_format = '#,##0.00'
+                pc.alignment = right
+                cc2 = ws2.cell(r, 12, round(g_i, 2))
+                cc2.number_format = '#,##0.00'
+                cc2.alignment = right
+                ws2.row_dimensions[r].height = 22
+                r += 1
+            tot_p += g_p
+            tot_i += g_i
+
+        if summary and dep_rows:
+            ws2.merge_cells(start_row=r, start_column=1,
+                            end_row=r, end_column=4)
+            for c in range(1, ncol2 + 1):
+                cell = ws2.cell(r, c)
                 cell.border = border
-                cell.font = base_font
-                cell.alignment = left_wrap if c in (1, 2, 3, 13) else ctr
-                if c == 5:
-                    cell.number_format = '#,##0.00'
-                if c == 7:
-                    cell.number_format = '0.00%'
-                if c in (8, 9):
-                    cell.number_format = 'yyyy-mm-dd'
-            if sd and ed:
-                dc = ws2.cell(i, 10, f'=I{i}-H{i}')
-                dc.number_format = '0'
-                dc.font = base_font
-                dc.alignment = ctr
-                ic = ws2.cell(i, 11, f'=ROUND(E{i}*G{i}*J{i}/365,2)')
-                ic.number_format = '#,##0.00'
-                ic.font = base_font
-                ic.alignment = right
-        for i, w in enumerate([24, 18, 22, 7, 17, 9, 9, 13, 13, 9, 15, 15, 26], 1):
+                cell.fill = PatternFill('solid', fgColor='DCE6F1')
+                cell.font = Font(bold=True, size=11, color='1F4E79')
+            lc = ws2.cell(r, 1, '合计（折 MOP）')
+            lc.alignment = Alignment(horizontal='left', vertical='center')
+            pc = ws2.cell(r, 6, round(tot_p, 2))
+            pc.number_format = '#,##0.00'
+            pc.alignment = right
+            cc2 = ws2.cell(r, 12, round(tot_i, 2))
+            cc2.number_format = '#,##0.00'
+            cc2.alignment = right
+            ws2.row_dimensions[r].height = 24
+            r += 1
+
+        for i, w in enumerate([6, 26, 18, 22, 7, 17, 9, 9, 13, 13, 9, 15, 15, 26], 1):
             ws2.column_dimensions[get_column_letter(i)].width = w
         ws2.page_setup.orientation = 'landscape'
         ws2.page_setup.fitToWidth = 1
@@ -3079,8 +3183,9 @@ def export_excel():
         used.add(name)
         return name
 
-    def build_company_book(cp, all_accs, deps, rates_map):
-        """为一家公司生成一个独立工作簿：目录（含各账户余额与跳转）+ 每账户一页 + 定期存款"""
+    def build_company_book(cp, all_accs, deps, rates_map, dep_in_book=True):
+        """为一家公司生成一个独立工作簿：目录（含各账户余额与跳转）+ 账页 + 定期存款
+        dep_in_book=False 时不在本公司工作簿里放定期页（多公司导出时统一走汇总页）"""
         nonlocal wb
         wb = Workbook()
         ws = wb.active
@@ -3094,7 +3199,8 @@ def export_excel():
         all_my_accs = accs
         if sel_sheets is not None:
             accs = [a for a in accs if a['id'] in sel_sheets]
-        incl_dep = bool(my_deps) and (sel_dep is None or cp['id'] in sel_dep)
+        incl_dep = (dep_in_book and bool(my_deps)
+                    and (sel_dep is None or cp['id'] in sel_dep))
         if not accs and not incl_dep:
             return None            # 这家公司一个工作表都没选，直接跳过
         fx = lambda cur: (rates_map.get(cur, 1) or 1)
@@ -3426,8 +3532,14 @@ def export_excel():
         tmpdir = tempfile.mkdtemp()
         files = []
         skipped = []
+        # 多公司导出：定期存款不再每家一页，统一汇总到一个工作簿（按公司列明细）
+        multi = len(targets) > 1
+        dep_targets = [c for c in targets
+                       if (sel_dep is None or c['id'] in sel_dep)
+                       and any(d['company_id'] == c['id'] for d in deps)]
         for cp in targets:
-            book = build_company_book(cp, all_accs, deps, rates_map)
+            book = build_company_book(cp, all_accs, deps, rates_map,
+                                      dep_in_book=not multi)
             if book is None:
                 skipped.append(cp['name'])
                 continue
@@ -3443,6 +3555,24 @@ def export_excel():
             fn = f'{safe_cp}_{span}_日记账.xlsx'
             path = os.path.join(tmpdir, fn)
             book.save(path)
+            files.append((fn, path))
+        # ---------- 定期存款汇总（一个 sheet，按公司列明细）
+        if multi and dep_targets:
+            sbook = Workbook()
+            write_deposits_sheet(None, target=sbook, summary=True, span=span,
+                                 rates=rates_map,
+                                 company_ids={c['id'] for c in dep_targets})
+            for _ws in sbook.worksheets:
+                for _row in _ws.iter_rows():
+                    for _cell in _row:
+                        _f = _cell.font
+                        _cell.font = Font(name=FONT_NAME, size=_f.sz, bold=_f.b,
+                                          italic=_f.i, underline=_f.u,
+                                          color=_f.color)
+            sbook.calculation.fullCalcOnLoad = True
+            fn = f'定期存款汇总_{span}.xlsx'
+            path = os.path.join(tmpdir, fn)
+            sbook.save(path)
             files.append((fn, path))
         if not files:
             return bad('没有可导出的工作表（选中的公司都没有勾选任何账户页或定期存款页）', 400)
