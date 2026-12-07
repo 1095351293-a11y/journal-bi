@@ -179,6 +179,32 @@ def rule_pick(tpls, entry):
     return best
 
 
+def rule_pick_why(tpls, entry, picked):
+    """把「为什么挑中这套」写成人话，界面上要显示给人看（2026-12-07）。"""
+    if not picked:
+        return ''
+    name = picked.get('name') or ''
+    ccy = str(entry.get('currency') or '').upper()
+    text = ' '.join(str(entry.get(k) or '') for k in ('party', 'description', 'note', 'project'))
+    why = []
+    tccy = _tpl_ccy(name)
+    if tccy and ccy and tccy == ccy:
+        why.append('币种 %s 对得上' % ccy)
+    if '支票' in name and entry.get('check_no'):
+        why.append('流水里有票号')
+    if '汇款' in name or '匯款' in name:
+        m = re.search(r'汇|匯|电汇|電滙|货款|貨款|咨询费|咨詢費|付款|租金', text)
+        if m:
+            why.append('摘要里有「%s」' % m.group(0))
+    if '请款' in name or '請款' in name:
+        m = re.search(r'请款|請款|报销|報銷|费用|費用', text)
+        if m:
+            why.append('摘要里有「%s」' % m.group(0))
+    if not why:
+        why.append('这套能填上的栏位最多')
+    return '；'.join(why)
+
+
 def rule_book(ticket, accounts):
     """从票面推账户与方向。规则只做能确定的：金额、日期、收款人、票号。"""
     vals = {}
@@ -324,7 +350,8 @@ def ai_pick():
                 note = '模型没给出结果，用规则填的（%s）' % str(exc)[:80]
 
     return jsonify({'ok': True, 'tpl_id': tpl['id'], 'tpl_name': tpl['name'],
-                    'values': values, 'by': by, 'reason': note,
+                    'values': values, 'by': by,
+                    'reason': note or (rule_pick_why(tpls, entry, tpl) if by == 'rule' else ''),
                     'amount': _money(entry.get('amount'))})
 
 

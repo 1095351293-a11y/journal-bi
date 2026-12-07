@@ -1258,3 +1258,30 @@ body.agent-open .agent-fab{opacity:0;pointer-events:none;transform:scale(.8)}
 /* 审核弹层：支付方式下拉 + 疑似重复计数 */
 .aib-pm .inp{width:112px;padding:3px 6px;font-size:12.5px}
 .aib-dupn{font-style:normal;color:#b45309}
+
+/* ============ 打印页左侧页签（2026-12-07）：打印票据 / 上传流水 拆成两页 ============ */
+.jbp-tabs{display:flex;flex:none;border-bottom:1px solid var(--line);background:#f8fafc}
+.jbp-tab{flex:1;padding:8px 6px;border:0;background:transparent;cursor:pointer;
+  font-size:12.5px;color:var(--muted);border-bottom:2px solid transparent;white-space:nowrap}
+.jbp-tab:hover{color:var(--text)}
+.jbp-tab.on{color:var(--blue);font-weight:600;border-bottom-color:var(--blue);background:var(--card)}
+.jbp-pane{display:flex;flex-direction:column;flex:1 1 auto;min-height:0}
+.jbp-pane[hidden]{display:none}
+.jbp-sec.tplsec{flex:none}
+.jbp-sec.tplsec .jbp-tplrow{margin-bottom:4px}
+.jbp-pane .jbp-sec.grow{border-bottom:1px solid var(--line)}
+
+/* ② 选模板：显示「当前这套是怎么来的」+ 让 AI 重新挑 */
+.jbp-why{font-size:11.5px;line-height:1.6;color:var(--muted);margin:2px 0 4px}
+.jbp-why b{color:var(--text);font-weight:600}
+.jbp-tplbtns{display:flex;gap:6px;margin-top:4px}
+
+/* 2026-12-07：页签拆出来后侧栏纵向变挤，pane 内部可滚、不再与过程记录重叠 */
+.jbp-pane{overflow:auto}
+.jbp-sec.list{min-height:200px}
+.jbp-sec.list .jbp-list{min-height:118px}
+.jbp-sec.logw .jbp-log{max-height:96px}
+.jbp-sec.cursec .jbp-savehint{font-size:11px;line-height:1.5}
+.jbp-sec.list{overflow:hidden}
+.jbp-sec.list .jbp-list{min-height:130px}
+.jbp-sec.logw .jbp-log{max-height:60px}

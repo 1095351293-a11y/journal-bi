@@ -5900,6 +5900,9 @@ const JBP = {
   draftName:'',        /* 未保存记录的名字，用于提示与重名判断 */
   savedAt:'',          /* 上一次保存成功的时间 HH:MM */
   fold:false, busy:false, jobs:0, why:'',
+  /* 左侧页签：print=打印票据（选流水→选模板→出票），book=上传流水（票面→AI 判断→上传）。
+     两件事不塞在同一页里，2026-12-07 用户要求拆开。 */
+  tab: (()=>{ try{ return localStorage.getItem('jbPrintTab') === 'book' ? 'book' : 'print'; }catch(_){ return 'print'; } })(),
   log:[]               /* 过程记录：点了什么、AI 挑了哪套、填了几栏、哪里失败——都留在面板上 */
 };
 
@@ -6093,72 +6096,89 @@ async function renderPrint(){
   <div class="jbprint${JBP.fold ? ' fold' : ''}" id="jbprint">
     <aside class="jbp-side" id="jbpSide">
       <div class="jbp-hd">
-        <b>做账 ⇄ 打印</b>
+        <b>票据打印</b>
         <span class="jbp-dot" id="jbpDot" title="编辑器连接状态"></span>
         <span class="jbp-conn" id="jbpConn">连接中…</span>
         <button class="btn sm ghost" data-act="jbp-fold" title="收起侧栏，只看票面">⟨</button>
       </div>
       <div class="jbp-msgbar" id="jbpMsg"></div>
 
-      <div class="jbp-sec list">
-        <div class="jbp-t">① 选模板 · 选流水 <span class="muted small" id="jbpCnt"></span></div>
-        <div class="jbp-tplrow">
-          <select id="jbpTpl" class="inp">
-            <option value="">（让 AI 按流水挑）</option>
-            ${JBP.tpls.map(t => `<option value="${t.id}" ${t.id===JBP.tplId?'selected':''}>${esc(t.name)}</option>`).join('')}
-          </select>
-          <label class="jbp-chk" title="关掉就只按字段用途做确定性填充，不调用模型">
-            <input type="checkbox" id="jbpAI" ${JBP.useAI?'checked':''}> AI
-          </label>
-        </div>
-        <div class="jbp-search">
-          <input id="jbpQ" class="inp" placeholder="搜收款人 / 摘要 / 支票号" value="${esc(JBP.q)}">
-          <div class="jbp-2sel">
-            <select id="jbpDir" class="inp" title="候选流水的方向：支票/汇款单都是往外付钱，默认只看支出">
-              <option value="out" ${JBP.dir==='out'?'selected':''}>支出（贷方）</option>
-              <option value="in" ${JBP.dir==='in'?'selected':''}>收入（借方）</option>
-              <option value="all" ${JBP.dir==='all'?'selected':''}>全部方向</option>
-            </select>
-            <select id="jbpAcc" class="inp">${jbpAccOptions()}</select>
-          </div>
-          <div class="jbp-daterow">
-            <input type="date" id="jbpFrom" class="inp" value="${esc(JBP.from)}" title="起始日期（空=不限）">
-            <span class="jbp-dash">~</span>
-            <input type="date" id="jbpTo" class="inp" value="${esc(JBP.to)}" title="截止日期（空=不限）">
-            <button class="btn sm ghost" data-act="jbp-month" title="只看本月">本月</button>
-          </div>
-        </div>
-        <div class="jbp-list" id="jbpList"><div class="jbp-empty">载入中…</div></div>
-        <div class="jbp-tip">点一条流水 = <b>新建一张票据</b>（按摘要命名），原来选中的记录不动；
-          点下面的「保存这张票据」才存进模板。</div>
+      <div class="jbp-tabs">
+        <button type="button" class="jbp-tab${JBP.tab === 'book' ? '' : ' on'}" data-act="jbp-tab" data-tab="print">🖨 打印票据</button>
+        <button type="button" class="jbp-tab${JBP.tab === 'book' ? ' on' : ''}" data-act="jbp-tab" data-tab="book">📥 上传流水</button>
       </div>
 
-      <div class="jbp-sec cursec">
-        <div class="jbp-t">② 当前票据 <span class="muted small" id="jbpWhy"></span></div>
-        <div id="jbpCur" class="jbp-cur"></div>
-        <button class="btn primary jbp-save" data-act="jbp-save" id="jbpSaveBtn"
-                title="把当前这张票据存进模板（不点保存，刷新就没了）">💾 <span id="jbpSaveTxt">保存这张票据</span></button>
-        <div class="jbp-savehint" id="jbpSaveHint"></div>
+      <div class="jbp-pane" data-pane="print"${JBP.tab === 'book' ? ' hidden' : ''}>
+        <div class="jbp-sec list">
+          <div class="jbp-t" title="点一条流水 = 新建一张票据（按摘要命名），原来选中的记录不动；点下面的「保存这张票据」才存进模板">① 选要打印的流水 <span class="muted small" id="jbpCnt"></span></div>
+          <div class="jbp-search">
+            <input id="jbpQ" class="inp" placeholder="搜收款人 / 摘要 / 支票号" value="${esc(JBP.q)}">
+            <div class="jbp-2sel">
+              <select id="jbpDir" class="inp" title="候选流水的方向：支票/汇款单都是往外付钱，默认只看支出">
+                <option value="out" ${JBP.dir==='out'?'selected':''}>支出（贷方）</option>
+                <option value="in" ${JBP.dir==='in'?'selected':''}>收入（借方）</option>
+                <option value="all" ${JBP.dir==='all'?'selected':''}>全部方向</option>
+              </select>
+              <select id="jbpAcc" class="inp">${jbpAccOptions()}</select>
+            </div>
+            <div class="jbp-daterow">
+              <input type="date" id="jbpFrom" class="inp" value="${esc(JBP.from)}" title="起始日期（空=不限）">
+              <span class="jbp-dash">~</span>
+              <input type="date" id="jbpTo" class="inp" value="${esc(JBP.to)}" title="截止日期（空=不限）">
+              <button class="btn sm ghost" data-act="jbp-month" title="只看本月">本月</button>
+            </div>
+          </div>
+          <div class="jbp-list" id="jbpList"><div class="jbp-empty">载入中…</div></div>
+        </div>
+
+        <div class="jbp-sec tplsec">
+          <div class="jbp-t">② 选模板</div>
+          <div class="jbp-tplrow">
+            <select id="jbpTpl" class="inp">
+              <option value="">（按这笔流水自动挑）</option>
+              ${JBP.tpls.map(t => `<option value="${t.id}" ${t.id===JBP.tplId?'selected':''}>${esc(t.name)}</option>`).join('')}
+            </select>
+            <label class="jbp-chk" title="关掉就只按字段用途做确定性填充，不调用模型">
+              <input type="checkbox" id="jbpAI" ${JBP.useAI?'checked':''}> AI
+            </label>
+          </div>
+          <div class="jbp-why" id="jbpTplWhy"></div>
+          <div class="jbp-tplbtns">
+            <button type="button" class="btn sm" data-act="jbp-ai-tpl"
+                    title="不认系统挑的这套？让 AI 重新挑（会重填一张新票）">🤖 让 AI 重新挑</button>
+          </div>
+        </div>
+
+        <div class="jbp-sec cursec">
+          <div class="jbp-t">③ 当前票据 <span class="muted small" id="jbpWhy"></span></div>
+          <div id="jbpCur" class="jbp-cur"></div>
+          <button class="btn primary jbp-save" data-act="jbp-save" id="jbpSaveBtn"
+                  title="把当前这张票据存进模板（不点保存，刷新就没了）">💾 <span id="jbpSaveTxt">保存这张票据</span></button>
+          <div class="jbp-savehint" id="jbpSaveHint"></div>
+        </div>
+      </div>
+
+      <div class="jbp-pane" data-pane="book"${JBP.tab === 'book' ? '' : ' hidden'}>
+        <div class="jbp-sec grow">
+          <div class="jbp-t">上传流水${JBP.src ? ' · 会覆盖 #' + JBP.src : ''}</div>
+          <div class="jbp-tip">把右边票面填好，再点「AI 判断」让它反推账户和收支，确认无误就上传。</div>
+          <div id="jbpDraft" class="jbp-draft"></div>
+          <div class="jbp-btns">
+            <button class="btn primary" data-act="jbp-write" id="jbpWriteBtn">上传流水</button>
+            <button class="btn" data-act="jbp-book" title="从票面内容反推账户与收支方向">AI 判断</button>
+            <button class="btn" data-act="jbp-reset" title="清空带入状态，回到新建">重置</button>
+          </div>
+        </div>
       </div>
 
       <div class="jbp-sec logw">
         <div class="jbp-t">过程记录</div>
         <div id="jbpLog" class="jbp-log"></div>
       </div>
-
-      <div class="jbp-sec grow">
-        <div class="jbp-t">③ 上传流水${JBP.src ? ' · 会覆盖 #' + JBP.src : ''}</div>
-        <div id="jbpDraft" class="jbp-draft"></div>
-        <div class="jbp-btns">
-          <button class="btn primary" data-act="jbp-write" id="jbpWriteBtn">上传流水</button>
-          <button class="btn" data-act="jbp-book" title="从票面内容反推账户与收支方向">AI 判断</button>
-          <button class="btn" data-act="jbp-reset" title="清空带入状态，回到新建">重置</button>
-        </div>
-      </div>
     </aside>
 
     <div class="jbp-main">
-      <iframe id="jbpFrame" class="jbp-frame" src="/print/editor.html?v=2.23.0" title="票据打印编辑器"></iframe>
+      <iframe id="jbpFrame" class="jbp-frame" src="/print/editor.html?v=2.24.0" title="票据打印编辑器"></iframe>
     </div>
   </div>`;
 
@@ -6333,7 +6353,8 @@ function jbpRecName(e){
 }
 
 /* 做账 → 打印：模板由人指定（没指定就让 AI 挑），字段交给 AI/规则摊进去 */
-async function jbpFill(id){
+async function jbpFill(id, opts){
+  opts = opts || {};
   const e = JBP.entries.find(x => x.id === id);
   if(!e) return;
   if(JBP.busy) return;
@@ -6389,8 +6410,10 @@ async function jbpFill(id){
   const tok = (JBP.fillTok = (JBP.fillTok || 0) + 1);
   /* 模板优先级：人在下拉里指定的 > 这笔流水记账时选的 > 让 AI 挑 */
   const tplFromEntry = e.print_tpl || '';
-  const tplPin = JBP.tplId || tplFromEntry || '';
-  if(tplFromEntry && !JBP.tplId){ JBP.tplId = tplFromEntry; jbpPaintTplSel(); }
+  /* forceAI：人不认系统/流水带来的模板，点「让 AI 重新挑」——这时谁指定的都不算 */
+  const tplPin = opts.forceAI ? '' : (JBP.tplId || tplFromEntry || '');
+  if(tplFromEntry && !JBP.tplId && !opts.forceAI){ JBP.tplId = tplFromEntry; jbpPaintTplSel(); }
+  if(opts.forceAI){ JBP.tplId = ''; jbpPaintTplSel(); jbpLog('按你的要求，让 AI 重新挑模板'); }
   const nOf = r => Object.keys((r && r.values) || {}).length;
   /* 这套模板里流水带不出来的栏位（手续费扣款账号这类），用公司存的那份补上 */
   const fillProfile = async tplId => {
@@ -6476,8 +6499,9 @@ async function jbpFill(id){
 
   /* 第二步：AI 复核。不挡路，最多等 60 秒（实测这个模型要 40 秒上下）；这期间可以继续点别的流水，
      点新的就把上一次还没回来的 AI 请求掐掉，免得排队堆积 */
-  if(!JBP.useAI) return;
-  jbpLog('AI 正在复核模板与字段（票面已可用，不必等它）…');
+  if(!JBP.useAI && !opts.forceAI) return;
+  jbpLog(opts.forceAI ? 'AI 正在挑模板（票面先按规则填着，不必等它）…'
+                      : 'AI 正在复核模板与字段（票面已可用，不必等它）…');
   if(JBP.aiCtl){ try{ JBP.aiCtl.abort(); }catch(e){} }
   const ctl = (JBP.aiCtl = new AbortController());
   const tm = setTimeout(() => ctl.abort(), 60000);
@@ -6485,7 +6509,8 @@ async function jbpFill(id){
     const r1 = await api('/api/print/ai/pick',
       /* 模板已经定了（记录都建在这套里了）就锁死，别让 AI 复核时换模板 ——
          换了等于把刚建的那张票据丢在一个没人看的模板里 */
-      Object.assign(jsonInit('POST', { entry, tpl_id: recTplId || tplPin, ai: true }), { signal: ctl.signal }));
+      Object.assign(jsonInit('POST', { entry, tpl_id: opts.forceAI ? '' : (recTplId || tplPin), ai: true }),
+                    { signal: ctl.signal }));
     clearTimeout(tm);
     if(tok !== JBP.fillTok) return;                 /* 人已经点了别的流水，别覆盖 */
     if(!r1 || !r1.ok) { jbpLog('AI 没给出结果，保留规则填写', 'bad'); return; }
@@ -6509,13 +6534,20 @@ async function jbpFill(id){
 function jbpPaintWhy(){
   const el = $('#jbpWhy');
   if(el) el.textContent = JBP.why || '';
+  const t = $('#jbpTplWhy');
+  if(t){
+    const cur = JBP.tpls.find(x => x.id === JBP.tplId);
+    t.innerHTML = JBP.why
+      ? `当前：<b>${esc(cur ? cur.name : '自动挑的')}</b>　${esc(JBP.why)}`
+      : '还没选流水。点上面一条流水，系统会按币种、票种、票号自动挑模板。';
+  }
 }
 
 /* 改模板下拉（AI 选完模板要同步回下拉，否则下次又回到"让 AI 挑"） */
 function jbpPaintTplSel(){
   const sel = $('#jbpTpl');
   if(!sel) return;
-  sel.innerHTML = `<option value="">（让 AI 按流水挑）</option>` +
+  sel.innerHTML = `<option value="">（按这笔流水自动挑）</option>` +
     JBP.tpls.map(t => `<option value="${t.id}" ${t.id === JBP.tplId ? 'selected' : ''}>${esc(t.name)}</option>`).join('');
 }
 
@@ -6901,7 +6933,13 @@ function jbpBindOnce2(){
     if(e.target.id === 'jbpDir'){ JBP.dir = e.target.value || 'out'; jbpLoadList(); return; }
     if(e.target.id === 'jbpFrom'){ JBP.from = e.target.value; jbpLoadList(); return; }
     if(e.target.id === 'jbpTo'){ JBP.to = e.target.value; jbpLoadList(); return; }
-    if(e.target.id === 'jbpTpl'){ JBP.tplId = e.target.value; jbpPaint(); return; }
+    if(e.target.id === 'jbpTpl'){
+      JBP.tplId = e.target.value;
+      jbpPaint();
+      /* 顺序是「先选流水、再选模板」：流水已经选中了才重填，没选就只是记下模板 */
+      if(JBP.src && !JBP.busy) jbpFill(JBP.src);
+      return;
+    }
     if(e.target.id === 'jbpAI'){ JBP.useAI = e.target.checked; jbpPaint(); return; }
     if(e.target.dataset.jbp && e.target.tagName === 'SELECT'){
       if(!JBP.draft) JBP.draft = {};
@@ -6921,6 +6959,20 @@ function jbpBindOnce2(){
       return;
     }
     if(act === 'jbp-fill'){ jbpFill(+b.dataset.id); return; }
+    if(act === 'jbp-ai-tpl'){
+      if(!JBP.src){ jbpToast('先在上面点一条要打印的流水', true); return; }
+      JBP.useAI = true;
+      const c = $('#jbpAI'); if(c) c.checked = true;
+      jbpFill(JBP.src, { forceAI: true });
+      return;
+    }
+    if(act === 'jbp-tab'){
+      JBP.tab = b.dataset.tab === 'book' ? 'book' : 'print';
+      try{ localStorage.setItem('jbPrintTab', JBP.tab); }catch(_){}
+      document.querySelectorAll('.jbp-tab').forEach(x => x.classList.toggle('on', x.dataset.tab === JBP.tab));
+      document.querySelectorAll('[data-pane]').forEach(x => { x.hidden = (x.dataset.pane !== JBP.tab); });
+      return;
+    }
     if(act === 'jbp-reload'){ jbpReloadFrame(); return; }
     if(act === 'jbp-write'){ jbpWrite(); return; }
     if(act === 'jbp-book'){ jbpBook(); return; }
