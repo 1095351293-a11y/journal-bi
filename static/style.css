@@ -1302,22 +1302,17 @@ body.agent-full #modalOverlay{padding-right:16px}
 body.agent-resizing iframe{pointer-events:none}
 body.agent-resizing #agentGrip{cursor:col-resize}
 
-/* 打开 Agent 主区变窄：日记账收起「标签/凭证/状态」三列，核心列 + 操作列留在视野里；
-   操作列吸附在右边，横向滚动时也不会被滚走 */
-body.agent-open #jrTable .jr-opt{display:none}
+/* 打开 Agent 主区变窄：一列都不收 —— 标签/备注/凭证/状态都是对账时要看的，
+   收掉反而让人以为数据丢了。放不下就横向滚，滚动条常显、颜色加深。
+   操作列不再 sticky：它在溢出时会压住余额列（只露出半个数字），比滚动更糟。 */
 body.agent-open #jrTable{min-width:0}
-body.agent-open #jrTable .jr-ops{position:sticky;right:0;background:var(--card);
-  box-shadow:-8px 0 10px -8px rgba(15,23,42,.25)}
-body.agent-open #jrTable tbody tr:hover .jr-ops{background:#f8fafc}
-/* 真需要横向滚时让滚动条看得见，别让人以为内容被挡住了 */
-.tbl-wrap{scrollbar-width:thin;scrollbar-color:#cbd5e1 transparent}
-.tbl-wrap::-webkit-scrollbar{height:10px;width:10px}
-.tbl-wrap::-webkit-scrollbar-thumb{background:#cbd5e1;border-radius:6px}
-.tbl-wrap::-webkit-scrollbar-track{background:transparent}
-/* 主区变窄时单元格略收紧，1366 这类屏也放得下关键列 */
 body.agent-open #jrTable th,body.agent-open #jrTable td{padding-left:6px;padding-right:6px}
-body.agent-open #jrTable .desc-cell{max-width:165px}
-/* 窄屏（<1440）打开 Agent 时连「单据号」也收起，保证余额列完整显示、不用横向拖 */
-@media (max-width:1439px){
-  body.agent-open #jrTable .jr-no{display:none}
-}
+body.agent-open #jrTable .desc-cell{max-width:170px}
+/* 横向滚时让滚动条看得见，别让人以为内容被挡住了 */
+.tbl-wrap{scrollbar-width:thin;scrollbar-color:#94a3b8 transparent}
+.tbl-wrap::-webkit-scrollbar{height:10px;width:10px}
+.tbl-wrap::-webkit-scrollbar-thumb{background:#94a3b8;border-radius:6px;border:2px solid var(--card)}
+.tbl-wrap::-webkit-scrollbar-thumb:hover{background:#64748b}
+.tbl-wrap::-webkit-scrollbar-track{background:transparent}
+/* 还能往右滚时右边缘一道内阴影，暗示后面还有列（滚到底自动消失） */
+body.agent-open .tbl-wrap.overflow-r{box-shadow:inset -16px 0 14px -14px rgba(15,23,42,.45)}

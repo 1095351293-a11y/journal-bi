@@ -1306,6 +1306,7 @@ async function renderJournal(){
   ${jrSelectMode?`<div class="hint mb pick-bar">🔗 <b>多选合并</b>：勾选同一个账户、同一方向（都是收入或都是支出）的几笔，点「合并选中」。合并后账上只留一笔合计金额，每笔原样成为小明细，<b>导出时按小笔逐行展开</b>。已选 <b>${jrSelected.size}</b> 笔${jrSelTip()}</div>`:''}
   ${jrAccBar(acc)}
   <div class="hint mb">按日期自动排序；表格分两段——<b>已入账</b>在上、<b>未兑现/未到账</b>在下。已入账段的余额与期初期末均为实际余额（不含未兑现/未到账款项）；<b>下方待兑付段固定列出该账户全部月份的未兑现/未到账</b>，不随日期范围收窄（不在本期的会标「非本期」）；勾选支票/待到账，可实时看到扣除后的余额。</div>
+  <div class="hint mb jr-scroll-tip" id="jrScrollTip" hidden>↔ 窗口放不下全部列，表格可以左右拖动：<b>标签 / 备注</b>在最右边，拖底部滚动条或按住 Shift 滚鼠标滚轮就能看到。</div>
   <div class="tbl-wrap">
     <table class="tbl" id="jrTable">
       <thead><tr>
@@ -1354,6 +1355,32 @@ async function renderJournal(){
   $('#jrQ').addEventListener('input', debounce(e=>{
     S.jr.q = e.target.value; viewStateSave(); renderJournalKeepFocus();
   }, 300));
+
+  const wrap = document.querySelector('.tbl-wrap');
+  if(wrap){
+    wrap.addEventListener('scroll', ()=>jrScrollHint(wrap), { passive:true });
+    jrFitWrap(wrap);
+    jrScrollHint(wrap);
+  }
+}
+
+/* 表格还能往右滚时给右边缘打一道内阴影（纯提示，不挡内容、不改变列宽）。
+   一列都不收：标签/备注/凭证/状态在对账时要看，收掉反而像数据丢了。 */
+function jrScrollHint(wrap){
+  if(!wrap) return;
+  const more = wrap.scrollWidth - wrap.clientWidth - wrap.scrollLeft > 2;
+  wrap.classList.toggle('overflow-r', more);
+  /* 现代 Edge 用悬浮滚动条，不动就不显示 → 放一行明示，省得以为列丢了 */
+  const tip = document.querySelector('#jrScrollTip');
+  if(tip) tip.hidden = !more;
+}
+/* 表格高度夹到窗口内：横向滚动条钉在表格底部，别滚到屏幕外看不见。
+   CSS 里是 calc(100vh - 235px)，这里只往下夹、不往上撑。 */
+function jrFitWrap(wrap){
+  if(!wrap) return;
+  const avail = window.innerHeight - wrap.getBoundingClientRect().top - 16;
+  const base = window.innerHeight - 235;
+  wrap.style.maxHeight = (avail > 240 ? Math.min(base, avail) : 240) + 'px';
 }
 
 function journalRow(e, sec){
@@ -5003,6 +5030,10 @@ async function initAgentDock(){
   window.addEventListener('resize', ()=>{
     if(agentIsNarrow()) agentApplyWidth(window.innerWidth);
     else if($('#agentDock')?.classList.contains('open')) agentApplyWidth(agentWidth());
+    try{
+      const w = document.querySelector('.tbl-wrap');
+      jrFitWrap(w); jrScrollHint(w);
+    }catch(e){}
   });
 
   agentPaint();
