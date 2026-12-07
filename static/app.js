@@ -6182,7 +6182,7 @@ async function renderPrint(){
     </aside>
 
     <div class="jbp-main">
-      <iframe id="jbpFrame" class="jbp-frame" src="/print/editor.html?v=2.24.0" title="票据打印编辑器"></iframe>
+      <iframe id="jbpFrame" class="jbp-frame" src="/print/editor.html?v=2.24.1" title="票据打印编辑器"></iframe>
     </div>
   </div>`;
 
@@ -6621,12 +6621,12 @@ function jbpPaintDraft(){
       dir: 'out', date: t.date || S.today, amount: t.amount,
       party: t.party, description: t.description || t.party,
       check_no: t.check_no, project: t.project
-    }, false);
+    });
     return;
   }
-  box.innerHTML = jbpDraftForm(d, true);
+  box.innerHTML = jbpDraftForm(d);
 }
-function jbpDraftForm(d, linked){
+function jbpDraftForm(d){
   const accs = S.accounts.filter(a => !isAllCo() ? a.company_id === S.company : true);
   const list = accs.length ? accs : S.accounts;
   return `
@@ -6653,7 +6653,7 @@ function jbpDraftForm(d, linked){
       <div class="jbp-f"><label>票号</label><input class="inp" data-jbp="check_no" value="${esc(d.check_no || '')}"></div>
       <div class="jbp-f"><label>项目</label><input class="inp" data-jbp="project" value="${esc(d.project || '')}"></div>
     </div>
-    ${linked ? `<div class="jbp-link">来自流水 #${d.entry_id}，保存会把这一笔改掉（不会新增）</div>` : ''}`;
+    `;
 }
 function jbpReadDraft(){
   const box = $('#jbpDraft'); if(!box) return null;

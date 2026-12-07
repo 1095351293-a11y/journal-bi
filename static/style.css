@@ -1099,8 +1099,6 @@ body.agent-open .agent-fab{opacity:0;pointer-events:none;transform:scale(.8)}
 .jbp-btns{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;flex:none;position:sticky;bottom:0;
   background:var(--card);padding-top:6px}
 .jbp-btns .btn{flex:1;justify-content:center;min-width:72px}
-.jbp-link{font-size:11px;color:#92400e;background:#fffbeb;border:1px solid #fde68a;
-  border-radius:6px;padding:4px 6px;margin-top:4px}
 
 .jbp-main{flex:1;min-width:0;display:flex;flex-direction:column}
 .jbp-frame{flex:1;width:100%;min-height:0;border:1px solid var(--line);border-radius:10px;
