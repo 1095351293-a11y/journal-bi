@@ -6,7 +6,8 @@
   "scripts": {
     "test:print": "node print_e2e.mjs",
     "test:ui": "node print_ui_e2e.mjs",
-    "test:write": "node print_write_e2e.mjs"
+    "test:write": "node print_write_e2e.mjs",
+    "test:record": "node print_record_e2e.mjs"
   },
   "devDependencies": {
     "jsdom": "^31.0.0"

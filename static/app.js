@@ -1262,12 +1262,13 @@ async function renderJournal(){
     list.forEach(e=>{ const k=e.date.slice(0,7); if(!m.has(k)) m.set(k,[]); m.get(k).push(e); });
     return [...m.entries()];
   };
+  const nar = jrNarrow();
   const bookedHTML = groupMode
     ? byMonth(bookedRows).map(([mo,list])=>{
         const mIn = list.reduce((s,e)=>s+e.debit,0);
         const mOut = list.reduce((s,e)=>s+e.credit,0);
         const last = list[list.length-1];
-        return `<tr class="group-row month-row" data-sec="booked"><td></td><td colspan="10">📅 ${mo}　共 ${list.length} 笔<span class="hint">收 ${fmt(mIn)}　支 ${fmt(mOut)}</span><span style="float:right">月末实际余额 ${fmt(last._bbal)}</span></td></tr>`
+        return `<tr class="group-row month-row" data-sec="booked"><td></td><td colspan="${nar?'6':'10'}">📅 ${mo}　共 ${list.length} 笔<span class="hint">收 ${fmt(mIn)}　支 ${fmt(mOut)}</span><span style="float:right">月末实际余额 ${fmt(last._bbal)}</span></td></tr>`
           + list.map(e=>journalRow(e,'booked')).join('');
       }).join('')
     : bookedRows.map(e=>journalRow(e,'booked')).join('');
@@ -1311,40 +1312,39 @@ async function renderJournal(){
     <table class="tbl" id="jrTable">
       <thead><tr>
         <th class="chk-cell"></th>
-        <th>日期</th><th class="jr-no">单据号</th><th>摘要</th>
-        <th class="num">收入（借方）</th><th class="num">支出（贷方）</th><th class="num">实际余额</th>
-        <th class="jr-opt">标签</th><th class="jr-opt">凭证</th><th class="jr-opt">状态</th><th class="jr-ops"></th>
+        <th>日期</th>${nar?'':'<th class="jr-no">单据号</th>'}<th>摘要</th>
+        <th class="num"${nar?' title="收入（借方）"':''}>${nar?'收入':'收入（借方）'}</th><th class="num"${nar?' title="支出（贷方）"':''}>${nar?'支出':'支出（贷方）'}</th><th class="num"${nar?' title="实际余额"':''}>${nar?'余额':'实际余额'}</th>${nar?'':'<th class="jr-opt">标签</th><th class="jr-opt">凭证</th><th class="jr-opt">状态</th>'}<th class="jr-ops"></th>
       </tr></thead>
       <tbody>
       ${openBalBooked!==null?`
         <tr class="open-row">
           <td></td>
-          <td colspan="3">期初实际余额（${esc(S.jr.from)} 前结转）</td>
+          <td colspan="${nar?'2':'3'}">期初实际余额（${esc(S.jr.from)} 前结转）</td>
           <td></td><td></td><td class="num" style="font-weight:700">${fmt(openBalBooked)}</td>
-          <td colspan="4"></td>
+          <td colspan="${nar?'1':'4'}"></td>
         </tr>`:''}
       <tr class="group-row foldable${jrFold.booked?' folded':''}" data-action="jr-fold" data-sec="booked"${bookedRows.length?' style="cursor:pointer"':' style="cursor:default"'}>
-        <td></td><td colspan="10"><span class="fold-caret">${jrFold.booked?'▸':'▾'}</span>✅ 已入账（${bookedRows.length} 笔）<span class="hint">余额＝实际余额（不含未兑现/未到账）</span>${bookedRows.length?`<span class="co-fold-tip">${jrFold.booked?'展开':'收起'}</span>`:''}</td></tr>
-      ${bookedHTML || `<tr data-sec="booked"><td></td><td colspan="10" class="empty-hint">${rows.length?'当前筛选下没有已入账流水':'暂无流水，点右上角"新增流水"开始记账'}</td></tr>`}
+        <td></td><td colspan="${nar?'6':'10'}"><span class="fold-caret">${jrFold.booked?'▸':'▾'}</span>✅ 已入账（${bookedRows.length} 笔）<span class="hint">余额＝实际余额（不含未兑现/未到账）</span>${bookedRows.length?`<span class="co-fold-tip">${jrFold.booked?'展开':'收起'}</span>`:''}</td></tr>
+      ${bookedHTML || `<tr data-sec="booked"><td></td><td colspan="${nar?'6':'10'}" class="empty-hint">${rows.length?'当前筛选下没有已入账流水':'暂无流水，点右上角"新增流水"开始记账'}</td></tr>`}
       <tr class="sum-row mid">
         <td></td>
-        <td colspan="3">已入账合计<span class="muted small" style="margin-left:10px">共 ${bookedRows.length} 笔（当前筛选）</span></td>
+        <td colspan="${nar?'2':'3'}">已入账合计<span class="muted small" style="margin-left:10px">共 ${bookedRows.length} 笔（当前筛选）</span></td>
         <td class="num green">收 ${fmt(rangeIn)}</td>
         <td class="num red">支 ${fmt(rangeOut)}</td>
         <td class="num end-amt" id="jrBookedBal">余额 ${fmt(endBalBooked)}</td>
-        <td colspan="4"></td>
+        <td colspan="${nar?'1':'4'}"></td>
       </tr>
       <tr class="group-row foldable${jrFold.pend?' folded':''}" data-action="jr-fold" data-sec="pend"${pendRows.length?' style="cursor:pointer"':' style="cursor:default"'}>
-        <td></td><td colspan="10"><span class="fold-caret">${jrFold.pend?'▸':'▾'}</span>未兑现 / 未到账（${pendRows.length} 笔）
+        <td></td><td colspan="${nar?'6':'10'}"><span class="fold-caret">${jrFold.pend?'▸':'▾'}</span>未兑现 / 未到账（${pendRows.length} 笔）
         <span class="hint">含全部月份（不随上方日期范围变化）${pendOutRange?`，其中 ${pendOutRange} 笔不在所选期间`:''}；勾选＝模拟该笔已兑现/已到账，下方合计实时变化</span>${pendRows.length?`<span class="co-fold-tip">${jrFold.pend?'展开':'收起'}</span>`:''}</td></tr>
-      ${pendRows.map(e=>journalRow(e,'pend')).join('') || '<tr data-sec="pend"><td></td><td colspan="10" class="empty-hint">没有未兑现/未到账的款项</td></tr>'}
+      ${pendRows.map(e=>journalRow(e,'pend')).join('') || `<tr data-sec="pend"><td></td><td colspan="${nar?'6':'10'}" class="empty-hint">没有未兑现/未到账的款项</td></tr>`}
       <tr class="sum-row">
         <td></td>
-        <td colspan="3">未兑现 / 未到账合计（已勾选 <b id="jrPendN">0</b> / ${pendRows.length} 笔）<span class="muted small" style="margin-left:10px">截至 ${esc(endLabel)||'—'} 已入账余额，扣除全部待兑付后</span></td>
+        <td colspan="${nar?'2':'3'}">未兑现 / 未到账合计（已勾选 <b id="jrPendN">0</b> / ${pendRows.length} 笔）<span class="muted small" style="margin-left:10px">截至 ${esc(endLabel)||'—'} 已入账余额，扣除全部待兑付后</span></td>
         <td class="num green">收 <span id="jrPendIn">0.00</span></td>
         <td class="num red">支 <span id="jrPendOut">0.00</span></td>
         <td class="num end-amt" id="jrPendBal" data-base="${endBalBooked}">余额 <span id="jrPendBalNum">${fmt(endBalBooked)}</span></td>
-        <td colspan="4"></td>
+        <td colspan="${nar?'1':'4'}"></td>
       </tr>
       </tbody>
     </table>
@@ -1383,12 +1383,29 @@ function jrFitWrap(wrap){
   wrap.style.maxHeight = (avail > 240 ? Math.min(base, avail) : 240) + 'px';
 }
 
+/* 抽屉打开 = 表格进「窄屏模式」：标签/备注/凭证/状态/单据号不再单独占列，
+   而是折进摘要格下方（jrInlineMeta）。这样 6 列就能在 600px 里放完，不用左右拖。
+   关掉抽屉回到 11 列宽屏结构。两套结构分开渲染，colspan 才不会错位。 */
+function jrNarrow(){ return document.body.classList.contains('agent-open'); }
+function jrInlineMeta(e){
+  const bits = [];
+  if(e.check_no) bits.push(`<span class="jri-no" title="单据号">🧾 ${esc(e.check_no)}</span>`);
+  const tags = tagChips(e.tags);
+  if(tags) bits.push(`<span class="jri-tags">${tags}</span>`);
+  if(e.pending) bits.push(badge(e));   /* 「已入账」是默认状态，窄屏不必占位；只标未兑现/未到账 */
+  if(e.attachments.length)
+    bits.push(`<button class="attach-btn" data-action="entry-att" data-id="${e.id}" title="电子凭证">📎${e.attachments.length}</button>`);
+  if(e.note) bits.push(`<div class="jri-note">📝 ${esc(e.note)}</div>`);
+  return bits.join(' ');
+}
+
 function journalRow(e, sec){
   const outOfRange = e.pending && ((S.jr.from && e.date < S.jr.from) || (S.jr.to && e.date > S.jr.to));
   const nItem = (e.items||[]).length;
   const combo = nItem > 1;
   const open = combo && jrOpenItems.has(e.id);
   const picked = jrSelected.has(e.id);
+  const nar = jrNarrow();
   const chkCell = jrSelectMode
     ? `<input type="checkbox" data-change="jr-pick" data-id="${e.id}" ${picked?'checked':''} onclick="event.stopPropagation()">`
     : (e.pending?`<input type="checkbox" data-change="jr-pend-check" data-id="${e.id}" onclick="event.stopPropagation()">`:'');
@@ -1396,14 +1413,14 @@ function journalRow(e, sec){
     <tr class="${e.pending?'pendrow':''}${combo?' combo-row':''}${picked?' picked-row':''}" data-sec="${sec||(e.pending?'pend':'booked')}" data-action="${jrSelectMode?'jr-pick':'entry-edit'}" data-id="${e.id}">
       <td class="chk-cell">${chkCell}</td>
       <td style="white-space:nowrap">${esc(e.date)}${outOfRange?'<span class="cur-chip" title="不在上方所选日期范围内">非本期</span>':''}</td>
-      <td class="jr-no" style="white-space:nowrap">${esc(e.check_no)}</td>
-      <td class="desc-cell">${esc(e.description)}${e.transfer_id?`<span class="item-badge tr-badge" title="资金调拨${e.transfer_peer?'，与流水 #'+e.transfer_peer+' 成对记账':'（调出到集团外部）'}">🔄 调拨</span>`:''}${combo?`<span class="item-badge" data-action="entry-items" data-id="${e.id}" title="这笔是多笔合记，点开看小明细">${open?'▾':'▸'} 🧩 ${nItem} 笔</span>`:''}${e.party?`<div class="party">对方：${esc(e.party)}</div>`:''}${e.project?`<div class="party">项目：${esc(e.project)}</div>`:''}</td>
+      ${nar?'':`<td class="jr-no" style="white-space:nowrap">${esc(e.check_no)}</td>`}
+      <td class="desc-cell">${esc(e.description)}${e.transfer_id?`<span class="item-badge tr-badge" title="资金调拨${e.transfer_peer?'，与流水 #'+e.transfer_peer+' 成对记账':'（调出到集团外部）'}">🔄 调拨</span>`:''}${combo?`<span class="item-badge" data-action="entry-items" data-id="${e.id}" title="这笔是多笔合记，点开看小明细">${open?'▾':'▸'} 🧩 ${nItem} 笔</span>`:''}${e.party?`<div class="party">对方：${esc(e.party)}</div>`:''}${e.project?`<div class="party">项目：${esc(e.project)}</div>`:''}${nar?`<div class="jr-inline">${jrInlineMeta(e)}</div>`:''}</td>
       <td class="num green">${e.debit?fmt(e.debit):''}</td>
       <td class="num red">${e.credit?fmt(e.credit):''}</td>
       <td class="num">${e.pending?'<span class="muted">—</span>':fmt(e._bbal)}</td>
-      <td class="jr-opt" style="max-width:220px">${tagChips(e.tags)}${e.note?`<div class="party" style="margin-top:3px">📝 ${esc(e.note)}</div>`:''}</td>
+      ${nar?'':`<td class="jr-opt" style="max-width:220px">${tagChips(e.tags)}${e.note?`<div class="party" style="margin-top:3px">📝 ${esc(e.note)}</div>`:''}</td>
       <td class="jr-opt">${e.attachments.length?`<button class="attach-btn" data-action="entry-att" data-id="${e.id}">📎${e.attachments.length}</button>`:''}</td>
-      <td class="jr-opt">${badge(e)}</td>
+      <td class="jr-opt">${badge(e)}</td>`}
       <td class="jr-ops" style="white-space:nowrap">
         <button class="btn sm ghost" data-action="agent-ask" title="让 Agent 看看这一笔"
                 data-ctx="${esc(`看看流水 #${e.id}：${e.date} ${e.description || ''}${e.party ? '，对方 ' + e.party : ''}，${e.debit ? '收入 ' + fmt(e.debit) : '支出 ' + fmt(e.credit)}`)}">🤖</button>
@@ -1415,16 +1432,17 @@ function journalRow(e, sec){
    序号用 ①②③ 与导出 Excel 里的标号保持一致 */
 const ITEM_MARK = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳';
 function itemRows(e, sec){
+  const nar = jrNarrow();
   return (e.items||[]).map((it,i)=>`
     <tr class="item-row" data-sec="${sec||(e.pending?'pend':'booked')}" data-action="entry-edit" data-id="${e.id}">
       <td></td>
       <td></td>
-      <td></td>
+      ${nar?'':'<td></td>'}
       <td class="desc-cell"><span class="item-seq">${ITEM_MARK[i] || ('('+(i+1)+')')}</span>${esc(it.description||'(无摘要)')}${it.party?`<div class="party">对方：${esc(it.party)}</div>`:''}</td>
       <td class="num green">${e.debit?fmt(it.amount):''}</td>
       <td class="num red">${e.credit?fmt(it.amount):''}</td>
       <td class="num muted">·</td>
-      <td colspan="4"></td>
+      <td colspan="${nar?1:4}"></td>
     </tr>`).join('');
 }
 
@@ -2956,7 +2974,7 @@ function renderSettings(){
       <input type="file" id="restoreFile" accept=".zip" style="display:none">
     </div>
     <div class="hint mt">
-      · 全量导出＝每个公司一个 Excel（公司名_日期_日记账.xlsx）：首页「目录」是公司信息概览＋各账户余额（点账户名跳转），<b>想导出哪几个工作表就勾哪几个账户页/定期存款页，目录会自动只列已导出的账户</b>；选多家公司时打包为 zip；<b>日期可整体选年月/季度，也可给某个账户单独设期间</b>
+      · 全量导出＝每个公司一个 Excel（公司名_日期_日记账.xlsx）：首页「目录」是公司信息概览＋各账户余额（点账户名跳到该账户所在列），<b>账页把该公司勾选的账户横向并排在一页</b>（月/日/摘要 + 每个账户一组「借方/贷方/余额」，期初余额作首行、余额逐行累计）；<b>想导出哪几个账户/定期存款页就勾哪些，目录会自动只列已导出的账户</b>；选多家公司时打包为 zip；<b>日期可整体选年月/季度</b>
     </div>
     <div class="hint mt" style="line-height:1.9">
       · 数据全部保存在本机系统文件夹内：data/journal.db（数据库）与 data/uploads/（凭证附件）<br>
@@ -2977,7 +2995,7 @@ function renderSettings(){
   mountAgentCfg();
 }
 
-/* ---------- 全量导出（每个公司一个 Excel，含目录 + 每账户一页） ---------- */
+/* ---------- 全量导出（每个公司一个 Excel，含目录 + 整家公司一页横向并排） ---------- */
 /* 期间选项：整年 / 四个季度 / 12 个月，选一下就定死整段，不用填起止 */
 const MX_PERIODS = [
   ['Y', '全年（1–12 月）'],
@@ -3251,7 +3269,7 @@ function mxPaint(){
   const el = $('#mxCount');
   if(el){
     el.textContent = nComp
-      ? `已选 ${nComp} 家公司 · ${nAcc} 个账户页${nDep?` · ${nDep} 个定期存款页`:''}`
+      ? `已选 ${nComp} 家公司 · ${nAcc} 个账户${nDep?` · ${nDep} 个定期存款页`:''}`
         + (nComp>1 ? '（打包为 zip）' : '（直接下载 xlsx）')
       : '请至少勾选一个工作表';
   }
@@ -4602,6 +4620,7 @@ function agentOpen(){
   dock.classList.add('open');
   dock.setAttribute('aria-hidden', 'false');
   document.body.classList.add('agent-open');
+  jrRelayoutForAgent();
   $('#navAgent')?.classList.add('active');
   try{ localStorage.setItem('journal_agent_open', '1'); }catch(e){}
   agentPaint();
@@ -4610,6 +4629,18 @@ function agentOpen(){
   agentRelayout();
 }
 /* 抽屉宽度变化后让主区域重算：图表按新宽度重画，表格列不再被挤住 */
+/* 抽屉开合会改日记账的列结构（窄屏把标签/备注折进摘要、宽屏再展开），重绘一次并保住滚动位置 */
+function jrRelayoutForAgent(){
+  if(S.view !== 'journal') return;
+  const w = document.querySelector('.tbl-wrap');
+  const st = w ? w.scrollTop : 0;
+  try{
+    renderJournal().then(()=>{
+      const w2 = document.querySelector('.tbl-wrap');
+      if(w2) w2.scrollTop = st;
+    });
+  }catch(e){}
+}
 function agentRelayout(){
   setTimeout(()=>{ try{ window.dispatchEvent(new Event('resize')); }catch(e){} }, 260);
 }
@@ -4622,6 +4653,7 @@ function agentClose(){
   agentRelayout();
   dock.setAttribute('aria-hidden', 'true');
   document.body.classList.remove('agent-open');
+  jrRelayoutForAgent();
   $('#navAgent')?.classList.remove('active');
   try{ localStorage.setItem('journal_agent_open', '0'); }catch(e){}
 }

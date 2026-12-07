@@ -2509,6 +2509,380 @@ def export_excel():
 
         return r, header_row
 
+    # ---------- 横向多账户并排账页（交接口径） ----------
+    # 版式：标题 → 说明 → 四行表头（年度/摘要/账号 + 月·日 + 借贷余）→ 期初余额 → 流水 → 本期合计
+    # 与旧「一账户一页纵向 9 列」并存：write_account_block 保留作回退
+    ACC_MONEY = '#,##0.00_);[Red](#,##0.00)'
+    _thin2 = Side(style='thin', color='C9D3E0')
+    _grid2 = Border(left=_thin2, right=_thin2, top=_thin2, bottom=_thin2)
+    _hdr_bg2 = PatternFill('solid', fgColor='1F4E79')
+    _open_bg2 = PatternFill('solid', fgColor='FFF2CC')
+    _tot_bg2 = PatternFill('solid', fgColor='EAF1F8')
+    _yr_bg2 = PatternFill('solid', fgColor='F1F5F9')
+
+    def write_multi_account_block(ws, start_row, accs, rng=None):
+        """一页横向铺开多个账户：月|日|摘要 + n×(借方|贷方|余额) [+ 备注]
+        余额列逐行累计公式；期初余额作为第一条数据行。
+        返回 (next_row, header_row, first_data_row, acc_col_map)
+        """
+        frm_, to_ = rng if rng is not None else (G_FROM, G_TO)
+        qq = q.lower()
+        cross_year = bool(frm_ and to_ and frm_[:4] != to_[:4])
+        ws.sheet_view.showGridLines = False
+
+        # 每个账户：期初、真实余额序列、全部流水
+        per = {}
+        all_ids = []
+        for a in accs:
+            rows = db.execute('SELECT * FROM entries WHERE account_id=? '
+                              'ORDER BY date, id', (a['id'],)).fetchall()
+            bal = a['opening']
+            for e in rows:
+                if frm_ and e['date'] < frm_ and not e['pending']:
+                    bal += e['debit'] - e['credit']
+            run = round(bal, 2)
+            true_bal = {}
+            for e in rows:
+                if frm_ and e['date'] < frm_:
+                    continue
+                if to_ and e['date'] > to_:
+                    continue
+                if not e['pending']:
+                    run += e['debit'] - e['credit']
+                true_bal[e['id']] = round(run, 2)
+            per[a['id']] = {'open': round(bal, 2), 'rows': rows, 'true': true_bal}
+            all_ids += [e['id'] for e in rows]
+
+        tag_all = entry_tags_map(db, all_ids) if tag_id else {}
+        items_map = entry_items_map(db, all_ids)
+
+        def _vis(e):
+            if tag_id and tag_id not in [t['id'] for t in tag_all.get(e['id'], [])]:
+                return False
+            if qq:
+                hay = ''.join(str(e[k] or '') for k in
+                              ('description', 'check_no', 'party', 'project'))
+                for it in (items_map.get(e['id']) or []):
+                    hay += str(it['description'] or '') + str(it['party'] or '')
+                if qq not in hay.lower():
+                    return False
+            return True
+
+        def _expand(e):
+            its = items_map.get(e['id']) or []
+            return its if len(its) >= 2 else [None]
+
+        # 按日期聚合：date -> [(acc, entry)]，同一天内按账户顺序
+        day = {}
+        for a in accs:
+            for e in per[a['id']]['rows']:
+                if frm_ and e['date'] < frm_:
+                    continue
+                if to_ and e['date'] > to_:
+                    continue
+                if e['pending']:          # 未兑现 / 未到账不导出
+                    continue
+                if not _vis(e):
+                    continue
+                day.setdefault(e['date'], []).append((a, e))
+
+        # 是否有票号 / 标签 / 备注需要单独成列
+        has_extra = False
+        for lst in day.values():
+            for a, e in lst:
+                if e['check_no'] or e['note'] or tag_all.get(e['id']):
+                    has_extra = True
+                    break
+            if has_extra:
+                break
+
+        # 列位：A 月 / B 日 / C 摘要 | 每账户 借·贷·余 | 备注
+        acc_col = {}
+        _c = 4
+        for a in accs:
+            acc_col[a['id']] = (_c, _c + 1, _c + 2)
+            _c += 3
+        c_mon, c_day, c_desc = 1, 2, 3
+        c_note = _c if has_extra else None
+        ncol = _c if has_extra else _c - 1
+
+        r = start_row
+        comp = accs[0]['company_name']
+        banks = []
+        for a in accs:
+            b = a['bank'] or ('现金库' if (a['kind'] or 'bank') == 'cash' else '')
+            if b and b not in banks:
+                banks.append(b)
+
+        # ---------- 标题
+        title = f'户名：{comp}'
+        if banks:
+            title += '　　开户银行：' + '、'.join(banks)
+        ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=ncol)
+        tc = ws.cell(r, 1, title)
+        tc.font = Font(bold=True, size=16, color='1F4E79')
+        tc.alignment = Alignment(horizontal='center', vertical='center',
+                                 wrap_text=True)
+        ws.row_dimensions[r].height = 38
+        r += 1
+
+        # ---------- 说明行
+        info = (f'日期范围：{frm_ or "全部"} ~ {to_ or "全部"}　　'
+                f'导出时间：{datetime.now():%Y-%m-%d %H:%M}　　'
+                f'余额口径：只含银行已入账流水（未兑现 / 未到账不导出）')
+        if tag_id or q:
+            info += (f'　　※ 已按{"标签" if tag_id else "关键词"}筛选，'
+                     f'余额含未显示流水')
+        ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=ncol)
+        ic = ws.cell(r, 1, info)
+        ic.font = Font(size=9, color='64748B')
+        ic.alignment = Alignment(horizontal='right', vertical='center')
+        ws.row_dimensions[r].height = 18
+        r += 1
+
+        # ---------- 四行表头：年度 / 摘要+账号 / 月·日 / 借贷余
+        hr = r
+        yr = (frm_[:4] if frm_ else (to_[:4] if to_ else ''))
+        if cross_year:
+            yr = f'{frm_[:4]}-{to_[:4]}'
+        elif not yr:
+            yr = str(date.today().year)
+
+        # 先合并（合并会重建单元格，样式必须放到合并之后刷，否则会丢填充和边框）
+        ws.merge_cells(start_row=hr, start_column=1, end_row=hr, end_column=2)
+        ws.merge_cells(start_row=hr, start_column=3, end_row=hr + 3, end_column=3)
+        ws.merge_cells(start_row=hr + 1, start_column=1, end_row=hr + 3, end_column=1)
+        ws.merge_cells(start_row=hr + 1, start_column=2, end_row=hr + 3, end_column=2)
+        for a in accs:
+            d_, e_, f_ = acc_col[a['id']]
+            ws.merge_cells(start_row=hr, start_column=d_, end_row=hr + 1, end_column=f_)
+            for cc in (d_, e_, f_):
+                ws.merge_cells(start_row=hr + 2, start_column=cc,
+                               end_row=hr + 3, end_column=cc)
+        if c_note:
+            ws.merge_cells(start_row=hr, start_column=c_note,
+                           end_row=hr + 3, end_column=c_note)
+
+        for rr in range(hr, hr + 4):
+            for cc in range(1, ncol + 1):
+                cell = ws.cell(rr, cc)
+                cell.border = _grid2
+                cell.fill = _hdr_bg2
+
+        def _hcell(rr, cc, val):
+            c = ws.cell(rr, cc, val)
+            c.font = Font(bold=True, size=10, color='FFFFFF')
+            c.alignment = Alignment(horizontal='center', vertical='center',
+                                    wrap_text=True)
+            return c
+
+        _hcell(hr, 1, yr)
+        _hcell(hr, 3, '摘要')
+        _hcell(hr + 1, 1, '月')
+        _hcell(hr + 1, 2, '日')
+        for a in accs:
+            d_, e_, f_ = acc_col[a['id']]
+            lab = (f'账号：{a["account_no"]}' if a['account_no'] else a['name'])
+            lab += f'（{a["currency"]}'
+            if a['bank']:
+                lab += '·' + a['bank']
+            lab += '）'
+            _hcell(hr, d_, lab)
+            for cc, nm in ((d_, '借方'), (e_, '贷方'), (f_, '余额')):
+                _hcell(hr + 2, cc, nm)
+        if c_note:
+            _hcell(hr, c_note, '备注')
+        ws.row_dimensions[hr].height = 26
+        ws.row_dimensions[hr + 1].height = 16
+        ws.row_dimensions[hr + 2].height = 16
+        ws.row_dimensions[hr + 3].height = 8
+        r = hr + 4
+
+        # ---------- 期初余额行
+        open_row = r
+        for cc in range(1, ncol + 1):
+            cell = ws.cell(r, cc)
+            cell.border = _grid2
+            cell.fill = _open_bg2
+            cell.font = Font(bold=True, size=10, color='7F6000')
+        oc = ws.cell(r, c_desc, '期初余额')
+        oc.alignment = Alignment(horizontal='center', vertical='center')
+        for a in accs:
+            f_ = acc_col[a['id']][2]
+            cell = ws.cell(r, f_, per[a['id']]['open'])
+            cell.number_format = ACC_MONEY
+            cell.font = Font(bold=True, size=10, color='7F6000')
+            cell.alignment = right
+        ws.row_dimensions[r].height = 20
+        r += 1
+        data_start = r
+
+        # 余额游标：每个账户独立累计，指向上一行余额格
+        st = {}
+        for a in accs:
+            f_ = acc_col[a['id']][2]
+            st[a['id']] = {'ref': f'${get_column_letter(f_)}${open_row}',
+                           'true': per[a['id']]['open']}
+
+        def _desc_of(e, item=None):
+            if item is not None:
+                d = item['description'] or e['description'] or ''
+                p = item['party'] or e['party'] or ''
+            else:
+                d = e['description'] or ''
+                p = e['party'] or ''
+            if p and p not in d:
+                d = (d + '｜' + p) if d else p
+            if e['project'] and e['project'] not in d:
+                d = (d + '｜项目：' + e['project']) if d else '项目：' + e['project']
+            return d
+
+        def _note_of(e):
+            bits = []
+            if e['check_no']:
+                bits.append('票号 ' + str(e['check_no']))
+            tgs = '、'.join(t['name'] for t in tag_all.get(e['id'], []))
+            if tgs:
+                bits.append('标签 ' + tgs)
+            if e['note']:
+                bits.append(str(e['note']))
+            return '；'.join(bits)
+
+        cur_year = None
+        for dkey in sorted(day.keys()):
+            y = dkey[:4]
+            if cross_year and cur_year is not None and y != cur_year:
+                ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=ncol)
+                yc = ws.cell(r, 1, f'{y} 年')
+                yc.font = Font(bold=True, size=10, color='475569')
+                yc.alignment = Alignment(horizontal='left', vertical='center')
+                for cc in range(1, ncol + 1):
+                    ws.cell(r, cc).border = _grid2
+                    ws.cell(r, cc).fill = _yr_bg2
+                ws.row_dimensions[r].height = 18
+                r += 1
+            cur_year = y
+            mon = int(dkey[5:7])
+            dayn = int(dkey[8:10])
+
+            for a, e in day[dkey]:
+                parts = _expand(e)
+                for i, it in enumerate(parts):
+                    last = (i == len(parts) - 1)
+                    if it is not None:
+                        debit = it['amount'] if e['debit'] else 0
+                        credit = it['amount'] if not e['debit'] else 0
+                    else:
+                        debit, credit = e['debit'], e['credit']
+                    desc = _desc_of(e, it)
+                    if it is not None and len(parts) > 1:
+                        mark = ('①②③④⑤⑥⑦⑧⑨⑩'[i] if i < 10 else f'({i + 1})')
+                        desc = f'{mark} {desc}'
+                    note = _note_of(e) if last else ''
+
+                    for cc in range(1, ncol + 1):
+                        cell = ws.cell(r, cc)
+                        cell.border = _grid2
+                        cell.font = Font(size=10)
+                    ws.cell(r, c_mon, mon).alignment = ctr
+                    ws.cell(r, c_day, dayn).alignment = ctr
+                    dc = ws.cell(r, c_desc, desc or None)
+                    dc.alignment = Alignment(horizontal='left', vertical='center',
+                                             wrap_text=True)
+
+                    d_, e_, f_ = acc_col[a['id']]
+                    Ld, Le = get_column_letter(d_), get_column_letter(e_)
+                    if debit:
+                        cd = ws.cell(r, d_, round(debit, 2))
+                        cd.number_format = ACC_MONEY
+                        cd.alignment = right
+                    if credit:
+                        ce = ws.cell(r, e_, round(credit, 2))
+                        ce.number_format = ACC_MONEY
+                        ce.alignment = right
+
+                    s = st[a['id']]
+                    if last:
+                        cur = per[a['id']]['true'].get(e['id'], s['true'])
+                        adj = round(cur - s['true'] - (e['debit'] - e['credit']), 2)
+                        fml = (f'={s["ref"]}+{adj}+{Ld}{r}-{Le}{r}'
+                               if abs(adj) > 0.004
+                               else f'={s["ref"]}+{Ld}{r}-{Le}{r}')
+                        s['true'] = cur
+                    else:
+                        fml = f'={s["ref"]}+{Ld}{r}-{Le}{r}'
+
+                    # 所有账户余额列都要逐行推进：未发生＝上一行余额
+                    for a2 in accs:
+                        f2 = acc_col[a2['id']][2]
+                        Lf2 = get_column_letter(f2)
+                        s2 = st[a2['id']]
+                        cell = ws.cell(r, f2,
+                                       fml if a2['id'] == a['id']
+                                       else f'={s2["ref"]}')
+                        cell.number_format = ACC_MONEY
+                        cell.alignment = right
+                        s2['ref'] = f'${Lf2}${r}'
+
+                    if c_note:
+                        nc = ws.cell(r, c_note, note or None)
+                        nc.alignment = Alignment(horizontal='left', vertical='center',
+                                                 wrap_text=True)
+
+                    need = sum(2 if ord(ch) > 127 else 1 for ch in str(desc or ''))
+                    lines = max(1, -(-need // 40))
+                    ws.row_dimensions[r].height = 22 if lines <= 1 else min(15 * lines + 4, 70)
+                    r += 1
+
+        # ---------- 本期合计
+        if r > data_start:
+            tot = r
+            for cc in range(1, ncol + 1):
+                cell = ws.cell(tot, cc)
+                cell.border = _grid2
+                cell.fill = _tot_bg2
+                cell.font = Font(bold=True, size=10, color='1F4E79')
+            tc2 = ws.cell(tot, c_desc, '本期合计')
+            tc2.alignment = Alignment(horizontal='center', vertical='center')
+            for a in accs:
+                d_, e_, f_ = acc_col[a['id']]
+                Ld, Le, Lf = (get_column_letter(d_), get_column_letter(e_),
+                              get_column_letter(f_))
+                cd = ws.cell(tot, d_, f'=SUM({Ld}{data_start}:{Ld}{r - 1})')
+                ce = ws.cell(tot, e_, f'=SUM({Le}{data_start}:{Le}{r - 1})')
+                cf = ws.cell(tot, f_, f'={Lf}{r - 1}')
+                for cell in (cd, ce, cf):
+                    cell.number_format = ACC_MONEY
+                    cell.alignment = right
+            ws.row_dimensions[tot].height = 22
+            r += 1
+
+        # ---------- 列宽 / 冻结 / 打印
+        ws.column_dimensions['A'].width = 5.5
+        ws.column_dimensions['B'].width = 5.5
+        ws.column_dimensions['C'].width = 44
+        for a in accs:
+            d_, e_, f_ = acc_col[a['id']]
+            ws.column_dimensions[get_column_letter(d_)].width = 15
+            ws.column_dimensions[get_column_letter(e_)].width = 15
+            ws.column_dimensions[get_column_letter(f_)].width = 17
+        if c_note:
+            ws.column_dimensions[get_column_letter(c_note)].width = 26
+
+        ws.freeze_panes = f'D{hr + 4}'
+        ws.page_setup.orientation = 'landscape'
+        ws.page_setup.paperSize = (ws.PAPERSIZE_A3 if ncol > 11
+                                   else ws.PAPERSIZE_A4)
+        ws.page_setup.fitToWidth = 1
+        ws.page_setup.fitToHeight = 0
+        ws.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
+        try:
+            ws.print_title_rows = f'{hr}:{hr + 3}'
+        except Exception:
+            pass
+
+        return r, hr, data_start, acc_col
+
     def finish_journal_ws(ws, first_header):
         for i, w in enumerate([13, 20, 46, 24, 17, 17, 17, 26, 15], 1):
             ws.column_dimensions[get_column_letter(i)].width = w
@@ -2522,14 +2896,7 @@ def export_excel():
     def write_journal_sheet(accs):
         ws = wb.active
         ws.title = '银行流水'
-        r = 1
-        first_header = None
-        for acc in accs:
-            r, hdr = write_account_block(ws, r, acc)
-            if first_header is None:
-                first_header = hdr
-            r += 2
-        finish_journal_ws(ws, first_header)
+        write_multi_account_block(ws, 1, accs)
 
     def to_date(s):
         try:
@@ -2854,9 +3221,19 @@ def export_excel():
                                        display=str(cell.value or ''))
             cell.font = link_font
 
-        # 先分配账户 sheet 名（目录里要写超链接）
-        names = [safe_sheet_name(f'{i:02d} {a["name"]}', used)
-                 for i, a in enumerate(accs, 1)]
+        # 分组：设了单独期间的账户各自一页，其余账户并排一页（横向）
+        _custom_accs = [a for a in accs if acc_rng(a) != (frm, to)]
+        _main_accs = [a for a in accs if acc_rng(a) == (frm, to)]
+        groups = []
+        if _main_accs:
+            groups.append((safe_sheet_name('日记账', used), _main_accs, (frm, to)))
+        for _a in _custom_accs:
+            groups.append((safe_sheet_name(_a['name'], used), [_a], acc_rng(_a)))
+        # 每个账户落在哪一页的哪一列（目录跳转用）
+        page_of = {}
+        for _sn, _glist, _grng in groups:
+            for _i, _a in enumerate(_glist):
+                page_of[_a['id']] = (_sn, 4 + 3 * _i)
 
         # ---------- 抬头
         r = 1
@@ -2927,8 +3304,10 @@ def export_excel():
             if is_custom:
                 pc.font = custom_font
                 pc.fill = PatternFill('solid', fgColor='FEF3C7')
+            _psn, _pcol = page_of[a['id']]
             for c in (2, 9):
-                set_internal_link(ws.cell(rr, c), names[i - 1])
+                set_internal_link(ws.cell(rr, c), _psn,
+                                  f'{get_column_letter(_pcol)}3')
             bc = ws.cell(rr, 6)
             bc.font = bal_font
             bc.fill = bal_fill
@@ -2991,11 +3370,10 @@ def export_excel():
         ws.page_setup.fitToHeight = 0
         ws.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
 
-        # ---------- 每个账户一个工作表
-        for a, sn in zip(accs, names):
-            sh = wb.create_sheet(sn)
-            _r, hdr = write_account_block(sh, 1, a, *acc_rng(a))
-            finish_journal_ws(sh, hdr)
+        # ---------- 账页：账户横向并排（单独期间的账户独立成页）
+        for _sn, _glist, _grng in groups:
+            sh = wb.create_sheet(_sn)
+            write_multi_account_block(sh, 1, _glist, _grng)
 
         if incl_dep:
             write_deposits_sheet(cp['id'])

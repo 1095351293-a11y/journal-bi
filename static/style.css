@@ -322,7 +322,7 @@ body.agent-open .grid-cards{grid-template-columns:repeat(auto-fill,minmax(240px,
 body.agent-open #globalSearch{width:clamp(140px,20vw,340px)}
 body.agent-open #topbar{padding:14px 16px;gap:10px}
 body.agent-open #content{padding:18px 16px}
-body.agent-open .tbl{min-width:640px}
+body.agent-open .tbl{min-width:0}
 .agent-mask{display:none}
 body.agent-resizing .agent-dock,body.agent-resizing #main{transition:none}
 body.agent-resizing{cursor:col-resize;user-select:none}
@@ -1302,12 +1302,25 @@ body.agent-full #modalOverlay{padding-right:16px}
 body.agent-resizing iframe{pointer-events:none}
 body.agent-resizing #agentGrip{cursor:col-resize}
 
-/* 打开 Agent 主区变窄：一列都不收 —— 标签/备注/凭证/状态都是对账时要看的，
-   收掉反而让人以为数据丢了。放不下就横向滚，滚动条常显、颜色加深。
-   操作列不再 sticky：它在溢出时会压住余额列（只露出半个数字），比滚动更糟。 */
+/* 打开 Agent 主区变窄：表格进「窄屏模式」——标签/备注/凭证/状态/单据号不再单独占列，
+   折进摘要格下方（见 app.js jrInlineMeta），6 列就能在一屏里放完，不用左右拖。
+   宽屏仍是 11 列原样，两套结构分开渲染，colspan 不会错位。 */
 body.agent-open #jrTable{min-width:0}
-body.agent-open #jrTable th,body.agent-open #jrTable td{padding-left:6px;padding-right:6px}
-body.agent-open #jrTable .desc-cell{max-width:170px}
+body.agent-open #jrTable th,body.agent-open #jrTable td{padding-left:5px;padding-right:5px}
+body.agent-open #jrTable .desc-cell{max-width:170px;white-space:normal;word-break:break-word}
+body.agent-open #jrTable td.num{white-space:nowrap}
+/* 段头/合计行的长文案在窄屏要能折行，否则它们把「日期+摘要」两列顶宽、表格又溢出 */
+body.agent-open #jrTable .sum-row td,body.agent-open #jrTable .group-row td,body.agent-open #jrTable .open-row td{white-space:normal}
+body.agent-open #jrTable .sum-row .muted.small{display:none}
+body.agent-open #jrTable td.jr-ops .btn{padding:2px 5px;font-size:11px;line-height:16px}
+body.agent-open #jrTable td.jr-ops .btn + .btn{margin-left:2px}
+/* 折进摘要下方的那一行：单号 / 标签 / 状态 / 凭证 / 备注 */
+.jr-inline{margin-top:5px;display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;line-height:1.55}
+.jr-inline .jri-no{font-size:11px;color:var(--muted);background:#f1f5f9;border-radius:5px;padding:0 5px;white-space:nowrap}
+.jr-inline .tagchip{font-size:11px;padding:0 6px}
+.jr-inline .badge{font-size:10px;padding:0 5px}
+.jr-inline .attach-btn{padding:0 5px;font-size:11px;line-height:18px;height:18px;display:inline-flex;align-items:center;gap:2px;white-space:nowrap;flex:0 0 auto}
+.jr-inline .jri-note{flex-basis:100%;font-size:12px;color:var(--muted);white-space:normal;word-break:break-word}
 /* 横向滚时让滚动条看得见，别让人以为内容被挡住了 */
 .tbl-wrap{scrollbar-width:thin;scrollbar-color:#94a3b8 transparent}
 .tbl-wrap::-webkit-scrollbar{height:10px;width:10px}
