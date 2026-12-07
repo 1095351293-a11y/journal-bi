@@ -1354,6 +1354,38 @@ async function renderJournal(){
   $('#jrQ').addEventListener('input', debounce(e=>{
     S.jr.q = e.target.value; viewStateSave(); renderJournalKeepFocus();
   }, 300));
+  try{ jrFitTable(); }catch(_){}
+}
+
+/* Agent 抽屉打开 → 主区变窄 → 按容器实测宽度重排日记账表格。
+   目标：日期/摘要/收入/支出/余额/操作 六列全在视野里，不再横向溢出被裁在面板边上；
+   关掉抽屉把内联宽全部清掉，回到自然布局。 */
+function jrFitTable(){
+  const t = document.querySelector('#jrTable');
+  if(!t) return;
+  const ths = [...t.querySelectorAll('thead th')];
+  if(!ths.length) return;
+  const clear = ()=>{
+    t.style.tableLayout = ''; t.style.width = '';
+    ths.forEach(th=>{ th.style.width = ''; });
+  };
+  if(!document.body.classList.contains('agent-open')){ clear(); return; }
+  const wrap = t.parentElement;
+  const avail = Math.max(360, (wrap ? wrap.clientWidth : 0) - 2);
+  /* 除摘要外各列给定宽：chk / 日期 / 单据号 / 收入 / 支出 / 余额 / 操作 */
+  const FIX = { 1:26, 2:74, 3:84, 5:86, 6:86, 7:96, 11:64 };
+  let used = 0;
+  ths.forEach((th, i)=>{
+    const k = i + 1;
+    if(getComputedStyle(th).display === 'none'){ th.style.width = '0px'; return; }
+    if(k === 4) return;                       /* 摘要在下面单独算 */
+    const w = FIX[k];
+    if(w){ th.style.width = w + 'px'; used += w; }
+  });
+  const descW = Math.max(110, avail - used);
+  ths[3].style.width = descW + 'px';
+  t.style.tableLayout = 'fixed';
+  t.style.width = avail + 'px';
 }
 
 function journalRow(e, sec){
@@ -4540,8 +4572,10 @@ function agentWidth(){
   const vw = window.innerWidth;
   /* 点了「窄/宽」就按档位走；只有自己拖过（custom）才用拖出来的宽度 */
   if(agentSizeMode === 'narrow' || agentSizeMode === 'wide'){
-    const maxW = Math.max(300, vw - 420);
-    return Math.max(300, Math.min(AGENT_SIZES[agentSizeMode], maxW));
+    /* 窄屏窗口下把「窄」档再收 40px：1366 以下主区本来就吃紧，表格少一列就看不到余额 */
+    const want = agentSizeMode === 'narrow' && vw <= 1360 ? 340 : AGENT_SIZES[agentSizeMode];
+    const maxW = Math.max(300, vw - 440);
+    return Math.max(300, Math.min(want, maxW));
   }
   // 默认宽度随窗口收缩：宽屏 400，中等 360，较窄 320
   const base = (saved >= 300 && saved <= 900) ? saved
@@ -5003,6 +5037,7 @@ async function initAgentDock(){
   window.addEventListener('resize', ()=>{
     if(agentIsNarrow()) agentApplyWidth(window.innerWidth);
     else if($('#agentDock')?.classList.contains('open')) agentApplyWidth(agentWidth());
+    try{ jrFitTable(); }catch(e){}
   });
 
   agentPaint();
@@ -6233,7 +6268,7 @@ async function renderPrint(){
     </aside>
 
     <div class="jbp-main">
-      <iframe id="jbpFrame" class="jbp-frame" src="/print/editor.html?v=2.25.1" title="票据打印编辑器"></iframe>
+      <iframe id="jbpFrame" class="jbp-frame" src="/print/editor.html?v=2.25.2" title="票据打印编辑器"></iframe>
     </div>
   </div>`;
 
