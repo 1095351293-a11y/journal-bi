@@ -1263,6 +1263,7 @@ async function renderJournal(){
     return [...m.entries()];
   };
   const nar = jrNarrow();
+  jrNarState = nar;
   const bookedHTML = groupMode
     ? byMonth(bookedRows).map(([mo,list])=>{
         const mIn = list.reduce((s,e)=>s+e.debit,0);
@@ -1368,7 +1369,8 @@ async function renderJournal(){
    一列都不收：标签/备注/凭证/状态在对账时要看，收掉反而像数据丢了。 */
 function jrScrollHint(wrap){
   if(!wrap) return;
-  const more = wrap.scrollWidth - wrap.clientWidth - wrap.scrollLeft > 2;
+  /* 只差几像素（表格边框/取整）不算溢出，别为 5px 弹一行提示 */
+  const more = wrap.scrollWidth - wrap.clientWidth - wrap.scrollLeft > 12;
   wrap.classList.toggle('overflow-r', more);
   /* 现代 Edge 用悬浮滚动条，不动就不显示 → 放一行明示，省得以为列丢了 */
   const tip = document.querySelector('#jrScrollTip');
@@ -1386,7 +1388,11 @@ function jrFitWrap(wrap){
 /* 抽屉打开 = 表格进「窄屏模式」：标签/备注/凭证/状态/单据号不再单独占列，
    而是折进摘要格下方（jrInlineMeta）。这样 6 列就能在 600px 里放完，不用左右拖。
    关掉抽屉回到 11 列宽屏结构。两套结构分开渲染，colspan 才不会错位。 */
-function jrNarrow(){ return document.body.classList.contains('agent-open'); }
+let jrNarState = null;   /* 当前渲染用的是不是窄屏折叠结构，窗口跨过断点时好重绘 */
+function jrNarrow(){
+  /* 抽屉打开且窗口不够宽才折叠；1500 以上 11 列本来就放得下，不必牺牲独立列 */
+  return document.body.classList.contains('agent-open') && window.innerWidth < 1440;
+}
 function jrInlineMeta(e){
   const bits = [];
   if(e.check_no) bits.push(`<span class="jri-no" title="单据号">🧾 ${esc(e.check_no)}</span>`);
@@ -1406,6 +1412,7 @@ function journalRow(e, sec){
   const open = combo && jrOpenItems.has(e.id);
   const picked = jrSelected.has(e.id);
   const nar = jrNarrow();
+  const meta = nar ? jrInlineMeta(e) : '';
   const chkCell = jrSelectMode
     ? `<input type="checkbox" data-change="jr-pick" data-id="${e.id}" ${picked?'checked':''} onclick="event.stopPropagation()">`
     : (e.pending?`<input type="checkbox" data-change="jr-pend-check" data-id="${e.id}" onclick="event.stopPropagation()">`:'');
@@ -1414,7 +1421,7 @@ function journalRow(e, sec){
       <td class="chk-cell">${chkCell}</td>
       <td style="white-space:nowrap">${esc(e.date)}${outOfRange?'<span class="cur-chip" title="不在上方所选日期范围内">非本期</span>':''}</td>
       ${nar?'':`<td class="jr-no" style="white-space:nowrap">${esc(e.check_no)}</td>`}
-      <td class="desc-cell">${esc(e.description)}${e.transfer_id?`<span class="item-badge tr-badge" title="资金调拨${e.transfer_peer?'，与流水 #'+e.transfer_peer+' 成对记账':'（调出到集团外部）'}">🔄 调拨</span>`:''}${combo?`<span class="item-badge" data-action="entry-items" data-id="${e.id}" title="这笔是多笔合记，点开看小明细">${open?'▾':'▸'} 🧩 ${nItem} 笔</span>`:''}${e.party?`<div class="party">对方：${esc(e.party)}</div>`:''}${e.project?`<div class="party">项目：${esc(e.project)}</div>`:''}${nar?`<div class="jr-inline">${jrInlineMeta(e)}</div>`:''}</td>
+      <td class="desc-cell">${esc(e.description)}${e.transfer_id?`<span class="item-badge tr-badge" title="资金调拨${e.transfer_peer?'，与流水 #'+e.transfer_peer+' 成对记账':'（调出到集团外部）'}">🔄 调拨</span>`:''}${combo?`<span class="item-badge" data-action="entry-items" data-id="${e.id}" title="这笔是多笔合记，点开看小明细">${open?'▾':'▸'} 🧩 ${nItem} 笔</span>`:''}${e.party?`<div class="party">对方：${esc(e.party)}</div>`:''}${e.project?`<div class="party">项目：${esc(e.project)}</div>`:''}${meta?`<div class="jr-inline">${meta}</div>`:''}</td>
       <td class="num green">${e.debit?fmt(e.debit):''}</td>
       <td class="num red">${e.credit?fmt(e.credit):''}</td>
       <td class="num">${e.pending?'<span class="muted">—</span>':fmt(e._bbal)}</td>
@@ -5065,6 +5072,8 @@ async function initAgentDock(){
     try{
       const w = document.querySelector('.tbl-wrap');
       jrFitWrap(w); jrScrollHint(w);
+      /* 窗口跨过折叠断点（1440）时换结构，否则列会错位 */
+      if(S.view === 'journal' && jrNarState !== null && jrNarState !== jrNarrow()) jrRelayoutForAgent();
     }catch(e){}
   });
 
