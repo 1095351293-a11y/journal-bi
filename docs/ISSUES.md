@@ -1117,3 +1117,37 @@
 窄→`--agent-w 400`、宽→560、整屏→抽屉 1500px 且主区 `margin-right:0`；Esc 收起；
 刷新后不自动弹出；打印页 120 条候选各有 🤖，点击后只开抽屉不填票面；控制台无报错。
 **提交**：本次
+
+---
+
+## 2026-12-07 拖动要再点一下才结束 + 打开 Agent 后表格被截断
+
+**现象**
+1. 拖 Agent 面板左边缘调宽，鼠标松开后还在跟着走，得再点一次左键才停。
+2. 打开 Agent 后主区变窄，日记账表格右侧的余额/标签/凭证/状态/操作列被切在面板边上，
+   看起来像被面板「挡住」，也没有明显可横向滚动的迹象。
+
+**原因**
+1. 拖动用的是 `mousedown` + 监听 `window` 的 `mousemove/mouseup`。票据打印页右边是 iframe（票面预览），
+   拖到左边缘会移进 iframe 上方，**iframe 把 mouseup 吞了**，父窗口收不到 → `dragging` 一直是 true、
+   `body.agent-resizing` 也没摘掉，表现就是「松手还在拖」。
+2. 日记账表格自然宽度 1001px（11 列），1366 屏开 Agent 后容器只剩 716px，`.tbl{min-width:640px}` 只是下限，
+   实际靠 `.tbl-wrap` 横向滚动；滚动条在表格底部、颜色又浅，人根本看不出还有列。
+
+**解决**
+1. 拖动改 **pointer 事件 + `grip.setPointerCapture(pointerId)`**：指针被捕获到 grip，跨 iframe、出窗口都还能收到
+   `pointerup`/`pointercancel`；再加 `window pointerup`、`window blur`、`visibilitychange` 三处兜底收尾。
+   同时 `body.agent-resizing iframe{pointer-events:none}`，拖动期间 iframe 不再抢事件。
+2. **主区变窄时自适应收列**，而不是让人横向拖：
+   - 三个次要列（标签 / 凭证 / 状态）加 `jr-opt`，打开 Agent 即 `display:none`；
+   - 视口 <1440 时连「单据号」也收起（`jr-no`）；
+   - 单元格内边距 6px、摘要列 165px，1366 屏实测表格 716px = 容器 716px，**不用横向滚**；
+   - 操作列（🤖/删除）`position:sticky;right:0`，万一还要滚也不会被滚走；
+   - `.tbl-wrap` 滚动条改为常显细条（`scrollbar-width:thin` + 自定义 thumb）。
+   关掉 Agent 后各列自动恢复（实测 11 列 → 开 7 列 → 关回 11 列）。
+
+**涉及**：`static/app.js`、`static/style.css`、`static/index.html`（2.25.1）
+**验证**：Edge headless——拖到 iframe 上方松手，`--agent-w` 停在 460px、`body.agent-resizing` 已摘除，
+之后移动鼠标宽度不再变；1366 屏开 Agent：表格 716/716 无横向滚动、余额完整显示「511,047.37」、
+🤖 与删除可见；1536 屏表格 886/886；控制台无报错。
+**提交**：本次

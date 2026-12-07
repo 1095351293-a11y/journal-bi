@@ -1296,3 +1296,28 @@ body.agent-full.side-open #main{margin-right:0}
 body.agent-full #modalOverlay{padding-right:16px}
 /* 列表里的「问 AI」小按钮 */
 .jbp-it3 .jbp-ask{margin-left:auto;padding:0 5px;font-size:12px;line-height:18px}
+
+/* ============ 2026-12-07 拖动收尾 + Agent 打开时表格不被截断 ============ */
+/* 拖动时禁止 iframe 抢走指针事件（票面预览是 iframe，鼠标划过就丢 pointerup） */
+body.agent-resizing iframe{pointer-events:none}
+body.agent-resizing #agentGrip{cursor:col-resize}
+
+/* 打开 Agent 主区变窄：日记账收起「标签/凭证/状态」三列，核心列 + 操作列留在视野里；
+   操作列吸附在右边，横向滚动时也不会被滚走 */
+body.agent-open #jrTable .jr-opt{display:none}
+body.agent-open #jrTable{min-width:0}
+body.agent-open #jrTable .jr-ops{position:sticky;right:0;background:var(--card);
+  box-shadow:-8px 0 10px -8px rgba(15,23,42,.25)}
+body.agent-open #jrTable tbody tr:hover .jr-ops{background:#f8fafc}
+/* 真需要横向滚时让滚动条看得见，别让人以为内容被挡住了 */
+.tbl-wrap{scrollbar-width:thin;scrollbar-color:#cbd5e1 transparent}
+.tbl-wrap::-webkit-scrollbar{height:10px;width:10px}
+.tbl-wrap::-webkit-scrollbar-thumb{background:#cbd5e1;border-radius:6px}
+.tbl-wrap::-webkit-scrollbar-track{background:transparent}
+/* 主区变窄时单元格略收紧，1366 这类屏也放得下关键列 */
+body.agent-open #jrTable th,body.agent-open #jrTable td{padding-left:6px;padding-right:6px}
+body.agent-open #jrTable .desc-cell{max-width:165px}
+/* 窄屏（<1440）打开 Agent 时连「单据号」也收起，保证余额列完整显示、不用横向拖 */
+@media (max-width:1439px){
+  body.agent-open #jrTable .jr-no{display:none}
+}

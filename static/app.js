@@ -1310,9 +1310,9 @@ async function renderJournal(){
     <table class="tbl" id="jrTable">
       <thead><tr>
         <th class="chk-cell"></th>
-        <th>日期</th><th>单据号</th><th>摘要</th>
+        <th>日期</th><th class="jr-no">单据号</th><th>摘要</th>
         <th class="num">收入（借方）</th><th class="num">支出（贷方）</th><th class="num">实际余额</th>
-        <th>标签</th><th>凭证</th><th>状态</th><th></th>
+        <th class="jr-opt">标签</th><th class="jr-opt">凭证</th><th class="jr-opt">状态</th><th class="jr-ops"></th>
       </tr></thead>
       <tbody>
       ${openBalBooked!==null?`
@@ -1369,15 +1369,15 @@ function journalRow(e, sec){
     <tr class="${e.pending?'pendrow':''}${combo?' combo-row':''}${picked?' picked-row':''}" data-sec="${sec||(e.pending?'pend':'booked')}" data-action="${jrSelectMode?'jr-pick':'entry-edit'}" data-id="${e.id}">
       <td class="chk-cell">${chkCell}</td>
       <td style="white-space:nowrap">${esc(e.date)}${outOfRange?'<span class="cur-chip" title="不在上方所选日期范围内">非本期</span>':''}</td>
-      <td style="white-space:nowrap">${esc(e.check_no)}</td>
+      <td class="jr-no" style="white-space:nowrap">${esc(e.check_no)}</td>
       <td class="desc-cell">${esc(e.description)}${e.transfer_id?`<span class="item-badge tr-badge" title="资金调拨${e.transfer_peer?'，与流水 #'+e.transfer_peer+' 成对记账':'（调出到集团外部）'}">🔄 调拨</span>`:''}${combo?`<span class="item-badge" data-action="entry-items" data-id="${e.id}" title="这笔是多笔合记，点开看小明细">${open?'▾':'▸'} 🧩 ${nItem} 笔</span>`:''}${e.party?`<div class="party">对方：${esc(e.party)}</div>`:''}${e.project?`<div class="party">项目：${esc(e.project)}</div>`:''}</td>
       <td class="num green">${e.debit?fmt(e.debit):''}</td>
       <td class="num red">${e.credit?fmt(e.credit):''}</td>
       <td class="num">${e.pending?'<span class="muted">—</span>':fmt(e._bbal)}</td>
-      <td style="max-width:220px">${tagChips(e.tags)}${e.note?`<div class="party" style="margin-top:3px">📝 ${esc(e.note)}</div>`:''}</td>
-      <td>${e.attachments.length?`<button class="attach-btn" data-action="entry-att" data-id="${e.id}">📎${e.attachments.length}</button>`:''}</td>
-      <td>${badge(e)}</td>
-      <td style="white-space:nowrap">
+      <td class="jr-opt" style="max-width:220px">${tagChips(e.tags)}${e.note?`<div class="party" style="margin-top:3px">📝 ${esc(e.note)}</div>`:''}</td>
+      <td class="jr-opt">${e.attachments.length?`<button class="attach-btn" data-action="entry-att" data-id="${e.id}">📎${e.attachments.length}</button>`:''}</td>
+      <td class="jr-opt">${badge(e)}</td>
+      <td class="jr-ops" style="white-space:nowrap">
         <button class="btn sm ghost" data-action="agent-ask" title="让 Agent 看看这一笔"
                 data-ctx="${esc(`看看流水 #${e.id}：${e.date} ${e.description || ''}${e.party ? '，对方 ' + e.party : ''}，${e.debit ? '收入 ' + fmt(e.debit) : '支出 ' + fmt(e.credit)}`)}">🤖</button>
         <button class="btn sm danger" data-action="entry-del" data-id="${e.id}"${e.transfer_id?' data-tr="1"':''}>删除</button></td>
@@ -4961,24 +4961,15 @@ async function initAgentDock(){
   // 拖动左边缘调整宽度
   const grip = $('#agentGrip'), dock = $('#agentDock');
   if(grip && dock){
+    /* 2026-12-07 踩过：用 mousedown/mousemove/mouseup + 监听 window，
+       鼠标移到右侧 iframe（票面预览）上松手时，父窗口收不到 mouseup，
+       拖动状态一直挂着 —— 表现就是「松了手还在拖，得再点一下左键才停」。
+       改成 pointer 事件 + 在 grip 上 setPointerCapture：手指/鼠标被捕获到 grip，
+       跨 iframe、出窗口都还能收到 pointerup / pointercancel。 */
     let dragging = false, startX = 0, startW = 0;
     const chatW = () => dock.getBoundingClientRect().width
       - (dock.classList.contains('side-open') ? 210 : 0);
-    grip.addEventListener('mousedown', ev=>{
-      if(agentIsNarrow()) return;
-      dragging = true; startX = ev.clientX;
-      startW = chatW();
-      document.body.classList.add('agent-resizing');
-      if(dock.setPointerCapture && ev.pointerId != null){
-        try{ dock.setPointerCapture(ev.pointerId); }catch(e){}
-      }
-      ev.preventDefault();
-    });
-    window.addEventListener('mousemove', ev=>{
-      if(!dragging) return;
-      agentApplyWidth(Math.max(340, Math.min(900, startW + (startX - ev.clientX))));
-    });
-    window.addEventListener('mouseup', ()=>{
+    const stopDrag = ()=>{
       if(!dragging) return;
       dragging = false;
       document.body.classList.remove('agent-resizing');
@@ -4988,7 +4979,25 @@ async function initAgentDock(){
         try{ localStorage.setItem(AGENT_SIZE_KEY, 'custom'); }catch(e){}
         agentPaintSize();
       }
+    };
+    grip.addEventListener('pointerdown', ev=>{
+      if(agentIsNarrow() || ev.button !== 0) return;
+      dragging = true; startX = ev.clientX; startW = chatW();
+      document.body.classList.add('agent-resizing');
+      try{ grip.setPointerCapture(ev.pointerId); }catch(e){}
+      ev.preventDefault();
     });
+    grip.addEventListener('pointermove', ev=>{
+      if(!dragging) return;
+      ev.preventDefault();
+      agentApplyWidth(Math.max(340, Math.min(900, startW + (startX - ev.clientX))));
+    });
+    grip.addEventListener('pointerup', stopDrag);
+    grip.addEventListener('pointercancel', stopDrag);
+    /* 兜底：指针没被捕获到、或窗口失焦时也要收尾，绝不留一个「还在拖」的状态 */
+    window.addEventListener('pointerup', stopDrag);
+    window.addEventListener('blur', stopDrag);
+    document.addEventListener('visibilitychange', ()=>{ if(document.hidden) stopDrag(); });
   }
 
   window.addEventListener('resize', ()=>{
@@ -6224,7 +6233,7 @@ async function renderPrint(){
     </aside>
 
     <div class="jbp-main">
-      <iframe id="jbpFrame" class="jbp-frame" src="/print/editor.html?v=2.25.0" title="票据打印编辑器"></iframe>
+      <iframe id="jbpFrame" class="jbp-frame" src="/print/editor.html?v=2.25.1" title="票据打印编辑器"></iframe>
     </div>
   </div>`;
 
