@@ -95,7 +95,121 @@ def _xlsx_preview(path, limit=TEXT_LIMIT):
     return ('\n\n'.join(chunks) or '（工作簿是空的）')[:limit]
 
 
+def sniff_table(path):
+    """看文件头认真正的格式：网银导出的「Excel」常是 SpreadsheetML / HTML 冒充 .xls。"""
+    try:
+        with open(path, 'rb') as f:
+            head = f.read(2048)
+    except OSError:
+        return ''
+    t = head.decode('utf-8', 'ignore').replace('\x00', '').lstrip('\ufeff \t\r\n').lower()
+    if 'office:spreadsheet' in t or ('<workbook' in t and '<?xml' in t):
+        return 'spreadsheetml'
+    if '<html' in t or '<table' in t:
+        return 'html'
+    return ''
+
+
+def read_spreadsheetml(path, sheet=None):
+    """Excel 2003 XML（SpreadsheetML）：网银「导出 Excel」最常见的一种。"""
+    ns = 'urn:schemas-microsoft-com:office:spreadsheet'
+    q = lambda tag: '{%s}%s' % (ns, tag)
+    try:
+        from lxml import etree
+        root = etree.parse(path).getroot()
+    except ImportError:
+        import xml.etree.ElementTree as ET
+        root = ET.parse(path).getroot()
+    sheets = list(root.iter(q('Worksheet')))
+    if not sheets:
+        raise ValueError('这个 XML 里没有工作表')
+    ws = sheets[0]
+    for s in sheets:
+        if sheet and s.get(q('Name')) == str(sheet):
+            ws = s
+            break
+    out = []
+    for row in ws.iter(q('Row')):
+        ri = str(row.get(q('Index')) or '').strip()
+        if ri.isdigit():
+            while len(out) < int(ri) - 1:
+                out.append([])
+        cells = []
+        for c in row.iter(q('Cell')):
+            ci = str(c.get(q('Index')) or '').strip()
+            if ci.isdigit():
+                while len(cells) < int(ci) - 1:
+                    cells.append('')
+            data = c.find(q('Data'))
+            cells.append(''.join(data.itertext()).strip() if data is not None else '')
+            span = str(c.get(q('MergeAcross')) or '').strip()
+            if span.isdigit():
+                cells.extend([''] * int(span))
+        out.append(cells)
+    return out
+
+
+def read_html_table(path, sheet=None):
+    """HTML 表格冒充的 .xls：银行「导出 Excel」另一种常见形态。"""
+    try:
+        from lxml import html as LH
+    except ImportError:
+        raise ValueError('这台机器缺少 lxml，读不了 HTML 版「Excel」')
+    raw = open(path, 'rb').read()
+    text, err = '', None
+    for enc in ('utf-8-sig', 'utf-8', 'gb18030', 'big5', 'latin-1'):
+        try:
+            text = raw.decode(enc)
+            break
+        except UnicodeDecodeError as exc:
+            err = exc
+    if not text:
+        raise ValueError(f'文件编码认不出来：{err}')
+    doc = LH.fromstring(text)
+    tables = doc.xpath('//table')
+    if not tables:
+        raise ValueError('文件里没找到表格')
+    best = max(tables, key=lambda t: len(t.xpath('.//tr')))
+    rows = []
+    for tr in best.xpath('.//tr'):
+        cells = []
+        for td in tr.xpath('./td|./th'):
+            cells.append(re.sub(r'\s+', ' ', ''.join(td.itertext())).strip())
+            span = str(td.get('colspan') or '').strip()
+            if span.isdigit():
+                cells.extend([''] * (int(span) - 1))
+        rows.append(cells)
+    return rows
+
+
+def _rows_preview(rows, limit=TEXT_LIMIT):
+    body = []
+    for r in (rows or [])[:40]:
+        vals = [str(c or '').strip().replace('\n', ' ')[:40] for c in list(r)[:20]]
+        if any(vals):
+            body.append('| ' + ' | '.join(vals) + ' |')
+    if not body:
+        return '（表格里没有内容）'
+    return (f'### 表格（{len(rows)} 行）\n' + '\n'.join(body))[:limit]
+
+
+def table_preview(path, limit=TEXT_LIMIT):
+    """SpreadsheetML / HTML 表格的预览；认不出格式返回空串。"""
+    kind = sniff_table(path)
+    if not kind:
+        return ''
+    rows = (read_spreadsheetml(path) if kind == 'spreadsheetml'
+            else read_html_table(path))
+    return _rows_preview(rows, limit)
+
+
 def _xls_preview(path, limit=TEXT_LIMIT):
+    kind = sniff_table(path)
+    if kind:          # 网银「导出 Excel」：SpreadsheetML / HTML 冒充的 .xls
+        try:
+            return table_preview(path, limit)
+        except Exception as exc:
+            return f'（读不了这个「Excel」：{exc}）'
     try:
         import xlrd
     except ImportError:
@@ -172,6 +286,13 @@ def _image_meta(path, ext):
 def parse_file(path, ext):
     if ext in IMAGE_EXT:
         return ''
+    if ext in ('xml', 'html', 'htm'):
+        # 可能是网银导出的表格，能认出来就当表格读，认不出再当文本
+        try:
+            pv = table_preview(path)
+        except Exception:
+            pv = ''
+        return pv or _read_text(path)
     if ext in ('csv', 'tsv'):
         return _csv_preview(path, ext)
     if ext in TEXT_EXT:

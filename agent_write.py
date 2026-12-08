@@ -871,7 +871,19 @@ def w_propose_import(args):
 
 # ---------------------------------------------------------------- 文件解析
 def _read_table(path, ext, sheet=None):
+    # 认格式/读 SpreadsheetML、HTML 表格的逻辑放在 agent_files 里共用，
+    # 上传预览（parse_file）和导入这里是同一份实现，别各写一半。
+    from agent_files import sniff_table, read_spreadsheetml, read_html_table
     ext = (ext or '').lower()
+    # 先按内容认（扩展名经常在骗人），认不出来再按扩展名走
+    kind = sniff_table(path)
+    if kind == 'spreadsheetml':
+        return read_spreadsheetml(path, sheet)
+    if kind == 'html':
+        return read_html_table(path, sheet)
+    if ext in ('xml', 'html', 'htm'):
+        return (read_spreadsheetml(path, sheet) if ext == 'xml'
+                else read_html_table(path, sheet))
     if ext in ('csv', 'tsv'):
         raw = open(path, 'rb').read()
         text = ''
@@ -903,7 +915,7 @@ def _read_table(path, ext, sheet=None):
         sh = (bk.sheet_by_name(sheet) if sheet and sheet in bk.sheet_names()
               else bk.sheet_by_index(0))
         return [sh.row_values(i) for i in range(sh.nrows)]
-    raise ValueError('批量导入只支持 Excel(.xlsx/.xls) 与 CSV/TSV')
+    raise ValueError('批量导入只支持 Excel(.xlsx/.xls/Excel XML) 与 CSV/TSV/HTML 表格')
 
 
 HINTS = {
@@ -974,7 +986,7 @@ def w_import_file(args):
     if not att:
         return {'error': f'找不到文件 {fid}'}, []
     ext = att.get('ext') or ''
-    if ext not in ('xlsx', 'xls', 'csv', 'tsv'):
+    if ext not in ('xlsx', 'xls', 'csv', 'tsv', 'xml', 'html', 'htm'):
         return {'error': f'这个文件是 .{ext}，只能导入 Excel/CSV 对账单'}, []
     acc, err = resolve_account(args)
     if err:
@@ -1012,6 +1024,16 @@ def w_import_file(args):
     default_year = args.get('year') or datetime.now().year
     sign = str(args.get('sign') or 'auto').lower()
     items, warns, bad = [], [], []
+    # 网银「电子回单」没有收付标志列，只有付方/收方账号：拿本账户号对一下就能定方向
+    pay_col = recv_col = None
+    if not has_pair and 'flag' not in header:
+        for i, c in enumerate(rows_in[hrow]):
+            t = str(c or '').strip()
+            if pay_col is None and ('付方账号' in t or '付款人账号' in t or '付款账号' in t):
+                pay_col = i
+            if recv_col is None and ('收方账号' in t or '收款人账号' in t or '收款账号' in t):
+                recv_col = i
+    acc_no = re.sub(r'\D', '', str(acc.get('account_no') or ''))
     for ri, r in enumerate(rows_in[hrow + 1:], start=hrow + 2):
         if not any(str(c or '').strip() for c in r):
             continue
@@ -1020,6 +1042,9 @@ def w_import_file(args):
             if i is None or i >= len(r):
                 return ''
             return r[i]
+
+        def raw(i):
+            return str(r[i] or '').strip() if i is not None and i < len(r) else ''
 
         d = _parse_date(cell('date'), default_year)
         if not d:
@@ -1064,6 +1089,21 @@ def w_import_file(args):
                 debit, credit = 0.0, abs(raw_amt)
             elif any(x in flag for x in ('收', '入', '进')):
                 debit, credit = abs(raw_amt), 0.0
+            elif acc_no and (pay_col is not None or recv_col is not None):
+                # 电子回单：付方账号是本账户 → 支出；收方账号是本账户 → 收入
+                def _hit(s):
+                    d = re.sub(r'\D', '', s or '')
+                    return bool(d) and (acc_no in d or
+                                        (len(d) >= 8 and d[:8] == acc_no[:8]))
+                if _hit(raw(pay_col)):
+                    debit, credit = 0.0, abs(raw_amt)
+                    warns.append(f'第 {ri} 行没有收付标志，按付方账号判为支出')
+                elif _hit(raw(recv_col)):
+                    debit, credit = abs(raw_amt), 0.0
+                    warns.append(f'第 {ri} 行没有收付标志，按收方账号判为收入')
+                else:
+                    debit, credit = abs(raw_amt), 0.0
+                    warns.append(f'第 {ri} 行看不出收支方向，先按收入处理')
             else:
                 debit, credit = abs(raw_amt), 0.0
                 warns.append(f'第 {ri} 行看不出收支方向，先按收入处理')

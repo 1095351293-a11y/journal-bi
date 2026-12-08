@@ -808,6 +808,8 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
         usage = {'prompt_tokens': 0, 'completion_tokens': 0, 'total_tokens': 0}
         auto_links, pushed_links = [], []
         emitted_proposal = False
+        # 本轮有没有成功跑过写工具（含直写、含「本来就是这样」的 no_change）
+        write_ok = False
         rounds = max(1, min(int(cfg.get('max_rounds') or 8), 14))
         reply = ''
         turns = 0
@@ -903,6 +905,7 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
                     sess_add_fact(sid, key, TOOL_LABEL.get(name, name), summary,
                                   json.dumps(result, ensure_ascii=False)[:4000])
                 if ok and name in WRITE_NAMES:
+                    write_ok = True
                     # 写成功了才刷新/标脏：只出草稿（等用户点确认）的先不算
                     if name not in DRAFT_ONLY or result.get('auto'):
                         wrote = True
@@ -931,10 +934,13 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
         if shown:
             yield {'t': 'links', 'links': shown[:LINK_TOTAL]}
         # 兜底：嘴上说「已生成草稿」但这次根本没调写入工具 —— 如实告诉用户
+        # 只在「没有草稿卡、也没跑成任何写工具」时才提醒；完全访问/自动写入模式
+        # 是直接落库、没有草稿卡的，曾经被误判成「没生成草稿」。
         claims = re.search(r'(已生成|已经生成|生成了|已起草|已改|已经改|改好了|'
                            r'已调整|已更新|已写入|已经写入)', reply or '')
         asking = ('？' in (reply or '')) or ('?' in (reply or ''))
-        if (not emitted_proposal and route.get('write') and claims and not asking):
+        if (not emitted_proposal and not write_ok and route.get('write')
+                and claims and not asking):
             yield {'t': 'text', 'd': '\n\n⚠️ 这次没有真的生成草稿（我只回了话，没调工具）。'
                                      '再说一句「重新改一下」，我立刻重新起草。'}
         yield {'t': 'done', 'model': cfg.get('model'),

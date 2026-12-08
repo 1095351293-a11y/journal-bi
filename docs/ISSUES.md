@@ -5,6 +5,36 @@
 
 ---
 
+## 2026-12-08
+
+### 35. 网银导出的「Excel」一导入就报 Unsupported format，助手只能让人另存为 xlsx
+
+**现象**：上传「澳门南方工商.xls」让 AI 导入，工具直接报 `读文件失败：Unsupported format, or corrupt file: Expected BOF record; found b'<?xml ve'`，回复变成「请在 Excel 里另存为 xlsx 再传」——用户问「为什么不能像正常 agent 一样」。
+**原因**：网银「导出 Excel」多半是 Excel 2003 XML（SpreadsheetML）或 HTML 表格，只是扩展名写成 `.xls`；`agent_files._xls_preview` 与 `agent_write._read_table` 都只按扩展名调 xlrd/openpyxl，完全不看内容。另外这类电子回单没有收付标志列、只有付方/收方账号，单列金额在无标志时默认按收入处理，133,402 的转账会被记反方向。
+**解决**：
+- `agent_files` 新增 `sniff_table` / `read_spreadsheetml` / `read_html_table` / `table_preview`，按文件头（`office:spreadsheet`、`<html`、`<table`）认真正的格式；`_xls_preview` 与 `parse_file`（xml/html）改走这套，上传时不再存「解析失败」；
+- `agent_write._read_table` 复用 `agent_files` 的同一套实现（不再各写一份，避免只改一半），`w_import_file` 允许 `.xml/.html/.htm`；
+- 导入时若没有收付标志列，用付方/收方账号与本账户 `account_no` 比对定方向（支持 `3602001011*****` 这类掩码，比前 8 位），判不出才回退「先按收入处理」。
+**涉及文件**：`agent_files.py`（`sniff_table` / `read_spreadsheetml` / `read_html_table` / `table_preview` / `_xls_preview` / `parse_file`）、`agent_write.py`（`_read_table`、`w_import_file`）
+**验证**：用 `data/journal.db` 副本起隔离实例（`JOURNAL_DATA_DIR` 临时目录），真实文件跑通——预览出 3 行 20 列表格；导入 2 笔、**均为支出**、合计 133,406.50（4.50 跨行手续费 + 133,402.00 转账），与回单「付方账号=本账户」一致；xlsx（17 行）与 csv（8 行）读取回归正常。
+**提交**：本次
+
+### 34. 已经切到「完全访问」、账也确实改了，助手还追一句「这次没有真的生成草稿」
+
+**现象**：权限设成「完全访问」后改流水，工具记录里明明跑完了 `批量修改流水`（7 笔已是目标值，返回 `no_change`），助手正文也说「确实已经改好了」，末尾却被追加一句「⚠️ 这次没有真的生成草稿（我只回了话，没调工具）」。下一轮模型读到这句，又当成自己说过的话，回「我上一轮说没生成草稿是我记错了」，来回打转。
+
+**原因**：`run_agent_stream` 末尾的兜底只判 `emitted_proposal`（这一轮有没有推草稿卡），没判「有没有成功跑过写工具」。完全访问／自动写入模式是**直写落库**（返回 `auto: true` + `wid`），不产生草稿卡；`propose_update_entries` 遇到「本来就是这样」返回 `no_change` 也不出卡。这两种情况都被误判成「只回了话没调工具」。
+
+**解决**：加 `write_ok` 标记，本轮任何写工具成功（含直写、含 `no_change`）即为真；兜底条件改成 `not emitted_proposal and not write_ok and route.get('write') and claims and not asking`。
+
+**涉及文件**：`agent_core.py`（`run_agent_stream`）
+
+**验证**：`py_compile` 通过并重启 8765；判定条件已覆盖「直写无草稿卡」「no_change 无草稿卡」两种情形。
+
+**提交**：本次
+
+---
+
 ## 2026-12-03
 
 ### 33. 新增流水想把单据丢给 AI，让它读出来直接填好
