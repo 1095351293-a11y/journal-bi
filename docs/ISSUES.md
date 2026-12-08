@@ -7,6 +7,21 @@
 
 ## 2026-12-08
 
+### 36. 编辑流水里没有资金调拨：普通流水转不了调拨，调拨也改不了调入账户
+
+**现象**：新增流水有「📝 普通流水 / 🔄 资金调拨」切换，编辑流水却没有；点开一条已有的调拨流水只显示一个灰徽章，想换调入账户或改两边金额无从下手，只能删了重记。
+**原因**：调拨在库里不是「一笔流水的字段」，而是**两条成对流水**（`transfer_id` 相同、`transfer_peer` 互指），创建只走 `POST /api/transfers` 一个事务插两条；编辑走的是单条 `PUT /api/entries/<id>`，只能同步日期、同额时镜像金额，**没有「新建/搬走/删除对方腿」的语义**，所以前端故意不给入口——给了就会写出只有一半的调拨。
+**解决**：
+- 后端新增三件套：`GET /api/transfers/<tid>`（取整组原值）、`PUT /api/transfers/<tid>`（整组改：换调出/调入账户、两边金额、日期摘要备注；调入账户改成集团外部时删掉对方腿，从外部改回账户时补建对方腿）、`POST /api/transfers/convert/<eid>`（普通流水转调拨：本笔记为调出支出，另建对方收入并配对，带多笔明细的拒绝转换）；
+- 校验口径抽成 `_transfer_fields()`，与新增调拨共用；`_transfer_legs()` 按 `credit>0` / `debit>0` 认调出/调入腿；
+- 前端：编辑普通流水也显示模式切换（提示「本笔原为收入会改成调出」），编辑已有调拨则直接开在调拨模式并异步回填卖出账户/买入账户/两边金额（`trOptsHTML()` 支持按任意调出账户重建下拉）；
+- 提交分支：已有调拨 → `PUT /api/transfers/<tid>`，普通流水 → `POST /api/transfers/convert/<eid>`，新增仍走 `POST /api/transfers`。
+**涉及文件**：`app.py`（`_transfer_legs` / `_transfer_fields` / `get_transfer` / `upd_transfer` / `entry_to_transfer`）、`static/app.js`（`openEntryModal` 的 `modeSeg`、`trOptsHTML`、调拨回填、submit 分支）、`static/index.html`（`app.js?v=2.26.3`）
+**验证**：
+- 后端 25 项断言全过（隔离实例 + `journal.db` 副本）：普通→调拨跨币种（1000 MOP → 1080 HKD）配对正确；换调入账户、换调出账户、改两边金额后 `GET` 逐项对齐；改成集团外部后对方那条 404 消失、`transfer_peer=0`；再改回公司账户会补建对方腿并重新互指；调出=调入 400、带明细转换 400、已是调拨再转换 409；老 `PUT /api/entries` 改日期仍同步对方；
+- 无头浏览器真渲染（8766 副本）：点开调拨流水，弹窗直接是调拨表单，卖出账户/买入账户/300·300 全部回填；普通流水 88 点「🔄 资金调拨」选库存现金保存后，出现配对两笔（4 号账户支出 88、11 号账户收入 88）；改卖出金额 90 保存后两条腿同时变 90。
+**提交**：本次
+
 ### 35. 网银导出的「Excel」一导入就报 Unsupported format，助手只能让人另存为 xlsx
 
 **现象**：上传「澳门南方工商.xls」让 AI 导入，工具直接报 `读文件失败：Unsupported format, or corrupt file: Expected BOF record; found b'<?xml ve'`，回复变成「请在 Excel 里另存为 xlsx 再传」——用户问「为什么不能像正常 agent 一样」。

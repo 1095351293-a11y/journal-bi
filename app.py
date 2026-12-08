@@ -1003,6 +1003,154 @@ def add_transfer():
                     'out': got.get(out_id), 'in': got.get(in_id) or None})
 
 
+def _transfer_legs(db, tid):
+    """按 transfer_id 找出调出腿（支出）与调入腿（收入）；集团外部只有调出腿。"""
+    rows = db.execute('SELECT * FROM entries WHERE transfer_id=? ORDER BY id',
+                      (tid,)).fetchall()
+    out = next((r for r in rows if (r['credit'] or 0) > 0), None)
+    inn = next((r for r in rows if (r['debit'] or 0) > 0), None)
+    return out, inn
+
+
+def _transfer_fields(data, db, from_id=None):
+    """校验调拨表单，返回 (错误, 字段)。新增、改调拨、普通转调拨共用一套口径。"""
+    try:
+        faid = int(from_id or data.get('from_account_id') or 0)
+        taid = int(data.get('to_account_id') or 0)
+    except (TypeError, ValueError):
+        return '账户参数不正确', None
+    if not faid:
+        return '请选择调出账户', None
+    try:
+        amount = round(float(data.get('amount') or 0), 2)
+    except (TypeError, ValueError):
+        return '调拨金额格式不正确', None
+    if amount <= 0:
+        return '调拨金额必须大于 0', None
+    d = str(data.get('date') or '')
+    if not DATE_RE.match(d):
+        return '日期格式应为 YYYY-MM-DD', None
+    if taid and taid == faid:
+        return '调出账户与调入账户不能相同', None
+    if not db.execute('SELECT id FROM accounts WHERE id=?', (faid,)).fetchone():
+        return '调出账户不存在', None
+    if taid and not db.execute('SELECT id FROM accounts WHERE id=?', (taid,)).fetchone():
+        return '调入账户不存在', None
+    raw_to = data.get('to_amount')
+    try:
+        to_amount = round(float(amount if raw_to in (None, '') else raw_to), 2)
+    except (TypeError, ValueError):
+        return '调入金额格式不正确', None
+    if taid and to_amount <= 0:
+        return '调入金额必须大于 0', None
+    return '', {
+        'faid': faid, 'taid': taid, 'amount': amount, 'to_amount': to_amount,
+        'date': d,
+        'description': str(data.get('description') or '').strip() or '资金调拨',
+        'note': str(data.get('note') or '').strip(),
+    }
+
+
+@app.get('/api/transfers/<tid>')
+def get_transfer(tid):
+    """编辑调拨弹窗要用的两边原值：调出账户/金额、调入账户/金额。"""
+    db = get_db()
+    out, inn = _transfer_legs(db, tid)
+    if not out:
+        return bad('这笔调拨不存在', 404)
+    so = serialize_entries(db, [out])[0]
+    si = serialize_entries(db, [inn])[0] if inn else None
+    return jsonify({'ok': True, 'transfer_id': tid, 'out': so, 'in': si})
+
+
+@app.put('/api/transfers/<tid>')
+def upd_transfer(tid):
+    """整组改调拨：换账户、改两边金额、改日期摘要备注，两条流水一起更新。
+
+    调入账户改成「集团（外部）」时，对方那条会删掉，只留调出这一笔。
+    """
+    db = get_db()
+    out, inn = _transfer_legs(db, tid)
+    if not out:
+        return bad('这笔调拨不存在', 404)
+    err, f = _transfer_fields(request.get_json(force=True) or {}, db)
+    if err:
+        return bad(err)
+    with _write_lock:
+        db.execute('UPDATE entries SET account_id=?, date=?, description=?, note=?, '
+                   'debit=0, credit=? WHERE id=?',
+                   (f['faid'], f['date'], f['description'], f['note'],
+                    f['amount'], out['id']))
+        if f['taid']:
+            if inn:
+                db.execute('UPDATE entries SET account_id=?, date=?, description=?, '
+                           'note=?, debit=?, credit=0 WHERE id=?',
+                           (f['taid'], f['date'], f['description'], f['note'],
+                            f['to_amount'], inn['id']))
+                in_id = inn['id']
+            else:
+                cur = db.execute(
+                    'INSERT INTO entries(account_id,date,check_no,description,party,'
+                    'debit,credit,pending,project,note,created_at,transfer_id,transfer_peer) '
+                    'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                    (f['taid'], f['date'], '', f['description'], '',
+                     f['to_amount'], 0, 0, '', f['note'], now_iso(), tid, out['id']))
+                in_id = cur.lastrowid
+            db.execute('UPDATE entries SET transfer_peer=? WHERE id=?', (in_id, out['id']))
+            db.execute('UPDATE entries SET transfer_peer=? WHERE id=?', (out['id'], in_id))
+        else:
+            if inn:
+                _purge_entry(db, inn['id'])
+            db.execute('UPDATE entries SET transfer_peer=0 WHERE id=?', (out['id'],))
+        db.commit()
+    out2, inn2 = _transfer_legs(db, tid)
+    return jsonify({'ok': True, 'transfer_id': tid,
+                    'out': serialize_entries(db, [out2])[0] if out2 else None,
+                    'in': serialize_entries(db, [inn2])[0] if inn2 else None})
+
+
+@app.post('/api/transfers/convert/<int:eid>')
+def entry_to_transfer(eid):
+    """把一条普通流水改成调拨：本笔变成调出（支出），再生成对方账户的收入那笔。"""
+    data = request.get_json(force=True) or {}
+    db = get_db()
+    row = db.execute('SELECT * FROM entries WHERE id=?', (eid,)).fetchone()
+    if not row:
+        return bad('流水不存在', 404)
+    if row['transfer_id']:
+        return bad('这笔已经是资金调拨，直接在调拨表单里改就行', 409)
+    n_items = db.execute('SELECT COUNT(*) c FROM entry_items WHERE entry_id=?',
+                         (eid,)).fetchone()['c']
+    if n_items:
+        return bad(f'这笔带着 {n_items} 条多笔明细，转成调拨会让明细对不上合计；'
+                   '请先删掉明细，或把明细单独记成普通流水')
+    err, f = _transfer_fields(data, db, from_id=row['account_id'])
+    if err:
+        return bad(err)
+    tid = 'T' + datetime.now().strftime('%Y%m%d%H%M%S') + uuid.uuid4().hex[:6]
+    with _write_lock:
+        db.execute('UPDATE entries SET date=?, description=?, note=?, debit=0, '
+                   'credit=?, transfer_id=?, transfer_peer=0 WHERE id=?',
+                   (f['date'], f['description'], f['note'], f['amount'], tid, eid))
+        in_id = 0
+        if f['taid']:
+            cur = db.execute(
+                'INSERT INTO entries(account_id,date,check_no,description,party,'
+                'debit,credit,pending,project,note,created_at,transfer_id,transfer_peer) '
+                'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                (f['taid'], f['date'], '', f['description'], '',
+                 f['to_amount'], 0, row['pending'] or 0, '', f['note'],
+                 now_iso(), tid, eid))
+            in_id = cur.lastrowid
+            db.execute('UPDATE entries SET transfer_peer=? WHERE id=?', (in_id, eid))
+            db.execute('UPDATE entries SET transfer_peer=? WHERE id=?', (eid, in_id))
+        db.commit()
+    rows = db.execute('SELECT * FROM entries WHERE id IN (?,?)', (eid, in_id)).fetchall()
+    got = {r['id']: serialize_entries(db, [r])[0] for r in rows}
+    return jsonify({'ok': True, 'transfer_id': tid,
+                    'out': got.get(eid), 'in': got.get(in_id) or None})
+
+
 @app.put('/api/entries/<int:eid>')
 def upd_entry(eid):
     data = request.get_json(force=True)

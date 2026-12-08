@@ -1584,9 +1584,9 @@ function openEntryModal(entryId){
   const acc = accById(e.account_id) || S.jr.account;
   // 资金调拨：同一公司账户之间搬钱，保存时同时记「调出方支出 + 调入方收入」
   const isTrEntry = !!e.transfer_id;
-  const trFromAcc = acc;
-  const trOpts = (()=>{
-    const same = S.accounts.filter(a=>a.id!==trFromAcc.id && a.company_id===trFromAcc.company_id);
+  let trFromAcc = acc;
+  const trOptsHTML = (excludeId)=> {
+    const same = S.accounts.filter(a=>a.id!==excludeId && a.company_id===trFromAcc.company_id);
     const byCo = {};
     S.accounts.filter(a=>a.company_id!==trFromAcc.company_id).forEach(a=>{
       (byCo[a.company_id] = byCo[a.company_id] || []).push(a);
@@ -1600,14 +1600,17 @@ function openEntryModal(entryId){
         `<option value="${a.id}">${esc(a.name)}（${esc(a.currency)}）</option>`).join('') + `</optgroup>`;
     });
     return h;
-  })();
-  const modeSeg = isNew ? `
+  };
+  const trOpts = trOptsHTML(acc.id);
+  const modeSeg = !isTrEntry ? `
     <div class="ent-mode" id="entModeSeg">
       <button type="button" class="ent-mode-btn on" data-emode="normal">📝 普通流水</button>
       <button type="button" class="ent-mode-btn" data-emode="transfer">🔄 资金调拨</button>
-      <span class="hint" id="entModeTip">同一公司的两个账户之间搬钱（含港币⇄人民币），保存时两笔同时入账</span>
-    </div>` : (isTrEntry
-      ? `<div class="ent-mode"><span class="badge tr-badge">🔄 资金调拨 · 与对方账户成对记账</span></div>` : '');
+      <span class="hint" id="entModeTip">${isNew
+        ? '同一公司的两个账户之间搬钱（含港币⇄人民币），保存时两笔同时入账'
+        : `把这笔改成调拨：本笔${(parseFloat(e.debit)||0)>0?'原为收入，会改成':'记为'}调出（支出），另生成对方账户的收入，两笔配对`}</span>
+    </div>` : `
+    <div class="ent-mode"><span class="badge tr-badge">🔄 资金调拨 · 与对方账户成对记账（改这里两条一起改）</span></div>`;
   const aiBlock = isNew ? '<div class="field full">'
     + '<label style="display:flex;align-items:center;justify-content:space-between;gap:8px">'
     + '<span>🤖 上传单据，AI 帮你填</span>'
@@ -1713,8 +1716,8 @@ function openEntryModal(entryId){
           <div class="tr-route">
             <div class="tr-acc">
               <span class="muted small">卖出</span>
-              <b>${esc(trFromAcc.name)}</b>
-              <span class="cur-chip">${esc(trFromAcc.currency)}</span>
+              <b id="trFromName">${esc(trFromAcc.name)}</b>
+              <span class="cur-chip" id="trFromCur">${esc(trFromAcc.currency)}</span>
             </div>
             <span class="tr-arrow">→</span>
             <select class="inp" name="tr_to" id="trTo">${trOpts}</select>
@@ -1722,13 +1725,15 @@ function openEntryModal(entryId){
           <div class="hint" id="trRouteTip" style="margin-top:6px"></div>
         </div>
         <div class="field"><label>卖出金额 * <span class="cur-chip">${esc(trFromAcc.currency)}</span></label>
-          <input class="inp" type="number" step="0.01" min="0" name="tr_amount" id="trAmount" placeholder="0.00"></div>
+          <input class="inp" type="number" step="0.01" min="0" name="tr_amount" id="trAmount" placeholder="0.00" value="${(!isNew && !isTrEntry) ? (parseFloat(e.credit)||parseFloat(e.debit)||'') : ''}"></div>
         <div class="field"><label>买入金额 <span class="cur-chip" id="trInCur"></span></label>
           <input class="inp" type="number" step="0.01" min="0" name="tr_to_amount" id="trToAmount" placeholder="0.00"></div>
         <div class="field full"><label>备注（可选）</label>
           <textarea class="inp" name="tr_note" id="trNote" rows="2" placeholder="例如：港币换人民币、提取备用金、上缴集团资金池…"></textarea></div>
         <div class="field full">
-          <div class="hint">保存后：卖出账户记 <b>支出</b>，买入账户记 <b>收入</b>，两笔同时入账并自动配对；删掉任一笔，另一笔会跟着删。</div>
+          <div class="hint">${isTrEntry
+            ? '保存后：两条流水一起更新；把买入账户换成「集团（外部）」会删掉对方那条，只剩本账户这一笔支出。'
+            : '保存后：卖出账户记 <b>支出</b>，买入账户记 <b>收入</b>，两笔同时入账并自动配对；删掉任一笔，另一笔会跟着删。'}</div>
         </div>
       </div>
       <div class="modal-actions">
@@ -1972,6 +1977,32 @@ function openEntryModal(entryId){
       if(toAcc && toAcc.currency === trFromAcc.currency) $('#trToAmount').value = $('#trAmount').value;
     });
     syncTrTo();
+  }
+
+  /* ---------- 编辑已有的调拨：拉两边原值填进来，直接开在调拨模式 ----------
+     调拨是一组两条流水，所以无论从「支出那条」还是「收入那条」点编辑进来，
+     表单显示的都是整组：卖出=调出腿账户，买入=调入腿账户。 */
+  if(isTrEntry){
+    setEntMode('transfer');
+    api(`/api/transfers/${encodeURIComponent(e.transfer_id)}`).then(g=>{
+      const o = g.out, i = g.in;
+      if(!o) return;
+      trFromAcc = accById(o.account_id) || trFromAcc;
+      const nm = $('#trFromName'), cu = $('#trFromCur'), toSel = $('#trTo');
+      if(nm) nm.textContent = trFromAcc.name;
+      if(cu) cu.textContent = trFromAcc.currency;
+      if(toSel){
+        toSel.innerHTML = trOptsHTML(trFromAcc.id);
+        toSel.value = i ? String(i.account_id) : '0';
+      }
+      $('#trDate').value = o.date || e.date;
+      $('#trDesc').value = o.description || '资金调拨';
+      $('#trNote').value = o.note || '';
+      $('#trAmount').value = o.credit || '';
+      const toAmt = $('#trToAmount');
+      if(toAmt) toAmt.value = i ? (i.debit || '') : '';
+      syncTrTo();
+    }).catch(err=>jfFlash('读取调拨信息失败：' + err.message, true));
   }
 
   /* ---------- 未兑现 ⇒ 日期强制同步今天 ----------
@@ -2501,7 +2532,7 @@ function openEntryModal(entryId){
       if(!(amt>0)){ alert('请填写调拨金额'); return; }
       const toAmt = ta ? (parseFloat($('#trToAmount').value) || amt) : 0;
       const body = {
-        from_account_id: e.account_id,
+        from_account_id: trFromAcc.id,
         to_account_id: ta,
         date: $('#trDate').value,
         amount: amt,
@@ -2510,7 +2541,9 @@ function openEntryModal(entryId){
         note: ($('#trNote').value || '').trim(),
       };
       try{
-        await jpost('/api/transfers', body);
+        if(isTrEntry)        await jput(`/api/transfers/${encodeURIComponent(e.transfer_id)}`, body);
+        else if(isNew)       await jpost('/api/transfers', body);
+        else                 await jpost(`/api/transfers/convert/${e.id}`, body);   // 普通流水转调拨
         closeModal();
         await reloadJournal();
         loadReminders();
