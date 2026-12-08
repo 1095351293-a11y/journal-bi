@@ -193,6 +193,9 @@ def _migrate():
     # 集团下拨：普通流水里勾一下，标记这笔是「集团拨款进本账户」的收入
     if 'group_in' not in cols:
         con.execute("ALTER TABLE entries ADD COLUMN group_in INTEGER DEFAULT 0")
+    # group_link：勾了「集团下拨」的支出 → 指向自动补的那笔收入（收入侧指回支出）
+    if 'group_link' not in cols:
+        con.execute("ALTER TABLE entries ADD COLUMN group_link INTEGER DEFAULT 0")
     con.commit()
     con.close()
 
@@ -614,7 +617,7 @@ def add_entry():
              f['note'], _pay_method(data.get('pay_method')),
              str(data.get('print_tpl') or ''),
              _payee_id(data.get('remitter_id')),
-             _payee_id(data.get('beneficiary_id')), f['group_in'], now_iso()))
+             _payee_id(data.get('beneficiary_id')), 0, now_iso()))
         eid = cur.lastrowid
         if items:
             total = sync_entry_items(db, eid, items)
@@ -623,6 +626,9 @@ def add_entry():
                 db.execute('UPDATE entries SET debit=?, credit=? WHERE id=?',
                            (total if f['debit'] else 0,
                             total if f['credit'] else 0, eid))
+        # 勾了「集团下拨」：这笔支出照记，另在同一账户补一笔等额收入
+        if f['group_in']:
+            _sync_group_income(db, eid, want=True)
         set_entry_tags(db, eid, data.get('tag_ids'))
         db.commit()
     row = db.execute('SELECT * FROM entries WHERE id=?', (eid,)).fetchone()
@@ -1237,6 +1243,9 @@ def upd_entry(eid):
                 db.execute('UPDATE entries SET debit=?, credit=? WHERE id=?',
                            (total if merged['debit'] else 0,
                             total if merged['credit'] else 0, eid))
+        # 勾/取消「集团下拨」：自动补的那笔收入跟着新建、改额或删掉
+        if 'group_in' in data:
+            _sync_group_income(db, eid)
         if 'tag_ids' in data:
             set_entry_tags(db, eid, data.get('tag_ids'))
         # 资金调拨：日期始终跟随；两边原本同额时金额也同步（跨币种两边不同额则只同步日期）
@@ -1386,6 +1395,50 @@ def _purge_entry(db, eid):
     db.execute('DELETE FROM entries WHERE id=?', (eid,))
 
 
+GROUP_IN_DESC = '收集团资金下拨'
+GROUP_IN_NOTE = '由「集团下拨」勾选自动生成'
+
+
+def _sync_group_income(db, eid, want=None):
+    """「集团下拨」勾选：支出照原样记账，另在同一账户补一笔等额收入（不 commit）。
+
+    want 不传时按这笔自己的 group_in 判断；只对「纯支出」那笔生效，
+    自动收入的 group_in=1（列表带标记）、group_link 指回支出；支出侧 group_link 指向收入。
+    """
+    row = db.execute('SELECT * FROM entries WHERE id=?', (eid,)).fetchone()
+    if not row:
+        return
+    credit = round(float(row['credit'] or 0), 2)
+    debit = round(float(row['debit'] or 0), 2)
+    if not (credit > 0 and debit == 0):     # 不是纯支出（比如编辑的是那笔自动收入）就不动
+        return
+    if want is None:
+        want = bool(row['group_in'])
+    link = int(row['group_link'] or 0)
+    if want:
+        if link and db.execute('SELECT id FROM entries WHERE id=?', (link,)).fetchone():
+            db.execute('UPDATE entries SET account_id=?, date=?, debit=?, credit=0, '
+                       'description=?, group_in=1, group_link=? WHERE id=?',
+                       (row['account_id'], row['date'], credit, GROUP_IN_DESC, eid, link))
+        else:
+            cur = db.execute(
+                'INSERT INTO entries(account_id,date,check_no,description,party,debit,credit,'
+                'pending,project,note,group_in,group_link,created_at) '
+                'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                (row['account_id'], row['date'], '', GROUP_IN_DESC, '',
+                 credit, 0, 0, '', GROUP_IN_NOTE, 1, eid, now_iso()))
+            link = cur.lastrowid
+        db.execute('UPDATE entries SET group_link=? WHERE id=?', (link, eid))
+        # 支出本身不带标记，标记只挂在自动收入上（否则列表两行都有「集团下拨」）
+        db.execute('UPDATE entries SET group_in=0 WHERE id=?', (eid,))
+    else:
+        if link:
+            p = db.execute('SELECT id, group_in FROM entries WHERE id=?', (link,)).fetchone()
+            if p and p['group_in']:
+                _purge_entry(db, p['id'])
+        db.execute('UPDATE entries SET group_link=0 WHERE id=?', (eid,))
+
+
 @app.delete('/api/entries/<int:eid>')
 def del_entry(eid):
     db = get_db()
@@ -1396,6 +1449,14 @@ def del_entry(eid):
             for p in db.execute('SELECT id FROM entries WHERE transfer_id=? AND id<>?',
                                 (row['transfer_id'], eid)).fetchall():
                 _purge_entry(db, p['id'])
+        # 「集团下拨」的支出与自动收入也是一对：删支出带着删收入，删收入就把支出的标记清掉
+        link = int(row['group_link'] or 0) if row and 'group_link' in row.keys() else 0
+        if link:
+            p = db.execute('SELECT id, group_in FROM entries WHERE id=?', (link,)).fetchone()
+            if p and p['group_in']:
+                _purge_entry(db, p['id'])
+            else:
+                db.execute('UPDATE entries SET group_link=0 WHERE id=?', (link,))
         _purge_entry(db, eid)
         db.commit()
     return jsonify({'ok': True})

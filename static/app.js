@@ -1741,8 +1741,8 @@ function openEntryModal(entryId){
         <div class="field"><label>资金计划项目</label><input class="inp" name="project" value="${esc(e.project)}"></div>
         <div class="field full">
           <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;color:var(--txt)">
-            <input type="checkbox" name="group_in" id="grpInChk" ${e.group_in?'checked':''} style="width:16px;height:16px">
-            <span>⬇️ 集团下拨<span class="muted small" style="font-weight:400">　集团拨款进本账户，只记一笔收入</span></span>
+            <input type="checkbox" name="group_in" id="grpInChk" ${(e.group_in||e.group_link)?'checked':''} style="width:16px;height:16px">
+            <span>⬇️ 集团下拨<span class="muted small" style="font-weight:400">　钱是集团拨下来的，保存时自动补一笔等额收入</span></span>
           </label>
           <div class="hint" id="grpInTip" style="margin-top:6px"></div>
         </div>
@@ -1820,21 +1820,15 @@ function openEntryModal(entryId){
 
   const form = $('#entryForm');
 
-  /* ---------- 集团下拨：勾选后只记收入，顺手补默认摘要 ---------- */
+  /* ---------- 集团下拨：勾上只是加个标记，支出照常填；保存时后端补一笔等额收入 ---------- */
   (function groupIn(){
     const chk = $('#grpInChk'); if(!chk) return;
-    const debit = form.debit, credit = form.credit, tip = $('#grpInTip');
+    const tip = $('#grpInTip');
     const apply = ()=>{
-      if(chk.checked){
-        if(debit){ debit.value = ''; debit.disabled = true; }
-        if(credit) credit.disabled = false;
-        if(form.description && !form.description.value.trim()) form.description.value = '收集团资金下拨';
-        if(credit && !(parseFloat(credit.value) > 0)) credit.focus();
-        if(tip) tip.innerHTML = '集团下拨：金额填「收入（借方）」，支出栏不用填；保存后列表里这笔会带「集团下拨」标记。';
-      }else{
-        if(debit) debit.disabled = false;
-        if(tip) tip.innerHTML = '';
-      }
+      if(!tip) return;
+      tip.innerHTML = chk.checked
+        ? '勾选后保存时，系统会在本账户自动补一笔等额收入「收集团资金下拨」；支出按你填的摘要和金额照常记账。'
+        : '';
     };
     chk.addEventListener('change', apply);
     apply();
