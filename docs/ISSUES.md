@@ -7,6 +7,15 @@
 
 ## 2026-12-08
 
+### 38. 看板账户卡片与调拨的买入账户下拉，还是银行现金混排
+
+**现象**：账户选择器分好银行/现金后，看板（总览）的账户余额卡片、以及新增流水切「资金调拨」后的「买入账户」下拉仍是平铺，银行户和库存现金交错。
+**原因**：`renderDashboard()` 的 `cardsHTML` 只按公司分组（`co-group-head` + 一个 `grid-cards`）；`trOptsHTML()` 只按公司出 `<optgroup>`，组内顺序随 `S.accounts` 原样；打印记账确认层的账户下拉（`jbpBook` 的 `data-jbf="account_id"`）也是平铺 `<option>`。
+**解决**：抽出 `kindGroups(list)`（银行在前、现金在后，空组自动丢掉）作为唯一口径，`apickGroups` 改为复用它；看板每组内插 `.acc-kind-head` 小标题再铺卡片；调拨下拉用 `kindGroups().flatMap()` 排序并在选项文字前加 🏦/💵；打印记账下拉改成两个 `<optgroup>`（银行账户 / 库存现金）。
+**涉及文件**：`static/app.js`（`kindGroups` / `apickGroups` / `renderDashboard` / `trOptsHTML` / `jbpBook`）、`static/style.css`（`.acc-kind-head`）、`static/index.html`（`app.js?v=2.26.5`、`style.css?v=2.26.2`）
+**验证**：8766 副本 + 无头浏览器——看板 6 家公司每组先「🏦 银行账户 N 个」后「💵 库存现金 N 个」，卡片各归各位；新增流水→资金调拨→买入账户下拉首项「🏦 集团（外部）」，其后每组银行项都在现金项之前且带图标。
+**提交**：本次
+
 ### 37. 账户下拉里银行和现金混在一起，找账户要靠扫
 
 **现象**：日记账顶部账户选择器（`#jrAccPick`）一家公司下面银行户和库存现金混排，同一币种的三四个「库存现金（…）」夹在银行户中间，越长越难扫。

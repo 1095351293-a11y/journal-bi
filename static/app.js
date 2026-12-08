@@ -717,6 +717,9 @@ async function renderDashboard(){
         </div>
       </div>`;
   };
+  const kindBlock = list => kindGroups(list).map(g=>`
+        <div class="acc-kind-head">${g.icon} ${g.label}<span class="hint">${g.items.length} 个</span></div>
+        <div class="grid-cards">${g.items.map(accCard).join('')}</div>`).join('');
   const cardsHTML = isAllCo()
     ? (S.companies.map(cp=>{
         const list = d.accounts.filter(a=>a.company_id===cp.id);
@@ -724,9 +727,9 @@ async function renderDashboard(){
         const sub = list.reduce((s,a)=>s+a.book*rate(a),0);
         return `<div class="co-group-head">🏢 ${esc(cp.name)}
             <span class="hint">${list.length} 个账户　折 MOP ${fmtI(sub)}</span></div>
-          <div class="grid-cards">${list.map(accCard).join('')}</div>`;
+          ${kindBlock(list)}`;
       }).join('') || '<div class="card empty-hint">还没有账户</div>')
-    : `<div class="grid-cards">${d.accounts.map(accCard).join('') || '<div class="card empty-hint">该公司还没有账户，去"公司与账户"添加</div>'}</div>`;
+    : (kindBlock(d.accounts) || '<div class="card empty-hint">该公司还没有账户，去"公司与账户"添加</div>');
 
   // 看板只留「账户余额」卡片；顶部 KPI 概览、提醒条与收支柱状图已按要求去掉
   c.innerHTML = `
@@ -1128,13 +1131,16 @@ function apickItem(a){
       ${on?'<span class="apick-tick">✓</span>':''}
     </button>`;
 }
+/* 账户统一按「银行 / 现金」分两段：银行在前、现金在后（账户选择器、看板、下拉共用） */
+function kindGroups(list){
+  return [
+    {k:'bank', label:'银行账户', icon:'🏦', items:list.filter(a=>(a.kind||'bank')!=='cash')},
+    {k:'cash', label:'库存现金', icon:'💵', items:list.filter(a=>(a.kind||'bank')==='cash')},
+  ].filter(g=>g.items.length);
+}
 /* 公司内部再按「银行账户 / 库存现金」分两段，银行在上、现金在下 */
 function apickGroups(list){
-  const gs = [
-    {label:'银行账户', icon:'🏦', items:list.filter(a=>(a.kind||'bank')!=='cash')},
-    {label:'库存现金', icon:'💵', items:list.filter(a=>(a.kind||'bank')==='cash')},
-  ].filter(g=>g.items.length);
-  return gs.map(g=>`<div class="apick-sg">
+  return kindGroups(list).map(g=>`<div class="apick-sg">
       <div class="apick-sg-h">${g.icon} ${g.label}<span class="apick-cnt">${g.items.length}</span></div>
       ${g.items.map(apickItem).join('')}
     </div>`).join('');
@@ -1602,13 +1608,14 @@ function openEntryModal(entryId){
     S.accounts.filter(a=>a.company_id!==trFromAcc.company_id).forEach(a=>{
       (byCo[a.company_id] = byCo[a.company_id] || []).push(a);
     });
+    // 同一组内也按「银行 → 现金」排，选项前带图标（optgroup 不能嵌套，只能靠顺序+图标）
+    const optHTML = arr => kindGroups(arr).flatMap(g=>g.items).map(a=>
+      `<option value="${a.id}">${(a.kind||'bank')==='cash'?'💵':'🏦'} ${esc(a.name)}（${esc(a.currency)}）</option>`).join('');
     let h = '<option value="0">🏦 集团（外部）— 只记调出这一笔支出</option>';
-    if(same.length) h += `<optgroup label="本公司其他账户">` + same.map(a=>
-      `<option value="${a.id}">${esc(a.name)}（${esc(a.currency)}）</option>`).join('') + `</optgroup>`;
+    if(same.length) h += `<optgroup label="本公司其他账户">${optHTML(same)}</optgroup>`;
     Object.keys(byCo).forEach(cid=>{
       const co = compById(+cid);
-      h += `<optgroup label="${esc(co?co.name:'其他公司')}">` + byCo[cid].map(a=>
-        `<option value="${a.id}">${esc(a.name)}（${esc(a.currency)}）</option>`).join('') + `</optgroup>`;
+      h += `<optgroup label="${esc(co?co.name:'其他公司')}">${optHTML(byCo[cid])}</optgroup>`;
     });
     return h;
   };
@@ -6905,7 +6912,7 @@ async function jbpWrite(){
   const form = `<div class="jbc-form">
       <div class="jbc-f"><label>账户</label>
         <select class="inp" data-jbf="account_id">
-          ${accList.map(a => `<option value="${a.id}" ${+a.id === +d.account_id ? 'selected' : ''}>${esc(a.name)}${a.currency ? ' · ' + esc(a.currency) : ''}</option>`).join('')}
+          ${kindGroups(accList).map(g => `<optgroup label="${g.icon} ${g.label}">${g.items.map(a => `<option value="${a.id}" ${+a.id === +d.account_id ? 'selected' : ''}>${esc(a.name)}${a.currency ? ' · ' + esc(a.currency) : ''}</option>`).join('')}</optgroup>`).join('')}
         </select></div>
       <div class="jbc-f2">
         <div class="jbc-f"><label>日期</label><input class="inp" type="date" data-jbf="date" value="${esc(d.date)}"></div>

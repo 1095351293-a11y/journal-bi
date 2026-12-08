@@ -728,6 +728,10 @@ body.agent-open .agent-fab{opacity:0;pointer-events:none;transform:scale(.8)}
 .co-group-head{display:flex;align-items:baseline;gap:10px;margin:14px 0 8px;
   font-size:14px;font-weight:700;color:#334155}
 .co-group-head .hint{font-weight:400}
+/* 公司内部的「银行 / 现金」小标题（看板账户卡片） */
+.acc-kind-head{display:flex;align-items:baseline;gap:8px;margin:12px 0 6px;
+  font-size:12px;font-weight:700;color:#64748b}
+.acc-kind-head .hint{font-weight:400}
 /* 可收起的公司分组（现金 / 定期） */
 .co-group-head.foldable{cursor:pointer;align-items:center;border-radius:8px;padding:4px 6px;
   transition:background .12s}
