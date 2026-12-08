@@ -190,6 +190,9 @@ def _migrate():
         con.execute("ALTER TABLE entries ADD COLUMN remitter_id INTEGER DEFAULT 0")
     if 'beneficiary_id' not in cols:
         con.execute("ALTER TABLE entries ADD COLUMN beneficiary_id INTEGER DEFAULT 0")
+    # 集团下拨：普通流水里勾一下，标记这笔是「集团拨款进本账户」的收入
+    if 'group_in' not in cols:
+        con.execute("ALTER TABLE entries ADD COLUMN group_in INTEGER DEFAULT 0")
     con.commit()
     con.close()
 
@@ -360,6 +363,8 @@ def validate_entry_payload(data, partial=False):
         f['credit'] = credit
     if not partial or 'pending' in data:
         f['pending'] = 1 if data.get('pending') else 0
+    if not partial or 'group_in' in data:
+        f['group_in'] = 1 if data.get('group_in') else 0
     return None, f
 
 
@@ -602,14 +607,14 @@ def add_entry():
         cur = db.execute(
             'INSERT INTO entries(account_id,date,check_no,description,party,'
             'debit,credit,pending,project,note,pay_method,print_tpl,'
-            'remitter_id,beneficiary_id,created_at) '
-            'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            'remitter_id,beneficiary_id,group_in,created_at) '
+            'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
             (f['account_id'], f['date'], f['check_no'], f['description'],
              f['party'], f['debit'], f['credit'], f['pending'], f['project'],
              f['note'], _pay_method(data.get('pay_method')),
              str(data.get('print_tpl') or ''),
              _payee_id(data.get('remitter_id')),
-             _payee_id(data.get('beneficiary_id')), now_iso()))
+             _payee_id(data.get('beneficiary_id')), f['group_in'], now_iso()))
         eid = cur.lastrowid
         if items:
             total = sync_entry_items(db, eid, items)
@@ -1001,6 +1006,10 @@ def add_transfer():
             db.execute('UPDATE entries SET transfer_peer=0 WHERE id=?', (out_id,))
         elif in_id:
             db.execute('UPDATE entries SET transfer_peer=0 WHERE id=?', (in_id,))
+        items = data.get('items') or []
+        if items:
+            # 调拨的小明细挂「有调出腿就挂调出腿，否则挂调入腿」
+            sync_entry_items(db, out_id or in_id, items)
         db.commit()
     rows = db.execute('SELECT * FROM entries WHERE id IN (?,?)', (out_id, in_id)).fetchall()
     got = {r['id']: serialize_entries(db, [r])[0] for r in rows}
@@ -1078,7 +1087,8 @@ def upd_transfer(tid):
     out, inn = _transfer_legs(db, tid)
     if not out and not inn:
         return bad('这笔调拨不存在', 404)
-    err, f = _transfer_fields(request.get_json(force=True) or {}, db)
+    data = request.get_json(force=True) or {}
+    err, f = _transfer_fields(data, db)
     if err:
         return bad(err)
     with _write_lock:
@@ -1129,6 +1139,8 @@ def upd_transfer(tid):
             db.execute('UPDATE entries SET transfer_peer=0 WHERE id=?', (out_id,))
         elif in_id:
             db.execute('UPDATE entries SET transfer_peer=0 WHERE id=?', (in_id,))
+        if 'items' in data:
+            sync_entry_items(db, out_id or in_id, data.get('items'))
         db.commit()
     out2, inn2 = _transfer_legs(db, tid)
     return jsonify({'ok': True, 'transfer_id': tid,
@@ -1205,11 +1217,11 @@ def upd_entry(eid):
     with _write_lock:
         db.execute(
             'UPDATE entries SET account_id=?, date=?, check_no=?, description=?, party=?, '
-            'debit=?, credit=?, pending=?, project=?, note=?, '
+            'debit=?, credit=?, pending=?, project=?, note=?, group_in=?, '
             'pay_method=?, print_tpl=?, remitter_id=?, beneficiary_id=? WHERE id=?',
             (merged['account_id'], merged['date'], merged['check_no'], merged['description'],
              merged['party'], merged['debit'], merged['credit'],
-             merged['pending'], merged['project'], merged['note'],
+             merged['pending'], merged['project'], merged['note'], merged['group_in'],
              (_pay_method(data['pay_method']) if 'pay_method' in data
               else (row['pay_method'] if 'pay_method' in row.keys() else '')),
              (str(data.get('print_tpl') or '') if 'print_tpl' in data

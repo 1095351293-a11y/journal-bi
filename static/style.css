@@ -129,6 +129,7 @@ button{font-family:inherit}
 .badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:99px;white-space:nowrap}
 .badge.ok{background:#f1f5f9;color:#64748b}
 .badge.pend{background:var(--amber-bg);color:var(--amber);font-weight:600}
+.badge.grp{background:#e0f2fe;color:#0369a1;font-weight:600}
 .badge.due{background:#fee2e2;color:#b91c1c;font-weight:700}
 .badge.soon{background:var(--amber-bg);color:var(--amber);font-weight:700}
 .tbl tbody tr.due-row td{background:#fef2f2}
@@ -767,12 +768,7 @@ body.agent-open .agent-fab{opacity:0;pointer-events:none;transform:scale(.8)}
 .ent-mode-btn.on{background:#1d4ed8;border-color:#1d4ed8;color:#fff;font-weight:600}
 .ent-mode .hint{margin-left:auto}
 .tr-route{display:flex;align-items:center;gap:10px}
-/* 调拨方向：本账户转出 / 集团给 */
-.tr-dir{display:flex;gap:8px;flex-wrap:wrap}
-.tr-dir-btn{font:inherit;font-size:13px;padding:6px 14px;border-radius:8px;cursor:pointer;
-  border:1px solid #e2e8f0;background:#fff;color:#475569}
-.tr-dir-btn:hover{border-color:#a9c4f4;color:#1d4ed8}
-.tr-dir-btn.on{background:#0f766e;border-color:#0f766e;color:#fff;font-weight:600}
+.tr-route select{flex:1}
 .tr-acc{display:flex;align-items:center;gap:6px;padding:8px 12px;border:1px solid #e2e8f0;
   border-radius:8px;background:#f8fafc;white-space:nowrap}
 .tr-arrow{font-weight:700;color:#94a3b8}

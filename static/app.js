@@ -683,8 +683,9 @@ function tagChips(tags, sel=false){
 }
 function curChip(cur){ return `<span class="cur-chip">${esc(cur)}</span>`; }
 function badge(entry){
-  return entry.pending ? '<span class="badge pend">未兑现/未到账</span>'
-                       : '<span class="badge ok">已入账</span>';
+  const gi = entry.group_in ? '<span class="badge grp">集团下拨</span> ' : '';
+  return gi + (entry.pending ? '<span class="badge pend">未兑现/未到账</span>'
+                             : '<span class="badge ok">已入账</span>');
 }
 
 /* ================================================================
@@ -1636,6 +1637,17 @@ function openEntryModal(entryId){
     return h;
   };
   const trOpts = trOptsHTML(acc.id);
+  /* 卖出账户也能换：全部账户按公司分组、组内银行优先带图标 */
+  const trFromOpts = (()=>{
+    const order = [acc.company_id, ...S.companies.map(c=>c.id).filter(id=>id!==acc.company_id)];
+    return order.map(cid=>{
+      const list = S.accounts.filter(a=>a.company_id===cid);
+      if(!list.length) return '';
+      const co = compById(cid);
+      return `<optgroup label="${esc(co?co.name:'其他公司')}">` + kindGroups(list).flatMap(g=>g.items).map(a=>
+        `<option value="${a.id}"${a.id===acc.id?' selected':''}>${(a.kind||'bank')==='cash'?'💵':'🏦'} ${esc(a.name)}（${esc(a.currency)}）</option>`).join('') + `</optgroup>`;
+    }).join('');
+  })();
   const modeSeg = !isTrEntry ? `
     <div class="ent-mode" id="entModeSeg">
       <button type="button" class="ent-mode-btn on" data-emode="normal">📝 普通流水</button>
@@ -1727,6 +1739,13 @@ function openEntryModal(entryId){
         <div class="field full"><label>摘要 *</label><input class="inp" name="description" value="${esc(e.description)}" required placeholder="例如：付 2026年9月员工工资（梁烈）"></div>
         <div class="field"><label>对方单位</label><input class="inp" name="party" value="${esc(e.party)}"></div>
         <div class="field"><label>资金计划项目</label><input class="inp" name="project" value="${esc(e.project)}"></div>
+        <div class="field full">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;color:var(--txt)">
+            <input type="checkbox" name="group_in" id="grpInChk" ${e.group_in?'checked':''} style="width:16px;height:16px">
+            <span>⬇️ 集团下拨<span class="muted small" style="font-weight:400">　集团拨款进本账户，只记一笔收入</span></span>
+          </label>
+          <div class="hint" id="grpInTip" style="margin-top:6px"></div>
+        </div>
         <div class="field"><label>收入（借方）<span id="entDebitCur">${esc(acc.currency)}</span></label><input class="inp" type="number" step="0.01" min="0" name="debit" value="${e.debit?r2(e.debit):''}" placeholder="0.00"></div>
         <div class="field"><label>支出（贷方）<span id="entCreditCur">${esc(acc.currency)}</span></label><input class="inp" type="number" step="0.01" min="0" name="credit" value="${e.credit?r2(e.credit):''}" placeholder="0.00"></div>
         <div class="field full">
@@ -1761,37 +1780,29 @@ function openEntryModal(entryId){
         </div>
       </div>
       <div class="form-grid" id="tfGroup" style="display:none">
-        <div class="field full">
-          <label>资金方向</label>
-          <div class="tr-dir" id="trDir">
-            <button type="button" class="tr-dir-btn on" data-trdir="out">⬆️ 本账户 → 其他账户</button>
-            <button type="button" class="tr-dir-btn" data-trdir="in">⬇️ 集团（外部）→ 本账户（集团给）</button>
-          </div>
-        </div>
         <div class="field"><label>日期 *</label><input class="inp" type="date" name="tr_date" id="trDate" value="${e.date}"></div>
         <div class="field"><label>摘要</label><input class="inp" name="tr_desc" id="trDesc" value="${isTrEntry?esc(e.description||'资金调拨'):'资金调拨'}"></div>
         <div class="field full">
           <label>账户对调：卖出账户 → 买入账户</label>
           <div class="tr-route">
-            <div class="tr-acc">
-              <span class="muted small">卖出</span>
-              <b id="trFromName">${esc(trFromAcc.name)}</b>
-              <span class="cur-chip" id="trFromCur">${esc(trFromAcc.currency)}</span>
-            </div>
+            <select class="inp" id="trFromSel" name="tr_from">${trFromOpts}</select>
             <span class="tr-arrow">→</span>
             <select class="inp" name="tr_to" id="trTo">${trOpts}</select>
-            <div class="tr-acc" id="trToFixed" style="display:none">
-              <span class="muted small">买入</span>
-              <b id="trToName"></b>
-              <span class="cur-chip" id="trToCur"></span>
-            </div>
           </div>
           <div class="hint" id="trRouteTip" style="margin-top:6px"></div>
         </div>
         <div class="field" id="trOutAmtWrap"><label>卖出金额 * <span class="cur-chip" id="trOutCur">${esc(trFromAcc.currency)}</span></label>
           <input class="inp" type="number" step="0.01" min="0" name="tr_amount" id="trAmount" placeholder="0.00" value="${(!isNew && !isTrEntry) ? (parseFloat(e.credit)||parseFloat(e.debit)||'') : ''}"></div>
-        <div class="field"><label><span id="trToLbl">买入金额</span> <span class="cur-chip" id="trInCur"></span></label>
+        <div class="field"><label>买入金额 <span class="cur-chip" id="trInCur"></span></label>
           <input class="inp" type="number" step="0.01" min="0" name="tr_to_amount" id="trToAmount" placeholder="0.00"></div>
+        <div class="field full">
+          <label style="display:flex;align-items:center;justify-content:space-between">
+            <span>🧩 多笔合记 / 小明细<span class="muted small" style="font-weight:400">　这笔调拨由几笔组成时用，导出按小笔逐行展开</span></span>
+            <button type="button" class="btn sm" id="trItemAddBtn">＋ 添加小明细</button>
+          </label>
+          <div id="trItemEditor" class="item-editor"></div>
+          <div id="trItemSumTip" class="hint" style="margin-top:6px"></div>
+        </div>
         <div class="field full"><label>备注（可选）</label>
           <textarea class="inp" name="tr_note" id="trNote" rows="2" placeholder="例如：港币换人民币、提取备用金、上缴集团资金池…"></textarea></div>
         <div class="field full">
@@ -1808,6 +1819,26 @@ function openEntryModal(entryId){
     </form>`);
 
   const form = $('#entryForm');
+
+  /* ---------- 集团下拨：勾选后只记收入，顺手补默认摘要 ---------- */
+  (function groupIn(){
+    const chk = $('#grpInChk'); if(!chk) return;
+    const debit = form.debit, credit = form.credit, tip = $('#grpInTip');
+    const apply = ()=>{
+      if(chk.checked){
+        if(debit){ debit.value = ''; debit.disabled = true; }
+        if(credit) credit.disabled = false;
+        if(form.description && !form.description.value.trim()) form.description.value = '收集团资金下拨';
+        if(credit && !(parseFloat(credit.value) > 0)) credit.focus();
+        if(tip) tip.innerHTML = '集团下拨：金额填「收入（借方）」，支出栏不用填；保存后列表里这笔会带「集团下拨」标记。';
+      }else{
+        if(debit) debit.disabled = false;
+        if(tip) tip.innerHTML = '';
+      }
+    };
+    chk.addEventListener('change', apply);
+    apply();
+  })();
 
   /* 换账户时币种跟着变：金额数字不折算，只把提示说清楚 */
   (function accSwitch(){
@@ -2023,7 +2054,6 @@ function openEntryModal(entryId){
 
   /* ---------- 资金调拨模式（新增时可切换） ---------- */
   let entMode = 'normal';
-  let trDir = 'out';                 // out=本账户转出，in=集团给（集团外部 → 本账户）
   const syncTrTo = ()=>{
     const to = +($('#trTo')?.value || 0);
     const toAcc = to ? accById(to) : null;
@@ -2042,38 +2072,6 @@ function openEntryModal(entryId){
       : `跨币种（${esc(trFromAcc.currency)} → ${esc(toAcc.currency)}）：先填卖出金额，再填买入金额，两边按各自币种同时入账。`;
     if(same) toAmt.value = amt.value;
   };
-  /* 方向切换：集团给时分不出卖出账户，改为「集团（外部）→ 本账户」，只填一个金额 */
-  const setTrDir = d=>{
-    trDir = d;
-    $$('[data-trdir]').forEach(b=>b.classList.toggle('on', b.dataset.trdir===d));
-    const fromNm = $('#trFromName'), fromCu = $('#trFromCur'), toSel = $('#trTo'),
-          toFixed = $('#trToFixed'), toNm = $('#trToName'), toCu = $('#trToCur'),
-          outWrap = $('#trOutAmtWrap'), toLbl = $('#trToLbl'), inCur = $('#trInCur'),
-          tip = $('#trRouteTip');
-    if(d === 'in'){
-      if(fromNm) fromNm.textContent = '集团（外部）';
-      if(fromCu) fromCu.style.display = 'none';
-      if(toSel) toSel.style.display = 'none';
-      if(toFixed) toFixed.style.display = '';
-      if(toNm) toNm.textContent = trFromAcc.name;
-      if(toCu) toCu.textContent = trFromAcc.currency;
-      if(inCur) inCur.textContent = trFromAcc.currency;
-      if(outWrap) outWrap.style.display = 'none';
-      if(toLbl) toLbl.textContent = '收到金额 *';
-      const toAmt = $('#trToAmount');
-      if(toAmt) toAmt.disabled = false;
-      if(tip) tip.innerHTML = '集团给：只在本账户记一笔收入，不生成对方流水。';
-    }else{
-      if(fromNm) fromNm.textContent = trFromAcc.name;
-      if(fromCu) fromCu.style.display = '';
-      if(toSel) toSel.style.display = '';
-      if(toFixed) toFixed.style.display = 'none';
-      if(outWrap) outWrap.style.display = '';
-      if(toLbl) toLbl.textContent = '买入金额';
-      syncTrTo();
-    }
-    if(form.tr_amount) form.tr_amount.required = (d === 'out');
-  };
   const setEntMode = m=>{
     entMode = m;
     const g1 = $('#nfGroup'), g2 = $('#tfGroup');
@@ -2083,14 +2081,9 @@ function openEntryModal(entryId){
     // 隐藏的普通表单不应该参与必填校验（否则调拨模式提交被拦下且无法聚焦）
     if(form.description) form.description.required = (m==='normal');
     if(form.date) form.date.required = (m==='normal');
-    if(form.tr_amount) form.tr_amount.required = (m==='transfer' && trDir==='out');
-    if(m==='transfer') setTrDir(trDir);
+    if(form.tr_amount) form.tr_amount.required = (m==='transfer');
+    if(m==='transfer') syncTrTo();
   };
-  const dirBox = $('#trDir');
-  if(dirBox) dirBox.addEventListener('click', ev=>{
-    const b = ev.target.closest('[data-trdir]'); if(!b) return;
-    setTrDir(b.dataset.trdir);
-  });
   const seg = $('#entModeSeg');
   if(seg) seg.addEventListener('click', ev=>{
     const b = ev.target.closest('[data-emode]'); if(!b) return;
@@ -2104,6 +2097,69 @@ function openEntryModal(entryId){
     });
     syncTrTo();
   }
+  /* 卖出账户也能换：换完重建买入选项（排除同一个账户），币种跟着变 */
+  const trFromSel = $('#trFromSel');
+  if(trFromSel){
+    trFromSel.addEventListener('change', ()=>{
+      trFromAcc = accById(+trFromSel.value) || trFromAcc;
+      const toSel = $('#trTo'), cur = $('#trOutCur');
+      if(cur) cur.textContent = trFromAcc.currency;
+      if(toSel){
+        toSel.innerHTML = trOptsHTML(trFromAcc.id);
+        toSel.value = '0';
+      }
+      syncTrTo();
+    });
+  }
+
+  /* ---------- 调拨的小明细：挂在调出那条流水上 ---------- */
+  let trItems = ((isTrEntry && e.items) || []).map(it=>({
+    description: it.description || '', party: it.party || '', amount: it.amount || ''}));
+  const trItemBox = $('#trItemEditor'), trItemTip = $('#trItemSumTip');
+  const trItemsTotal = ()=> trItems.reduce((s,it)=>s+(parseFloat(it.amount)||0), 0);
+  function paintTrItemTip(){
+    if(!trItemTip) return;
+    trItemTip.innerHTML = trItems.length
+      ? `已加 ${trItems.length} 行，合计 <b>${fmt(trItemsTotal())}</b>。金额以「卖出金额」为准，明细只用于导出展开。`
+      : '';
+  }
+  function renderTrItems(){
+    if(!trItemBox) return;
+    trItemBox.innerHTML = trItems.length
+      ? `<div class="item-line item-head"><span>#</span><span>小明细摘要</span><span>对方单位</span><span>金额</span><span></span></div>`
+        + trItems.map((it,i)=>`
+          <div class="item-line" data-i="${i}">
+            <span class="muted small ctr">${i+1}</span>
+            <input class="inp" data-k="description" value="${esc(it.description)}" placeholder="例如：11 月租金">
+            <input class="inp" data-k="party" value="${esc(it.party)}" placeholder="对方（可空）">
+            <input class="inp" type="number" step="0.01" min="0" data-k="amount" value="${esc(it.amount)}" placeholder="0.00">
+            <button type="button" class="btn sm danger" data-tri-del="${i}" title="删除这行明细">✕</button>
+          </div>`).join('')
+      : '<div class="hint">还没有小明细。点右上「＋ 添加小明细」，把这次调拨拆成几笔（导出按小笔展开）。</div>';
+    paintTrItemTip();
+  }
+  if($('#trItemAddBtn')){
+    $('#trItemAddBtn').addEventListener('click', ()=>{
+      const last = trItems[trItems.length-1];
+      trItems.push({description:'', party:last?last.party:'', amount:''});
+      renderTrItems();
+      const lines = $$('.item-line[data-i]', trItemBox);
+      lines[lines.length-1]?.querySelector('input')?.focus();
+    });
+    trItemBox.addEventListener('input', ev=>{
+      const line = ev.target.closest('.item-line'); if(!line) return;
+      const i = +line.dataset.i, k = ev.target.dataset.k; if(!k) return;
+      trItems[i][k] = ev.target.value;
+      paintTrItemTip();        // 只刷新合计，不重建 DOM（重建会把正在输入的框换掉）
+    });
+    trItemBox.addEventListener('click', ev=>{
+      const b = ev.target.closest('[data-tri-del]'); if(!b) return;
+      ev.preventDefault(); ev.stopPropagation();
+      trItems.splice(+b.dataset.triDel, 1);
+      renderTrItems();
+    });
+    renderTrItems();
+  }
 
   /* ---------- 编辑已有的调拨：拉两边原值填进来，直接开在调拨模式 ----------
      调拨是一组两条流水，所以无论从「支出那条」还是「收入那条」点编辑进来，
@@ -2112,23 +2168,11 @@ function openEntryModal(entryId){
     setEntMode('transfer');
     api(`/api/transfers/${encodeURIComponent(e.transfer_id)}`).then(g=>{
       const o = g.out, i = g.in;
-      if(!o && i){
-        // 集团给：只有本账户这一条收入腿
-        trFromAcc = accById(i.account_id) || trFromAcc;
-        setTrDir('in');
-        $('#trDate').value = i.date || e.date;
-        $('#trDesc').value = i.description || '收集团资金下拨';
-        $('#trNote').value = i.note || '';
-        const toAmt = $('#trToAmount');
-        if(toAmt) toAmt.value = i.debit || '';
-        return;
-      }
       if(!o) return;
       trFromAcc = accById(o.account_id) || trFromAcc;
-      setTrDir('out');
-      const nm = $('#trFromName'), cu = $('#trFromCur'), toSel = $('#trTo');
-      if(nm) nm.textContent = trFromAcc.name;
-      if(cu) cu.textContent = trFromAcc.currency;
+      const fromSel = $('#trFromSel'), cur = $('#trOutCur'), toSel = $('#trTo');
+      if(fromSel) fromSel.value = String(trFromAcc.id);
+      if(cur) cur.textContent = trFromAcc.currency;
       if(toSel){
         toSel.innerHTML = trOptsHTML(trFromAcc.id);
         toSel.value = i ? String(i.account_id) : '0';
@@ -2139,6 +2183,9 @@ function openEntryModal(entryId){
       $('#trAmount').value = o.credit || '';
       const toAmt = $('#trToAmount');
       if(toAmt) toAmt.value = i ? (i.debit || '') : '';
+      trItems = (o.items || []).map(it=>({description: it.description || '', party: it.party || '',
+                                           amount: it.amount || ''}));
+      renderTrItems();
       syncTrTo();
     }).catch(err=>jfFlash('读取调拨信息失败：' + err.message, true));
   }
@@ -2665,38 +2712,24 @@ function openEntryModal(entryId){
   form.addEventListener('submit', async ev=>{
     ev.preventDefault();
     if(entMode==='transfer'){
-      let body;
-      if(trDir === 'in'){
-        const amt = parseFloat($('#trToAmount').value) || 0;
-        if(!(amt > 0)){ alert('请填写收到金额'); return; }
-        if(!isNew && !isTrEntry){
-          alert('「集团给」只适用于新建调拨。要把这笔普通流水改成收入，请切回「📝 普通流水」，把金额填到「收入（借方）」。');
-          return;
-        }
-        body = {
-          from_account_id: 0,                 // 钱从集团外部来，没有调出账户
-          to_account_id: trFromAcc.id,        // 本账户收钱
-          date: $('#trDate').value,
-          amount: amt,
-          to_amount: amt,
-          description: ($('#trDesc').value || '').trim() || '收集团资金下拨',
-          note: ($('#trNote').value || '').trim(),
-        };
-      }else{
-        const ta = +($('#trTo').value || 0);
-        const amt = parseFloat($('#trAmount').value) || 0;
-        if(!(amt>0)){ alert('请填写调拨金额'); return; }
-        const toAmt = ta ? (parseFloat($('#trToAmount').value) || amt) : 0;
-        body = {
-          from_account_id: trFromAcc.id,
-          to_account_id: ta,
-          date: $('#trDate').value,
-          amount: amt,
-          to_amount: toAmt,
-          description: ($('#trDesc').value || '').trim() || '资金调拨',
-          note: ($('#trNote').value || '').trim(),
-        };
-      }
+      const ta = +($('#trTo').value || 0);
+      const amt = parseFloat($('#trAmount').value) || 0;
+      if(!(amt>0)){ alert('请填写调拨金额'); return; }
+      const toAmt = ta ? (parseFloat($('#trToAmount').value) || amt) : 0;
+      const body = {
+        from_account_id: trFromAcc.id,
+        to_account_id: ta,
+        date: $('#trDate').value,
+        amount: amt,
+        to_amount: toAmt,
+        description: ($('#trDesc').value || '').trim() || '资金调拨',
+        note: ($('#trNote').value || '').trim(),
+        items: trItems.filter(it=>(parseFloat(it.amount)||0)>0).map(it=>({
+          description: (it.description||'').trim(),
+          party: (it.party||'').trim(),
+          amount: parseFloat(it.amount)||0,
+        })),
+      };
       try{
         if(isTrEntry)        await jput(`/api/transfers/${encodeURIComponent(e.transfer_id)}`, body);
         else if(isNew)       await jpost('/api/transfers', body);
@@ -2733,6 +2766,7 @@ function openEntryModal(entryId){
       description: fd.get('description').trim(), party: fd.get('party').trim(),
       project: fd.get('project').trim(), note: (fd.get('note')||'').trim(),
       debit, credit, pending: form.pending.checked,
+      group_in: $('#grpInChk')?.checked ? 1 : 0,
       pay_method: fd.get('pay_method') || '',
       print_tpl: fd.get('print_tpl') || '',
       remitter_id: +($('#entRemitterId')?.value || 0),
