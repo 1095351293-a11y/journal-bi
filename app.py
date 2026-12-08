@@ -942,8 +942,8 @@ def add_transfer():
         taid = int(data.get('to_account_id') or 0)
     except (TypeError, ValueError):
         return bad('账户参数不正确')
-    if not faid:
-        return bad('请选择调出账户')
+    if not faid and not taid:
+        return bad('请选择调出或调入账户')
     try:
         amount = round(float(data.get('amount') or 0), 2)
     except (TypeError, ValueError):
@@ -956,9 +956,11 @@ def add_transfer():
     if taid and taid == faid:
         return bad('调出账户与调入账户不能相同')
     db = get_db()
-    facc = db.execute('SELECT * FROM accounts WHERE id=?', (faid,)).fetchone()
-    if not facc:
-        return bad('调出账户不存在', 404)
+    facc = None
+    if faid:
+        facc = db.execute('SELECT * FROM accounts WHERE id=?', (faid,)).fetchone()
+        if not facc:
+            return bad('调出账户不存在', 404)
     tacc = None
     if taid:
         tacc = db.execute('SELECT * FROM accounts WHERE id=?', (taid,)).fetchone()
@@ -988,14 +990,17 @@ def add_transfer():
         return cur.lastrowid
 
     with _write_lock:
-        out_id = ins(faid, 0, amount)          # 调出方：支出
+        out_id = ins(faid, 0, amount) if faid else 0   # 调出方：支出（集团给时没有这条）
         in_id = 0
         if taid:
-            in_id = ins(taid, to_amount, 0)    # 调入方：收入
+            in_id = ins(taid, to_amount, 0)            # 调入方：收入
+        if out_id and in_id:
             db.execute('UPDATE entries SET transfer_peer=? WHERE id=?', (in_id, out_id))
             db.execute('UPDATE entries SET transfer_peer=? WHERE id=?', (out_id, in_id))
-        else:
+        elif out_id:
             db.execute('UPDATE entries SET transfer_peer=0 WHERE id=?', (out_id,))
+        elif in_id:
+            db.execute('UPDATE entries SET transfer_peer=0 WHERE id=?', (in_id,))
         db.commit()
     rows = db.execute('SELECT * FROM entries WHERE id IN (?,?)', (out_id, in_id)).fetchall()
     got = {r['id']: serialize_entries(db, [r])[0] for r in rows}
@@ -1019,8 +1024,8 @@ def _transfer_fields(data, db, from_id=None):
         taid = int(data.get('to_account_id') or 0)
     except (TypeError, ValueError):
         return '账户参数不正确', None
-    if not faid:
-        return '请选择调出账户', None
+    if not faid and not taid:
+        return '请选择调出或调入账户', None
     try:
         amount = round(float(data.get('amount') or 0), 2)
     except (TypeError, ValueError):
@@ -1032,7 +1037,7 @@ def _transfer_fields(data, db, from_id=None):
         return '日期格式应为 YYYY-MM-DD', None
     if taid and taid == faid:
         return '调出账户与调入账户不能相同', None
-    if not db.execute('SELECT id FROM accounts WHERE id=?', (faid,)).fetchone():
+    if faid and not db.execute('SELECT id FROM accounts WHERE id=?', (faid,)).fetchone():
         return '调出账户不存在', None
     if taid and not db.execute('SELECT id FROM accounts WHERE id=?', (taid,)).fetchone():
         return '调入账户不存在', None
@@ -1056,9 +1061,9 @@ def get_transfer(tid):
     """编辑调拨弹窗要用的两边原值：调出账户/金额、调入账户/金额。"""
     db = get_db()
     out, inn = _transfer_legs(db, tid)
-    if not out:
+    if not out and not inn:
         return bad('这笔调拨不存在', 404)
-    so = serialize_entries(db, [out])[0]
+    so = serialize_entries(db, [out])[0] if out else None
     si = serialize_entries(db, [inn])[0] if inn else None
     return jsonify({'ok': True, 'transfer_id': tid, 'out': so, 'in': si})
 
@@ -1071,16 +1076,33 @@ def upd_transfer(tid):
     """
     db = get_db()
     out, inn = _transfer_legs(db, tid)
-    if not out:
+    if not out and not inn:
         return bad('这笔调拨不存在', 404)
     err, f = _transfer_fields(request.get_json(force=True) or {}, db)
     if err:
         return bad(err)
     with _write_lock:
-        db.execute('UPDATE entries SET account_id=?, date=?, description=?, note=?, '
-                   'debit=0, credit=? WHERE id=?',
-                   (f['faid'], f['date'], f['description'], f['note'],
-                    f['amount'], out['id']))
+        # 调出腿：faid=0 表示集团给（没有调出腿，要是有旧的调出腿就删掉）
+        if f['faid']:
+            if out:
+                db.execute('UPDATE entries SET account_id=?, date=?, description=?, note=?, '
+                           'debit=0, credit=? WHERE id=?',
+                           (f['faid'], f['date'], f['description'], f['note'],
+                            f['amount'], out['id']))
+                out_id = out['id']
+            else:
+                cur = db.execute(
+                    'INSERT INTO entries(account_id,date,check_no,description,party,'
+                    'debit,credit,pending,project,note,created_at,transfer_id,transfer_peer) '
+                    'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                    (f['faid'], f['date'], '', f['description'], '',
+                     0, f['amount'], 0, '', f['note'], now_iso(), tid, inn['id'] if inn else 0))
+                out_id = cur.lastrowid
+        else:
+            if out:
+                _purge_entry(db, out['id'])
+            out_id = 0
+        # 调入腿：taid=0 表示调到集团外部（只留调出腿）
         if f['taid']:
             if inn:
                 db.execute('UPDATE entries SET account_id=?, date=?, description=?, '
@@ -1094,14 +1116,19 @@ def upd_transfer(tid):
                     'debit,credit,pending,project,note,created_at,transfer_id,transfer_peer) '
                     'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
                     (f['taid'], f['date'], '', f['description'], '',
-                     f['to_amount'], 0, 0, '', f['note'], now_iso(), tid, out['id']))
+                     f['to_amount'], 0, 0, '', f['note'], now_iso(), tid, out_id))
                 in_id = cur.lastrowid
-            db.execute('UPDATE entries SET transfer_peer=? WHERE id=?', (in_id, out['id']))
-            db.execute('UPDATE entries SET transfer_peer=? WHERE id=?', (out['id'], in_id))
         else:
             if inn:
                 _purge_entry(db, inn['id'])
-            db.execute('UPDATE entries SET transfer_peer=0 WHERE id=?', (out['id'],))
+            in_id = 0
+        if out_id and in_id:
+            db.execute('UPDATE entries SET transfer_peer=? WHERE id=?', (in_id, out_id))
+            db.execute('UPDATE entries SET transfer_peer=? WHERE id=?', (out_id, in_id))
+        elif out_id:
+            db.execute('UPDATE entries SET transfer_peer=0 WHERE id=?', (out_id,))
+        elif in_id:
+            db.execute('UPDATE entries SET transfer_peer=0 WHERE id=?', (in_id,))
         db.commit()
     out2, inn2 = _transfer_legs(db, tid)
     return jsonify({'ok': True, 'transfer_id': tid,
