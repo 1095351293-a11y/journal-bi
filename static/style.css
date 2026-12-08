@@ -701,8 +701,11 @@ body.agent-open .agent-fab{opacity:0;pointer-events:none;transform:scale(.8)}
 .apick-tick{flex:0 0 auto;font-size:12px}
 /* 公司内再按「银行账户 / 库存现金」分类 */
 .apick-sg + .apick-sg{border-top:1px dashed #e2e8f0;margin-top:2px}
-.apick-sg-h{display:flex;align-items:center;gap:6px;padding:6px 10px 1px 12px;
+.apick-sg-h{display:flex;align-items:center;gap:6px;width:100%;padding:6px 10px 1px 12px;
+  background:none;border:0;cursor:pointer;text-align:left;
   font-size:11px;font-weight:700;color:#64748b}
+.apick-sg-h:hover{color:#334155}
+.apick-sg-h.col{padding-bottom:4px}
 .apick-sg .apick-it{padding-left:26px}
 .apick-empty{padding:14px;text-align:center;color:var(--muted);font-size:12px}
 
@@ -729,8 +732,11 @@ body.agent-open .agent-fab{opacity:0;pointer-events:none;transform:scale(.8)}
   font-size:14px;font-weight:700;color:#334155}
 .co-group-head .hint{font-weight:400}
 /* 公司内部的「银行 / 现金」小标题（看板账户卡片） */
-.acc-kind-head{display:flex;align-items:baseline;gap:8px;margin:12px 0 6px;
+.acc-kind-head{display:flex;align-items:baseline;gap:8px;margin:12px 0 6px;padding:0;
+  background:none;border:0;cursor:pointer;text-align:left;
   font-size:12px;font-weight:700;color:#64748b}
+.acc-kind-head:hover{color:#334155}
+.acc-kind-head.col{margin-bottom:2px}
 .acc-kind-head .hint{font-weight:400}
 /* 可收起的公司分组（现金 / 定期） */
 .co-group-head.foldable{cursor:pointer;align-items:center;border-radius:8px;padding:4px 6px;

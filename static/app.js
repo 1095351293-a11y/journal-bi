@@ -74,6 +74,9 @@ const coParam  = () => isAllCo() ? '' : ('company_id=' + S.company);
 /* 日记账账户选择器：面板开合 + 按公司收起的分组 */
 let jrPickOpen = false;
 let jrCollapsedCo = new Set();
+/* 「银行 / 现金」分段的收起状态（key = 公司或单公司前缀 + :bank/:cash） */
+let jrCollapsedKind = new Set();
+let dashCollapsedKind = new Set();
 /* 现金 / 定期 页「全部公司」下按公司收起的分组 */
 let cashFoldCo = new Set();
 let depFoldCo  = new Set();
@@ -717,9 +720,15 @@ async function renderDashboard(){
         </div>
       </div>`;
   };
-  const kindBlock = list => kindGroups(list).map(g=>`
-        <div class="acc-kind-head">${g.icon} ${g.label}<span class="hint">${g.items.length} 个</span></div>
-        <div class="grid-cards">${g.items.map(accCard).join('')}</div>`).join('');
+  const kindBlock = (list, coId) => kindGroups(list).map(g=>{
+    const ck = 'co:' + coId + ':' + g.k;
+    const col = dashCollapsedKind.has(ck);
+    return `
+        <button type="button" class="acc-kind-head${col?' col':''}" data-action="dash-kind" data-key="${ck}">
+          <span class="apick-chv">${col?'▸':'▾'}</span>${g.icon} ${g.label}<span class="hint">${g.items.length} 个</span>
+        </button>
+        ${col ? '' : `<div class="grid-cards">${g.items.map(accCard).join('')}</div>`}`;
+  }).join('');
   const cardsHTML = isAllCo()
     ? (S.companies.map(cp=>{
         const list = d.accounts.filter(a=>a.company_id===cp.id);
@@ -727,9 +736,9 @@ async function renderDashboard(){
         const sub = list.reduce((s,a)=>s+a.book*rate(a),0);
         return `<div class="co-group-head">🏢 ${esc(cp.name)}
             <span class="hint">${list.length} 个账户　折 MOP ${fmtI(sub)}</span></div>
-          ${kindBlock(list)}`;
+          ${kindBlock(list, cp.id)}`;
       }).join('') || '<div class="card empty-hint">还没有账户</div>')
-    : (kindBlock(d.accounts) || '<div class="card empty-hint">该公司还没有账户，去"公司与账户"添加</div>');
+    : (kindBlock(d.accounts, S.company) || '<div class="card empty-hint">该公司还没有账户，去"公司与账户"添加</div>');
 
   // 看板只留「账户余额」卡片；顶部 KPI 概览、提醒条与收支柱状图已按要求去掉
   c.innerHTML = `
@@ -1138,12 +1147,18 @@ function kindGroups(list){
     {k:'cash', label:'库存现金', icon:'💵', items:list.filter(a=>(a.kind||'bank')==='cash')},
   ].filter(g=>g.items.length);
 }
-/* 公司内部再按「银行账户 / 库存现金」分两段，银行在上、现金在下 */
-function apickGroups(list){
-  return kindGroups(list).map(g=>`<div class="apick-sg">
-      <div class="apick-sg-h">${g.icon} ${g.label}<span class="apick-cnt">${g.items.length}</span></div>
-      ${g.items.map(apickItem).join('')}
-    </div>`).join('');
+/* 公司内部再按「银行账户 / 库存现金」分两段，银行在上、现金在下；点小标题可收起 */
+function apickGroups(list, key){
+  return kindGroups(list).map(g=>{
+    const ck = key + ':' + g.k;
+    const col = jrCollapsedKind.has(ck);
+    return `<div class="apick-sg">
+      <button type="button" class="apick-sg-h${col?' col':''}" data-action="apick-kind" data-key="${ck}">
+        <span class="apick-chv">${col?'▸':'▾'}</span>${g.icon} ${g.label}<span class="apick-cnt">${g.items.length}</span>
+      </button>
+      ${col ? '' : g.items.map(apickItem).join('')}
+    </div>`;
+  }).join('');
 }
 function jrPickHTML(){
   const accs = coAccs();
@@ -1160,7 +1175,7 @@ function jrPickHTML(){
     </button>`;
   let body;
   if(!isAllCo()){
-    body = apickGroups(accs) || '<div class="apick-empty">该公司还没有账户</div>';
+    body = apickGroups(accs, 'co:' + S.company) || '<div class="apick-empty">该公司还没有账户</div>';
   }else{
     body = S.companies.map(cp=>{
       const list = S.accounts.filter(a=>a.company_id===cp.id);
@@ -1172,7 +1187,7 @@ function jrPickHTML(){
           <span class="apick-gname">${esc(cp.name)}</span>
           <span class="apick-cnt">${list.length}</span>
         </button>
-        ${col ? '' : `<div class="apick-items">${apickGroups(list)}</div>`}
+        ${col ? '' : `<div class="apick-items">${apickGroups(list, 'co:' + cp.id)}</div>`}
       </div>`;
     }).join('') || '<div class="apick-empty">还没有账户</div>';
   }
@@ -5550,6 +5565,18 @@ document.addEventListener('click', async e=>{
         const co = +el.dataset.co;
         if(jrCollapsedCo.has(co)) jrCollapsedCo.delete(co); else jrCollapsedCo.add(co);
         paintJrPick();
+        break;
+      }
+      case 'apick-kind': {
+        const ck = el.dataset.key;
+        if(jrCollapsedKind.has(ck)) jrCollapsedKind.delete(ck); else jrCollapsedKind.add(ck);
+        paintJrPick();
+        break;
+      }
+      case 'dash-kind': {
+        const ck = el.dataset.key;
+        if(dashCollapsedKind.has(ck)) dashCollapsedKind.delete(ck); else dashCollapsedKind.add(ck);
+        renderDashboard();
         break;
       }
       case 'apick-pick': {

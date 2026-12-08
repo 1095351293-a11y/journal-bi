@@ -7,6 +7,15 @@
 
 ## 2026-12-08
 
+### 39. 「银行 / 现金」分段只能看不能收，账户多了还是要滚
+
+**现象**：看板和账户下拉里新加的「🏦 银行账户 / 💵 库存现金」小标题是死文本，账户一多（单公司 7 个、全部公司 30 多个）还是得整列滚。
+**原因**：第 37、38 条只做了分组渲染，`jrCollapsedCo`（按公司收起）没往下延伸到 kind 层级，看板更是完全没有收起状态。
+**解决**：小标题改成 `<button data-action>`，加两套独立状态 `jrCollapsedKind` / `dashCollapsedKind`（key 统一为 `co:<公司id>:bank|cash`），点一下隐藏该段条目、箭头 ▾→▸，再点恢复；空组仍不渲染，收起状态只存在内存里（与 `jrCollapsedCo`、`cashFoldCo` 同口径，刷新归位）。
+**涉及文件**：`static/app.js`（`jrCollapsedKind`/`dashCollapsedKind`、`apickGroups(list,key)`、看板 `kindBlock(list,coId)`、`apick-kind`/`dash-kind` 两个 case）、`static/style.css`（`.apick-sg-h`、`.acc-kind-head` 按钮化 + hover）、`static/index.html`（`app.js?v=2.26.6`、`style.css?v=2.26.3`）
+**验证**：8766 副本 + 无头浏览器——看板点「🏦 银行账户 4 个」四张卡片收起、箭头转 ▸，再点复原；下拉里点银行段只收银行、现金段照常显示，再点恢复；两次抓控制台均为空，无 JS 报错。
+**提交**：本次
+
 ### 38. 看板账户卡片与调拨的买入账户下拉，还是银行现金混排
 
 **现象**：账户选择器分好银行/现金后，看板（总览）的账户余额卡片、以及新增流水切「资金调拨」后的「买入账户」下拉仍是平铺，银行户和库存现金交错。
