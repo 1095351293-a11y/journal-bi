@@ -52,3 +52,7 @@ tools/_ui_shot.png
 tools/_desk_tpl/
 tools/_desk_tpl*/
 tools/_write_shot.png
+
+# 临时调试脚本与截图（_dbg_ 前缀约定不入库）
+tools/_dbg_*.mjs
+tools/_record_shot.png
