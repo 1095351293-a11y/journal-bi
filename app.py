@@ -205,6 +205,14 @@ _migrate()
 _write_lock = threading.Lock()
 DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 
+# 账页排序（界面日记账与两个导出共用，保证看到的和导出的顺序一致）：
+# 同一天里，「集团下拨」自动补的那笔收入排在它对应的那笔支出之前——先下拨、再支付，
+# 余额从 0 往上加，不会先蹦出一个负数。group_in 只挂在自动收入上，
+# 所以拿它当这对流水的锚点（group_link 指回支出），收入用支出的位置、并抢在它前面。
+ENTRY_ORDER = ('date, '
+               'CASE WHEN group_in=1 AND group_link>0 THEN group_link ELSE id END, '
+               'CASE WHEN group_in=1 THEN 0 ELSE 1 END, id')
+
 
 # ---------------------------------------------------------------- helpers
 def get_db():
@@ -589,8 +597,8 @@ def list_entries():
     acc = db.execute('SELECT * FROM accounts WHERE id=?', (aid,)).fetchone()
     if not acc:
         return bad('账户不存在', 404)
-    rows = db.execute('SELECT * FROM entries WHERE account_id=? '
-                      'ORDER BY date, id', (aid,)).fetchall()
+    rows = db.execute(f'SELECT * FROM entries WHERE account_id=? '
+                      f'ORDER BY {ENTRY_ORDER}', (aid,)).fetchall()
     return jsonify({'account': rowdict(acc), 'entries': serialize_entries(db, rows)})
 
 
@@ -2453,8 +2461,8 @@ def export_excel():
     G_FROM, G_TO = frm, to
 
     def write_account_block(ws, r, acc, frm=G_FROM, to=G_TO):
-        all_rows = db.execute('SELECT * FROM entries WHERE account_id=? '
-                              'ORDER BY date, id', (acc['id'],)).fetchall()
+        all_rows = db.execute(f'SELECT * FROM entries WHERE account_id=? '
+                              f'ORDER BY {ENTRY_ORDER}', (acc['id'],)).fetchall()
         start_bal = acc['opening']
         if frm:
             start_bal += sum((e['debit'] - e['credit']) for e in all_rows
@@ -2790,8 +2798,8 @@ def export_excel():
         per = {}
         all_ids = []
         for a in accs:
-            rows = db.execute('SELECT * FROM entries WHERE account_id=? '
-                              'ORDER BY date, id', (a['id'],)).fetchall()
+            rows = db.execute(f'SELECT * FROM entries WHERE account_id=? '
+                              f'ORDER BY {ENTRY_ORDER}', (a['id'],)).fetchall()
             bal = a['opening']
             for e in rows:
                 if frm_ and e['date'] < frm_ and not e['pending']:

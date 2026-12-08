@@ -1440,3 +1440,41 @@
 **涉及**：`html_export.py`（新增）、`app.py`（新路由 + import）、`static/app.js`（弹窗按钮、doMasterExport 分流、文案）、`static/index.html`（2.26.2）
 
 **提交**：本次
+
+---
+
+## 2026-12-08 账页顺序：同一天里「集团下拨」自动收入排在对应支出之前
+
+**现象**：勾了「集团下拨」的支出，当天流水里是「支出 11,232.85 → 实际余额 -11,232.85」在上面，
+自动补的「收集团资金下拨 11,232.85 → 余额 0.00」在下面。用户要求「先下拨，再支付」——
+账上应该先看到集团把钱拨进来，再看到这笔钱花出去，余额从 0 往上加，不该先蹦出一个负数。
+
+**原因**：`/api/entries` 用 `ORDER BY date, id`，自动收入是勾选后才 INSERT 的，
+id 必然比它对应的支出大，所以同一天里排在支出后面。余额列又按这个顺序累加。
+
+**解决**：新增模块级常量 `ENTRY_ORDER`（app.py 顶部），把「这对流水」的锚点定在支出那条的 id 上：
+
+```sql
+ORDER BY date,
+  CASE WHEN group_in=1 AND group_link>0 THEN group_link ELSE id END,
+  CASE WHEN group_in=1 THEN 0 ELSE 1 END,
+  id
+```
+
+- `group_in=1` 只挂在自动生成的收入上，且 `group_link` 指回支出，所以整库只影响这一对；
+- 收入借用支出原来的位置，并抢在它前面 → 其余流水的相对顺序一律不动；
+- 三个账页取数点统一改用该常量，保证「界面看到的」与「导出的」顺序、余额完全一致：
+  `list_entries`（/api/entries，界面日记账）、`export_excel` 的 `write_account_block`（Excel 账页）、
+  另一个账页导出里的逐账户取数。
+- 只动后端 SQL，前端未改，`static` 版本号不动。
+
+**验证**（生产库副本 `%TEMP%\jbtest_ord` + 8797 隔离实例，真实库零写）：
+- `/api/entries?account_id=31`：收 2961 在支 2882 之前；与旧口径 `(date, id)` 逐位比对，
+  全账户 1734+ 笔里**只有这两个位置互换**，其余完全不动；
+- `/api/export/excel?type=journal`：收入行在第 8 行、对应支出在第 35 行，收入在上；
+- Edge headless(CDP) 真渲染日记账：`收集团资金下拨 6,762.50 → 余额 6,762.50`、
+  `付林维悦、黎芊荷双薪 6,762.50 → 余额 0.00`，多组流水均为「先下拨后支付」。
+
+**涉及**：`app.py`（`ENTRY_ORDER` + 3 处 ORDER BY）
+
+**提交**：本次
