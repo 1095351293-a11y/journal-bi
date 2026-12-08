@@ -1128,6 +1128,17 @@ function apickItem(a){
       ${on?'<span class="apick-tick">✓</span>':''}
     </button>`;
 }
+/* 公司内部再按「银行账户 / 库存现金」分两段，银行在上、现金在下 */
+function apickGroups(list){
+  const gs = [
+    {label:'银行账户', icon:'🏦', items:list.filter(a=>(a.kind||'bank')!=='cash')},
+    {label:'库存现金', icon:'💵', items:list.filter(a=>(a.kind||'bank')==='cash')},
+  ].filter(g=>g.items.length);
+  return gs.map(g=>`<div class="apick-sg">
+      <div class="apick-sg-h">${g.icon} ${g.label}<span class="apick-cnt">${g.items.length}</span></div>
+      ${g.items.map(apickItem).join('')}
+    </div>`).join('');
+}
 function jrPickHTML(){
   const accs = coAccs();
   const cur = accById(S.jr.accId);
@@ -1143,7 +1154,7 @@ function jrPickHTML(){
     </button>`;
   let body;
   if(!isAllCo()){
-    body = accs.map(apickItem).join('') || '<div class="apick-empty">该公司还没有账户</div>';
+    body = apickGroups(accs) || '<div class="apick-empty">该公司还没有账户</div>';
   }else{
     body = S.companies.map(cp=>{
       const list = S.accounts.filter(a=>a.company_id===cp.id);
@@ -1155,7 +1166,7 @@ function jrPickHTML(){
           <span class="apick-gname">${esc(cp.name)}</span>
           <span class="apick-cnt">${list.length}</span>
         </button>
-        ${col ? '' : `<div class="apick-items">${list.map(apickItem).join('')}</div>`}
+        ${col ? '' : `<div class="apick-items">${apickGroups(list)}</div>`}
       </div>`;
     }).join('') || '<div class="apick-empty">还没有账户</div>';
   }

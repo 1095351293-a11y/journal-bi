@@ -699,6 +699,11 @@ body.agent-open .agent-fab{opacity:0;pointer-events:none;transform:scale(.8)}
   border-radius:99px;padding:0 6px;line-height:15px}
 .apick-it.on .apick-it-cur{background:#dbeafe;color:var(--blue)}
 .apick-tick{flex:0 0 auto;font-size:12px}
+/* 公司内再按「银行账户 / 库存现金」分类 */
+.apick-sg + .apick-sg{border-top:1px dashed #e2e8f0;margin-top:2px}
+.apick-sg-h{display:flex;align-items:center;gap:6px;padding:6px 10px 1px 12px;
+  font-size:11px;font-weight:700;color:#64748b}
+.apick-sg .apick-it{padding-left:26px}
 .apick-empty{padding:14px;text-align:center;color:var(--muted);font-size:12px}
 
 /* ---------- 日记账「当前账户」条（账号可复制） ---------- */
