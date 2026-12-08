@@ -1169,12 +1169,18 @@ def upd_entry(eid):
                                 for it in (data.get('items') or [])), 2)
         if items_total > 0 and not merged['debit'] and not merged['credit']:
             return bad('这笔有多笔明细，请先填收入或支出金额来确定方向')
+    if 'account_id' in data:
+        if row['transfer_id']:
+            return bad('调拨流水不能直接换账户，请在「资金调拨」里改卖出 / 买入账户')
+        if not db.execute('SELECT 1 FROM accounts WHERE id=?',
+                          (merged['account_id'],)).fetchone():
+            return bad('账户不存在', 404)
     with _write_lock:
         db.execute(
-            'UPDATE entries SET date=?, check_no=?, description=?, party=?, '
+            'UPDATE entries SET account_id=?, date=?, check_no=?, description=?, party=?, '
             'debit=?, credit=?, pending=?, project=?, note=?, '
             'pay_method=?, print_tpl=?, remitter_id=?, beneficiary_id=? WHERE id=?',
-            (merged['date'], merged['check_no'], merged['description'],
+            (merged['account_id'], merged['date'], merged['check_no'], merged['description'],
              merged['party'], merged['debit'], merged['credit'],
              merged['pending'], merged['project'], merged['note'],
              (_pay_method(data['pay_method']) if 'pay_method' in data

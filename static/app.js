@@ -87,7 +87,7 @@ const accRate  = a  => rateOf(a.currency);
 /* ============ 弹窗 ============ */
 const overlay = $('#modalOverlay'), modalBox = $('#modalBox');
 var _jbcResolve = null;            /* 确认弹层的挂起 Promise（Esc/点遮罩要能取消） */
-function openModal(html){ modalBox.innerHTML = html; overlay.classList.remove('hidden'); }
+function openModal(html){ modalBox.innerHTML = html; overlay.classList.remove('hidden'); document.body.classList.add('modal-open'); }
 function closeModal(){
   if(typeof _jbcResolve === 'function'){ const r = _jbcResolve; _jbcResolve = null; r(false); }
   /* 记账弹窗里填了一半的打印资料：关之前先落盘，别让人白填 */
@@ -96,6 +96,7 @@ function closeModal(){
     try{ f(); }catch(e){}
   }
   overlay.classList.add('hidden'); modalBox.innerHTML=''; modalBox.style.width='';
+  document.body.classList.remove('modal-open');
   overlay.style.zIndex = '';                       /* 临时抬高过，关掉要还原 */
   if(pendingRefresh){ pendingRefresh = false; setTimeout(()=>{ refreshAfterWrite(); }, 0); }
 }
@@ -1661,10 +1662,28 @@ function openEntryModal(entryId){
     + '</div>'
     + '<div id="aiState" class="ai-state" style="display:none"></div>'
     + '</div>' : '';
+  /* 编辑流水可换账户：任意公司、任意账户。换公司＝把这笔挪过去，两边余额各变一次 */
+  const accPickHTML = (!isNew && !isTrEntry) ? (()=>{
+    const order = [acc.company_id, ...S.companies.map(c=>c.id).filter(id=>id!==acc.company_id)];
+    const opts = order.map(cid=>{
+      const list = S.accounts.filter(a=>a.company_id===cid);
+      if(!list.length) return '';
+      const co = compById(cid);
+      const body = kindGroups(list).flatMap(g=>g.items).map(a=>
+        `<option value="${a.id}"${a.id===e.account_id?' selected':''}>${(a.kind||'bank')==='cash'?'💵':'🏦'} ${esc(a.name)}（${esc(a.currency)}）</option>`).join('');
+      return `<optgroup label="${esc(co?co.name:'其他公司')}">${body}</optgroup>`;
+    }).join('');
+    return `<div class="field full">
+        <label>账户<span class="hint" style="font-weight:400">　换账户＝把这笔挪过去，两个账户余额同步变；也能换到别的公司</span></label>
+        <select class="inp" name="account_id" id="entAcc">${opts}</select>
+        <div class="hint" id="entAccTip" style="margin-top:6px"></div>
+      </div>`;
+  })() : '';
   openModal(modalHead(isNew?'新增流水':`编辑流水 #${e.id}`) + `
     <form id="entryForm" data-eid="${e.id||''}">
       ${modeSeg}
       <div class="form-grid" id="nfGroup">
+        ${accPickHTML}
         ${aiBlock}
         <div class="field"><label>日期 *<span class="hint" id="entDateTip" style="font-weight:400"></span></label><input class="inp" type="date" name="date" id="entDate" value="${e.date}" required></div>
         <div class="field"><label>单据号 / 支票号码</label><input class="inp" name="check_no" value="${esc(e.check_no)}" placeholder="支票号、银行单据号…"></div>
@@ -1708,8 +1727,8 @@ function openEntryModal(entryId){
         <div class="field full"><label>摘要 *</label><input class="inp" name="description" value="${esc(e.description)}" required placeholder="例如：付 2026年9月员工工资（梁烈）"></div>
         <div class="field"><label>对方单位</label><input class="inp" name="party" value="${esc(e.party)}"></div>
         <div class="field"><label>资金计划项目</label><input class="inp" name="project" value="${esc(e.project)}"></div>
-        <div class="field"><label>收入（借方）${esc(acc.currency)}</label><input class="inp" type="number" step="0.01" min="0" name="debit" value="${e.debit?r2(e.debit):''}" placeholder="0.00"></div>
-        <div class="field"><label>支出（贷方）${esc(acc.currency)}</label><input class="inp" type="number" step="0.01" min="0" name="credit" value="${e.credit?r2(e.credit):''}" placeholder="0.00"></div>
+        <div class="field"><label>收入（借方）<span id="entDebitCur">${esc(acc.currency)}</span></label><input class="inp" type="number" step="0.01" min="0" name="debit" value="${e.debit?r2(e.debit):''}" placeholder="0.00"></div>
+        <div class="field"><label>支出（贷方）<span id="entCreditCur">${esc(acc.currency)}</span></label><input class="inp" type="number" step="0.01" min="0" name="credit" value="${e.credit?r2(e.credit):''}" placeholder="0.00"></div>
         <div class="field full">
           <label style="display:flex;align-items:center;justify-content:space-between">
             <span>🧩 多笔合记 / 小明细<span class="muted small" style="font-weight:400">　多笔钱记成一笔时用，导出会按小笔逐行展开</span></span>
@@ -1777,6 +1796,30 @@ function openEntryModal(entryId){
     </form>`);
 
   const form = $('#entryForm');
+
+  /* 换账户时币种跟着变：金额数字不折算，只把提示说清楚 */
+  (function accSwitch(){
+    const sel = $('#entAcc'); if(!sel) return;
+    const tip = $('#entAccTip');
+    const sync = ()=>{
+      const a = accById(+sel.value) || acc;
+      const dc = $('#entDebitCur'), cc = $('#entCreditCur');
+      if(dc) dc.textContent = a.currency;
+      if(cc) cc.textContent = a.currency;
+      if(!tip) return;
+      if(a.currency !== acc.currency){
+        tip.textContent = `⚠️ 币种从 ${acc.currency} 换成 ${a.currency}：金额不会自动折算，保存前按新账户币种核对`;
+        tip.style.color = 'var(--red)';
+      }else if(a.company_id !== acc.company_id){
+        tip.textContent = `换到「${esc((compById(a.company_id)||{}).name||'其他公司')}」的账户，保存后两家公司余额各变一次`;
+        tip.style.color = '';
+      }else{
+        tip.textContent = '';
+      }
+    };
+    sel.addEventListener('change', sync);
+    sync();
+  })();
 
   /* ---------- 支付方式 / 打印模板 / 汇款人·收款人档案 / 打印资料 ----------
      汇款单票面上一大半栏位流水里根本没有（汇款人地址、收款账号、收款银行、SWIFT…）。
@@ -2603,7 +2646,7 @@ function openEntryModal(entryId){
       try{ await window.__entPaySync(); }catch(_){ /* 存档案失败不挡记账 */ }
     }
     const body = {
-      account_id: e.account_id,
+      account_id: +($('#entAcc')?.value || e.account_id),
       // 未兑现 / 未到账的款项，日期一律记今天（与后端 pend_date 口径一致）
       date: form.pending.checked ? (S.today || fd.get('date')) : fd.get('date'), check_no: fd.get('check_no').trim(),
       description: fd.get('description').trim(), party: fd.get('party').trim(),
