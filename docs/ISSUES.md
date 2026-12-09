@@ -1,4 +1,4 @@
-# 问题与解决记录
+﻿# 问题与解决记录
 
 每次修完一个问题，在这里补一条：**现象 → 原因 → 怎么改的 → 涉及文件 → 对应提交**。
 按日期倒序，最新的在最上面。
@@ -1541,5 +1541,39 @@ ORDER BY date,
   顶部账户条显示「澳门华人银行港币支票户（HKD）」。
 
 **涉及**：`static/app.js`（`jrAccRemember` / `jrAccLast` / `renderJournal`）、`static/index.html`
+
+**提交**：本次
+---
+
+## 2026-12-09 Agent 习惯记忆：把「以后都这样」记住，下次自动照做
+
+**需求**：用户交代过的长期偏好（导出格式、常用摘要、默认账户、记账口径）每轮都要重说，
+Agent 过几轮就忘；要求自己从对话里提炼，冲突时记住新的、忘掉旧的。
+
+**解决**：
+- 新增 `agent_memory.py`：`data/agent_habits.json` 存 `{id, cat, key, value, source, created_at, updated_at}`，
+  按 `cat + key` upsert；`supersedes` 可点掉互相矛盾的旧条；上限 60 条、单值 400 字；
+- 三类范围：`format` 回答与导出格式、`common` 常用摘要/对方/标签、`rule` 记账口径与默认账户；
+  一次性要求不记；
+- 工具：`remember_habit` / `list_habits` / `forget_habit`（不改账本，不进 `WRITE_NAMES`，
+  只读轮次也常驻在 `pick_tools` 的 keep 里，任何一轮补一句「以后都……」都能落盘）；
+- `build_system` 把 `habits_block()` 放在 extra 最前，并写明「本轮明确指令优先」；
+- `route_intent` 新增 `_RE_HABIT`（以后都/默认用/别再/记住…）→ agent 模式，路由徽章显示「记住你的偏好」；
+- 系统提示新增「九、记住用户习惯」：只记三类、不记一次性要求、冲突用同 key 覆盖或 supersedes；
+- 设置页新增「🧠 Agent 记忆」卡片：GET `/api/agent/habits`、DELETE `/api/agent/habits/<id>`，逐条「忘掉」；
+- `static/index.html` 的 `app.js?v=` 升到 2.27.4。
+
+**验证**（隔离数据目录 + 真实库副本 + 8766 实例 + 无头 Edge，真实库零写）：
+- 单元：同 `(cat,key)` 二次写入是覆盖不是新增；`supersedes` 能删旧条；`block()` 分类输出；
+  空 key 被拒；`agent.TOOLS` 里三个习惯工具已注册且不在 `WRITE_NAMES`；
+  `pick_tools(['query_entries'], False)` 仍保留三个习惯工具；`build_system` 内含习惯段落；
+- 路由：「以后导出都先给汇总表」「默认记在现金账户」「别再问我用哪个账户了」→ agent +「记住你的偏好」；
+  「这个月支出多少」「最近 10 笔流水」不受影响；
+- 端到端：`/api/agent/chat/stream` 说「记住：以后导出都先给汇总表，再给明细」→
+  模型实际调用 `remember_habit` 两次，落盘只有 1 条（upsert 生效），回复「好，记住了…」；
+- 前端：设置页卡片正常渲染（分类 + key：value + 忘掉按钮），点「忘掉」后列表即时刷新为空态。
+
+**涉及**：`agent_memory.py`（新增）、`agent.py`、`agent_core.py`、`prompts/agent_system.md`、
+`static/app.js`、`static/index.html`
 
 **提交**：本次

@@ -84,6 +84,11 @@ _RE_AFFIRM = re.compile(
 _RE_SCOPE = re.compile(
     r'(\d{4}\s*[-/年]\s*\d{1,2}|\d{1,2}\s*月|本月|这个月|上个?月|今年|去年|'
     r'全部|所有|各家|所有公司|\d[\d,]{2,})')
+# 习惯类："记住""以后都""默认用""别再"——这些不是查数据，是交代长期偏好
+_RE_HABIT = re.compile(
+    r'(记住|记牢|记一下我的|以后.{0,10}(都|一律|就|别|不要|不用|按)|'
+    r'往后.{0,6}(都|就)|默认(用|走|记|按)|别再|不要再|不用再|'
+    r'每次都|一律用|照着我的习惯)')
 
 _TOOLSET_RULES = [
     (r'(定期|存款|到期|利息|理财)', ['list_deposits']),
@@ -115,6 +120,10 @@ def route_intent(text, has_facts=False, has_atts=False, has_pending=False):
     if _RE_WRITE.search(t) and not _RE_NO_WRITE.search(t):
         # 写入意图：先让它查清账户/流水，再起草，工具全开
         return {'mode': 'agent', 'tools': None, 'write': True}
+    if _RE_HABIT.search(t) and not _RE_GREET.match(t):
+        # 「以后导出都按这个格式」「默认记现金户」——要落成长期习惯，
+        # 必须给记忆工具；不一定查库，所以不挂写工具。
+        return {'mode': 'agent', 'tools': None, 'label': '记住你的偏好'}
     if (has_pending and not _RE_CANCEL.search(t) and not _RE_CAP.search(t)
             and not _RE_GREET.match(t)):
         # 还有草稿没处理：用户大概率是在提修改意见，写工具继续挂着
@@ -199,7 +208,10 @@ def pick_tools(names, allow_write=False):
         return pool
     # read_attachment 常驻：裁剪轮次里用户追问「刚才那个文件里的某笔」时，
     # 模型至少要能回去读附件全文，不然只能凭记忆编。
-    keep = set(names) | {'show_links', 'read_attachment'}
+    # 习惯记忆也常驻：任何一轮用户都可能补一句「以后都这样」，
+    # 那时模型手上没有 remember_habit 就只能口头答应。
+    keep = set(names) | {'show_links', 'read_attachment',
+                         'remember_habit', 'list_habits', 'forget_habit'}
     return [t for t in pool if t['function']['name'] in keep]
 
 
@@ -495,13 +507,23 @@ def mcp_block():
     return '\n'.join(lines)
 
 
+def habits_block():
+    """用户交代过的长期偏好。放在 extra 最前面：优先级高于会话里的临时数据。"""
+    try:
+        from agent_memory import block as _b
+        return _b()
+    except Exception:
+        return ''
+
+
 def build_system(sid, company, att_block='', has_write=True):
     try:
         tmpl = load_system_template()
     except Exception:
         tmpl = ''
-    extra = ((att_block or '') + perm_block(has_write) + facts_block(sid)
-             + pending_block(sid) + skill_block() + mcp_block())
+    extra = (habits_block() + (att_block or '') + perm_block(has_write)
+             + facts_block(sid) + pending_block(sid) + skill_block()
+             + mcp_block())
     out = tmpl.replace('{today}', date.today().isoformat())
     out = out.replace('{company}', company or '（未设置）')
     out = out.replace('{extra}', extra)
@@ -850,9 +872,10 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
         if force_agent:
             route = {'mode': 'agent', 'tools': [], 'slash': True}
         yield {'t': 'route', 'mode': route['mode'],
-               'label': ('看图并核对账目' if atts else
-                         {'direct': '直接回答', 'context': '基于已有结果',
-                          'agent': '需要查数据'}.get(route['mode'], '')),
+               'label': (route.get('label') or
+                         ('看图并核对账目' if atts else
+                          {'direct': '直接回答', 'context': '基于已有结果',
+                           'agent': '需要查数据'}.get(route['mode'], ''))),
                'tools': [TOOL_LABEL.get(x, x) for x in (route.get('tools') or [])
                          if x != 'show_links']}
 

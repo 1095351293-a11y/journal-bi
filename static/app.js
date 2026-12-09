@@ -3194,6 +3194,8 @@ function renderSettings(){
   c.innerHTML = `
   <div class="card mb"><div id="agentCfgMount"><span class="muted small">正在读取模型配置…</span></div></div>
 
+  <div class="card mb"><div id="habitMount"><span class="muted small">正在读取 Agent 记忆…</span></div></div>
+
   <div class="card mb">
     <b>汇率设置（折澳门币 MOP）</b>
     <div class="hint" style="margin:4px 0 12px">看板与导出按此汇率折算 MOP；留空的币种不计入 MOP 汇总</div>
@@ -3242,6 +3244,7 @@ function renderSettings(){
     </div>
   </div>`;
   mountAgentCfg();
+  mountHabits();
 }
 
 /* ---------- 全量导出（每个公司一个 Excel，含目录 + 整家公司一页横向并排） ---------- */
@@ -4025,6 +4028,34 @@ async function mountAgentCfg(){
     });
   }catch(e){
     box.innerHTML = `<div class="hint">模型配置读取失败：${esc(e.message)}</div>`;
+  }
+}
+/* ---- Agent 记忆（长期习惯） ---- */
+async function mountHabits(){
+  const box = $('#habitMount');
+  if(!box) return;
+  try{
+    const d = await api('/api/agent/habits');
+    const items = d.items || [];
+    box.innerHTML = `
+    <b>🧠 Agent 记忆</b>
+    <div class="hint" style="margin:4px 0 12px;line-height:1.8">
+      对话里说「以后都……」「默认用……」「别再……」时，Agent 会把这类<b>长期偏好</b>记下来，之后自动照做。
+      只记三类：回答与导出格式、常用摘要/对方/标签、记账口径与默认账户；<b>一次性要求不记</b>。
+      前后冲突时以最新一次为准（记住新的、忘掉旧的）。都存在本机 <code>data/agent_habits.json</code>。
+    </div>
+    ${items.length ? `
+      <div style="display:flex;flex-direction:column;gap:8px">
+        ${items.map(x => `
+          <div class="row" style="gap:8px;align-items:flex-start;flex-wrap:wrap">
+            <span class="badge">${esc(x.cat_label || x.cat || '')}</span>
+            <span class="small" style="flex:1;min-width:220px"><b>${esc(x.key || '')}</b>：${esc(x.value || '')}</span>
+            <button class="btn sm" data-action="habit-del" data-id="${esc(String(x.id))}">忘掉</button>
+          </div>`).join('')}
+      </div>` : `
+      <div class="muted small">还没有记住任何习惯。在对话里说一句「以后导出都先给汇总表，再给明细」，它就会记住。</div>`}`;
+  }catch(e){
+    box.innerHTML = `<div class="hint">Agent 记忆读取失败：${esc(e.message)}</div>`;
   }
 }
 function agentCfgForm(){
@@ -5559,6 +5590,13 @@ document.addEventListener('click', async e=>{
         }catch(err){
           if(msg){ msg.style.color = 'var(--red)'; msg.textContent = '❌ ' + err.message; }
         }
+        break;
+      }
+      case 'habit-del': {
+        try{
+          await jdel('/api/agent/habits/' + encodeURIComponent(el.dataset.id));
+          await mountHabits();
+        }catch(err){ alert('忘掉失败：' + err.message); }
         break;
       }
       case 'agent-vision-test': {

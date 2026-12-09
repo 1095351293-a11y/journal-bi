@@ -865,6 +865,16 @@ try:
 except Exception as _e:
     print('[agent] 票据打印工具未加载:', _e)
 
+# 习惯记忆：长期有效的偏好（不改账本，所以不算写工具，只读轮次也挂着）
+try:
+    from agent_memory import (IMPL as HABIT_IMPL, LABELS as HABIT_LABELS,
+                              TOOLS as HABIT_TOOLS)
+    TOOLS.extend(HABIT_TOOLS)
+    TOOL_IMPL.update(HABIT_IMPL)
+    TOOL_LABEL.update(HABIT_LABELS)
+except Exception as _e:
+    print('[agent] 习惯记忆工具未加载:', _e)
+
 # 这些工具会改账本或系统结构：查询轮次不给它们，写成功才标脏
 # propose_merge_entries 之前漏在这里，导致合并后不触发 sess_mark_dirty、
 # 纯查询轮次也会把它挂上来。合并是写操作，必须归位。
@@ -1156,6 +1166,24 @@ def set_agent_config():
         return jsonify({'error': '模型名不能为空'}), 400
     save_config(cfg)
     return jsonify({'ok': True, 'config': _cfg_out(cfg)})
+
+
+@bp.get('/api/agent/habits')
+def get_agent_habits():
+    """设置页「Agent 记忆」：列出已记住的长期偏好。"""
+    from agent_memory import CATS, list_items
+    items = [{**x, 'cat_label': CATS.get(x.get('cat'), x.get('cat'))}
+             for x in list_items()]
+    return jsonify({'items': items, 'cats': CATS})
+
+
+@bp.delete('/api/agent/habits/<hid>')
+def del_agent_habit(hid):
+    from agent_memory import forget
+    n = forget(hid)
+    if not n:
+        return jsonify({'error': f'没有 id={hid} 的习惯'}), 404
+    return jsonify({'ok': True, 'removed': n})
 
 
 @bp.post('/api/agent/vision-test')
