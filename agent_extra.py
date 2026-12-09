@@ -347,7 +347,75 @@ def t_list_attachments(args):
     return res, links
 
 
+def t_read_attachment(args):
+    """读已上传附件的文字内容：跨轮次回答「文件里那几条」时用，不再靠记忆。"""
+    fid = str(args.get('fid') or '').strip()
+    if not re.fullmatch(r'[a-f0-9]{32}', fid):
+        return {'error': 'fid 不对：要传系统提示附件清单里的 32 位 id'}, []
+    try:
+        from agent_files import load_att
+        a = load_att(fid)
+    except Exception as e:                       # noqa: BLE001
+        return {'error': f'读取失败：{type(e).__name__}: {e}'}, []
+    if not a:
+        return {'error': f'找不到文件 {fid}，可能已被清理，请用户重新上传'}, []
+    if a.get('kind') == 'image':
+        return {'ok': False, 'fid': fid, 'name': a.get('name'), 'kind': 'image',
+                'message': '这是图片，没有可提取的文字层。你在看得到这张图的轮次里已经看过它，'
+                           '先按当时的观察回答；细节确实看不清时，请用户重新发一次。'}, []
+    body = str(a.get('extract') or '')
+    if not body:
+        return {'ok': False, 'fid': fid, 'name': a.get('name'),
+                'message': '这个文件没有可读的文字内容（可能是扫描件或空文件）'}, []
+    total = len(body)
+    kw = str(args.get('keyword') or '').strip()
+    if kw:
+        hits = []
+        for m in re.finditer(re.escape(kw), body, re.I):
+            s = max(0, m.start() - 60)
+            hits.append(re.sub(r'\s+', ' ', body[s:m.end() + 120]).strip())
+            if len(hits) >= 6:
+                break
+        if not hits:
+            return {'ok': True, 'fid': fid, 'name': a.get('name'),
+                    'total_chars': total, 'keyword': kw, 'matches': 0,
+                    'message': f'全文里没有「{kw}」，换个关键词，或去掉 keyword 读开头'}, []
+        return {'ok': True, 'fid': fid, 'name': a.get('name'),
+                'total_chars': total, 'keyword': kw,
+                'matches': len(hits), 'excerpts': hits}, []
+    try:
+        off = max(0, int(args.get('offset') or 0))
+    except (TypeError, ValueError):
+        off = 0
+    try:
+        lim = max(500, min(int(args.get('limit') or 6000), 12000))
+    except (TypeError, ValueError):
+        lim = 6000
+    text = body[off:off + lim]
+    res = {'ok': True, 'fid': fid, 'name': a.get('name'), 'ext': a.get('ext'),
+           'total_chars': total, 'offset': off,
+           'returned_chars': len(text), 'text': text}
+    if off + len(text) < total:
+        res['hint'] = (f'还有 {total - off - len(text)} 字没读，'
+                       f'用 offset={off + len(text)} 继续，或带 keyword 精确定位')
+    return res, []
+
+
 TOOLS = [
+    {'type': 'function', 'function': {
+        'name': 'read_attachment',
+        'description': '读用户**此前上传**附件的完整文字内容（Excel / CSV / PDF / DOCX / TXT）。'
+                       '系统提示里的附件清单只有一百来字摘要，问到文件里的具体行、金额、日期、'
+                       '某家公司时用它取全文；带 keyword 可以只取命中位置附近的片段。'
+                       '要导进账本仍用 import_file，不要拿这里的文字逐条编。',
+        'parameters': {'type': 'object', 'properties': {
+            'fid': {'type': 'string', 'description': '附件清单里的 32 位 fid'},
+            'keyword': {'type': 'string',
+                        'description': '只找含这个词的片段（如公司名、金额、日期），可省'},
+            'offset': {'type': 'integer', 'description': '从第几个字开始读，默认 0'},
+            'limit': {'type': 'integer',
+                      'description': '最多返回多少字，默认 6000，最大 12000'}},
+            'required': ['fid']}}},
     {'type': 'function', 'function': {
         'name': 'export_data',
         'description': '生成 Excel 文件并给出下载链接。用户说「导出」「下载表格」'
@@ -411,6 +479,8 @@ TOOLS = [
 
 IMPL = {'export_data': t_export_data, 'list_reminders': t_list_reminders,
         'list_attachments': t_list_attachments,
+        'read_attachment': t_read_attachment,
         'delete_attachment': t_delete_attachment}
 LABELS = {'export_data': '导出 Excel', 'list_reminders': '读取待跟进清单',
-          'list_attachments': '查看附件', 'delete_attachment': '删除附件'}
+          'list_attachments': '查看附件', 'read_attachment': '读取附件内容',
+          'delete_attachment': '删除附件'}

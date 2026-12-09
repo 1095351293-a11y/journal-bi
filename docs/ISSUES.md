@@ -1478,3 +1478,42 @@ ORDER BY date,
 **涉及**：`app.py`（`ENTRY_ORDER` + 3 处 ORDER BY）
 
 **提交**：本次
+
+---
+
+## 2026-12-09 Agent 过几轮就「忘记」用户传过的附件
+
+**现象**：上传对账单 / 回单后第 1 轮能正常分析，再追问几轮，模型开始说「你还没上传文件」
+「请把文件发我」，或者把文件里的内容记错。
+
+**原因**：附件全文只在用户发它的那一轮由 `build_user_content` 拼进 user 消息；
+前端送进来的 `history` 只有 `{role, content}`，附件正文和 fid 都不跟着走，
+`compact_history` 还会把更早的轮次压成 70/90 字摘要。服务端也没有「本会话有哪些附件」
+的记录，所以下一轮模型手上只剩一句「请看我上传的附件」。
+
+**解决**：
+- 前端 `agentSend` 汇总本会话所有消息里的附件 fid（上限 20 个，过滤 tmp 占位），
+  每轮请求多带一个 `session_atts` 字段；
+- 服务端 `chat_stream` 用新增的 `agent_files.load_meta`（只读 json，不转图片 base64）
+  还原元数据，`run_agent_stream` 新增 `session_atts` 参数，由 `atts_block()` 生成
+  「## 本会话上传过的附件（跨轮次有效）」放进系统提示：文件名 / 类型 / 大小 / fid /
+  120 字摘要，并明确告诉模型不要回答「你没上传过」；
+- 新增只读工具 `read_attachment(fid, keyword, offset, limit)`（`agent_extra.py`）：
+  追问文件里的具体行、金额、日期时现读全文或按关键词取片段；`pick_tools` 把它设为常驻工具，
+  裁剪轮次（context）也能用；
+- 图片兜底：本轮没带图、但用户说「这张图 / 截图 / 那张回单」且模型支持视觉时，
+  `carry_images()` 从会话附件里把最近一张图片重新放进本轮 user 消息，并标注「此前上传」；
+- `static/index.html` 的 `app.js?v=` 升到 2.27.2。
+
+**验证**（真实库副本 `%TEMP%\jbtest_att`、`jbtest_e2e` + 8766 隔离实例 + 本地假模型 8799，真实库零写）：
+- 单元：第 1 轮 user 消息带 `【附件：对账单12月.csv】` 全文，第 2 轮不带全文但系统提示仍有附件清单；
+  `read_attachment` 全文 / 关键词命中正常；`pick_tools([], False)` 仍保留 read_attachment；
+  图片 + 「这张截图里的金额是多少」时 user parts 里出现 image_url；断言全过；
+- 端到端：两轮 `/api/agent/chat/stream`（第 2 轮只带 `session_atts`），抓本地假模型收到的请求，
+  确认两轮系统提示都有「本会话上传过的附件 + 文件名 + fid」，第 2 轮 user 消息是纯文本、不重复塞全文。
+
+**涉及**：`agent_files.py`（`load_meta`）、`agent_core.py`（`atts_block` / `carry_images` /
+`pick_tools` / `build_user_content` / `run_agent_stream` / `chat_stream`）、
+`agent_extra.py`（`read_attachment`）、`static/app.js`、`static/index.html`
+
+**提交**：本次

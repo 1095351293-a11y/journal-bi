@@ -4649,6 +4649,14 @@ async function agentSend(text){
   const history = S.agent.msgs
     .filter(m => !m.streaming && !m.error && (m.role === 'user' || (m.role === 'assistant' && m.content)))
     .slice(-12).map(m => ({role: m.role, content: m.content}));
+  // 本会话传过的附件汇总：历史消息里只有文字，附件正文不会跟着 history 走，
+  // 不单独送的话服务端下一轮就不知道有这些文件（用户反馈的「过几轮就忘了附件」）。
+  const sessFids = [];
+  (S.agent.msgs || []).forEach(m => (m.atts || []).forEach(a => {
+    if(a && a.fid && String(a.fid).indexOf('tmp') !== 0) sessFids.push(a.fid);
+  }));
+  atts.forEach(a => { if(a.fid) sessFids.push(a.fid); });
+  const sessionAtts = Array.from(new Set(sessFids)).slice(-20);
   S.agent.msgs.push({role:'user', content: msg || '（见附件）',
                      atts: atts.length ? atts : undefined, ts: Date.now()});
   const live = {role:'assistant', content:'', thinking:'', steps:[], route:null,
@@ -4670,6 +4678,7 @@ async function agentSend(text){
         history, sid: agentSid(),
         company_id: S.company,          // 界面当前公司：'all' 或公司 id，让 agent 和界面看到同一家
         attachments: atts.map(a => a.fid),
+        session_atts: sessionAtts,
       }),
       signal: ctrl.signal,
     });

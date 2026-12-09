@@ -197,7 +197,9 @@ def pick_tools(names, allow_write=False):
         t for t in base if t['function']['name'] not in WRITE_NAMES]
     if names is None:
         return pool
-    keep = set(names) | {'show_links'}
+    # read_attachment 常驻：裁剪轮次里用户追问「刚才那个文件里的某笔」时，
+    # 模型至少要能回去读附件全文，不然只能凭记忆编。
+    keep = set(names) | {'show_links', 'read_attachment'}
     return [t for t in pool if t['function']['name'] in keep]
 
 
@@ -538,22 +540,30 @@ def compact_history(hist, keep=12, max_summary=8):
     return out
 
 
-def build_user_content(text, atts, cfg):
-    """无附件返回 str；有附件返回多模态 parts。"""
+def build_user_content(text, atts, cfg, carried=None):
+    """无附件返回 str；有附件返回多模态 parts。
+
+    ``carried``：本轮没有重新上传、但从会话附件里补回来的图片 fid，
+    提示词里要标清楚，别让模型误以为用户刚发了一张新图。
+    """
     atts = atts or []
     if not atts:
         return text
+    carried = set(carried or ())
     vision = vision_capable(cfg)
     parts = [{'type': 'text', 'text': text or '请看我上传的文件'}]
     for a in atts:
         kind = a.get('kind')
         name = a.get('name') or '附件'
+        old = a.get('fid') in carried
         if kind == 'image':
             if vision and a.get('data_url'):
                 parts.append({'type': 'image_url',
                               'image_url': {'url': a['data_url']}})
+                tip = ('（这是用户此前上传的图片，本轮为他重新附上，'
+                       '不是新文件）' if old else '')
                 parts.append({'type': 'text',
-                              'text': f"【图片：{name}】请先看清图里的关键字段再回答。"})
+                              'text': f"【图片：{name}】{tip}请先看清图里的关键字段再回答。"})
             else:
                 parts.append({'type': 'text', 'text':
                               f"【图片：{name}】当前模型（{cfg.get('model')}）被判定为不支持读图，"
@@ -569,6 +579,73 @@ def build_user_content(text, atts, cfg):
             parts.append({'type': 'text',
                           'text': f"【附件：{name}】fid={a.get('fid')}{tip}\n{body[:14000]}"})
     return parts
+
+
+_ATT_KIND = {'image': '图片', 'sheet': '表格', 'doc': '文档'}
+# 用户问「图 / 截图 / 那张回单」时，把最近一张图片补回本轮，别让模型只记得文件名
+_RE_IMG_REF = re.compile(r'(图|截图|照片|图片|回单|票面|扫描|拍的|这张|那张|附件)')
+
+
+def atts_block(session_atts, cur_atts=None):
+    """把「本会话上传过的附件」写进系统提示。
+
+    没有这块时：附件全文只在用户发它的那一轮出现在 user 消息里，
+    下一轮历史里只剩一句「请看我上传的附件」，模型就开始装失忆
+    （2026-12-09 用户反馈「过几轮就忘了附件」）。这里只放清单和摘要，
+    全文仍靠 read_attachment 现读，避免每轮把几万字塞进上下文。
+    """
+    items = [a for a in (session_atts or []) if a.get('fid')]
+    if not items:
+        return ''
+    cur = {a.get('fid') for a in (cur_atts or []) if a.get('fid')}
+    lines = ['', '## 本会话上传过的附件（跨轮次有效）']
+    for a in items[-12:]:
+        kind = _ATT_KIND.get(a.get('kind'), '文件')
+        try:
+            size = f"{max(1, round((a.get('size') or 0) / 1024))}KB"
+        except (TypeError, ValueError):
+            size = ''
+        meta = '、'.join(x for x in (kind, size) if x)
+        tag = '（本轮上传）' if a.get('fid') in cur else ''
+        pv = ''
+        if a.get('kind') != 'image':
+            pv = re.sub(r'\s+', ' ', str(a.get('preview') or a.get('extract') or ''))[:120]
+        ts = str(a.get('ts') or '')[11:16]
+        lines.append(f"- {ts + ' ' if ts else ''}{a.get('name') or '附件'}"
+                     f"（{meta}，fid={a['fid']}）{tag}"
+                     + (f"：{pv}…" if pv else ''))
+    lines.append('这些文件用户已经给过你了，后续轮次仍然有效：**不要回答「你没上传过」'
+                 '或让用户重新上传**。')
+    lines.append('- 问文件里的具体行 / 金额 / 日期 / 某家公司：用 '
+                 'read_attachment(fid="...", keyword="...") 读原文，别凭摘要和记忆编。')
+    lines.append('- 表格要入账：用 import_file(fid="...", account=...)，预览可能被截断。')
+    lines.append('- 图片只能看到「本轮上传」的那几张；早先的图片凭你当时的观察回答，'
+                 '看不清细节再请用户补发。')
+    return '\n'.join(lines)
+
+
+def carry_images(text, atts, session_atts, cfg):
+    """本轮没带图、但用户在说「图/截图/那张回单」：把最近一张图片补进本轮。
+
+    图片没法通过工具回传，只能重新放进 user 消息里，所以限定「最近一张 + 有明确指代 + 视觉模型」。
+    """
+    atts = atts or []
+    if any(a.get('kind') == 'image' for a in atts):
+        return []
+    if not vision_capable(cfg) or not _RE_IMG_REF.search(text or ''):
+        return []
+    for a in reversed(session_atts or []):
+        if a.get('fid') in {x.get('fid') for x in atts}:
+            continue
+        if a.get('kind') != 'image':
+            continue
+        try:
+            from agent_files import load_att
+            full = load_att(a.get('fid'))
+        except Exception:
+            full = None
+        return [full] if full and full.get('data_url') else []
+    return []
 # ---------------------------------------------------------------- 工具执行与摘要
 def _fmt(v):
     try:
@@ -751,10 +828,11 @@ def _typewriter(s):
 
 
 def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
-                     force_agent=False):
+                     force_agent=False, session_atts=None):
     """yield 事件 dict；由 SSE 层序列化。"""
     t0 = time.time()
     atts = atts or []
+    session_atts = session_atts or []
     try:
         d = sess_get(sid)
         try:
@@ -799,11 +877,15 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
         # 历史 + 本轮输入
         messages = [{'role': 'system',
                      'content': build_system(sid, _company_block(company_id),
+                                             atts_block(session_atts, atts),
                                              has_write=has_write)}]
         for h in compact_history(history):
             messages.append({'role': h['role'], 'content': h['content']})
+        carry = carry_images(text, atts, session_atts, cfg)
         messages.append({'role': 'user',
-                         'content': build_user_content(text, atts, cfg)})
+                         'content': build_user_content(
+                             text, atts + carry, cfg,
+                             carried={a.get('fid') for a in carry})})
 
         usage = {'prompt_tokens': 0, 'completion_tokens': 0, 'total_tokens': 0}
         auto_links, pushed_links = [], []
@@ -979,15 +1061,24 @@ def chat_stream():
     if err:
         return jsonify({'error': err}), 400
     sid = str(data.get('sid') or 'default')[:64]
-    atts = []
+    atts, session_atts = [], []
     try:
-        from agent_files import load_att
+        from agent_files import load_att, load_meta
         for fid in (data.get('attachments') or [])[:6]:
             a = load_att(str(fid))
             if a:
                 atts.append(a)
+        # 本会话此前上传过的附件（前端从历史消息里汇总上来）：
+        # 只取元数据，图片不在这里转 base64，免得每轮都白算一遍。
+        seen = {a.get('fid') for a in atts}
+        for fid in (data.get('session_atts') or [])[-20:]:
+            m = load_meta(str(fid))
+            if m and m.get('fid') not in seen:
+                seen.add(m.get('fid'))
+                session_atts.append(m)
+        session_atts += atts                      # 本轮的排最后，清单按时间顺序
     except Exception:
-        atts = []
+        atts, session_atts = [], []
 
     def gen():
         try:
@@ -995,7 +1086,7 @@ def chat_stream():
                        'vision': vision_capable(cfg)})
             for ev in run_agent_stream(cfg, sid, data.get('history') or [],
                                        text, atts, data.get('company_id'),
-                                       bool(_slash)):
+                                       bool(_slash), session_atts):
                 yield sse(ev)
         except GeneratorExit:
             return

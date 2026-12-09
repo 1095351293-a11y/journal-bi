@@ -357,13 +357,24 @@ def _meta_path(fid):
     return os.path.join(UP_DIR, f'{fid}.json')
 
 
-def load_att(fid):
+def load_meta(fid):
+    """只读元数据（不生成图片 base64），给跨轮次的附件清单用。"""
     mp = _meta_path(fid)
     if not mp or not os.path.isfile(mp):
         return None
-    with open(mp, 'r', encoding='utf-8') as f:
-        meta = json.load(f)
+    try:
+        with open(mp, 'r', encoding='utf-8') as f:
+            meta = json.load(f)
+    except (OSError, ValueError):
+        return None
     meta['path'] = os.path.join(UP_DIR, f"{meta['fid']}.{meta['ext']}")
+    return meta
+
+
+def load_att(fid):
+    meta = load_meta(fid)
+    if not meta:
+        return None
     if meta.get('kind') == 'image':
         if fid not in _IMG_CACHE:
             _IMG_CACHE[fid] = _image_meta(meta['path'], meta['ext'])
