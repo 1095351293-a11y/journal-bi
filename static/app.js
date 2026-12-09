@@ -217,6 +217,7 @@ const TITLES = {dashboard:'总览看板', journal:'日记账', cash:'现金管�
                 deposits:'定期存款', print:'票据打印', tags:'标签管理',
                 orgs:'公司与账户', settings:'设置'};
 const VIEW_KEY = 'jb.view', CO_KEY = 'jb.company', JR_KEY = 'jb.jr';
+const JRACC_KEY = 'jb.jrAcc';   // 每家公司上次看的账户，切公司回来还停在那个账户
 const REM_POP_KEY = 'jb.remPopped';   // 本次会话是否已自动弹过提醒
 const CASH_KEY = 'jb.cashDate';
 /* 刷新后停在原页面：视图 + 公司 + 日记账筛选条件 */
@@ -229,6 +230,23 @@ function viewStateSave(){
       q:j.q, status:j.status, tagId:j.tagId}));
   }catch(e){}
   try{ sessionStorage.setItem(CASH_KEY, cashDate || ''); }catch(e){}
+}
+/* 每家公司记住上次打开的日记账账户：换公司回来不再从现金账重新开始 */
+function jrAccRemember(accId){
+  const a = accById(accId);
+  if(!a) return;
+  try{
+    const m = JSON.parse(localStorage.getItem(JRACC_KEY) || '{}') || {};
+    m[String(a.company_id)] = a.id;
+    if(isAllCo()) m.all = a.id;
+    localStorage.setItem(JRACC_KEY, JSON.stringify(m));
+  }catch(e){}
+}
+function jrAccLast(){
+  try{
+    const m = JSON.parse(localStorage.getItem(JRACC_KEY) || '{}') || {};
+    return +(m[isAllCo() ? 'all' : String(S.company)] || 0) || 0;
+  }catch(e){ return 0; }
 }
 /* 侧栏「当前公司」下拉：第一项是全部公司 */
 function paintCompanySelect(){
@@ -657,7 +675,8 @@ function bindStatic(){
     const all = (v === 'all');
     S.company = all ? 'all' : (Number(v)||null);
     jrPickOpen = false;
-    // 切到具体公司且当前账户不属于它 → 重置到该公司的第一个账户；切到「全部」则保留当前账户
+    // 切到具体公司且当前账户不属于它 → 清空，账户在 renderJournal 里按
+    // 「这家公司上次看的账户」恢复（没记录才退回第一个银行账户）
     if(!all && S.view==='journal' && accById(S.jr.accId)?.company_id !== S.company){
       S.jr = {accId:null,account:null,entries:[],loaded:false,from:'',to:'',preset:'thisMonth',q:'',status:'',tagId:''};
     }
@@ -1234,9 +1253,13 @@ async function renderJournal(){
   const accs = coAccs();
   if(!S.jr.accId || !accs.find(a=>a.id===S.jr.accId)){
     if(!accs.length){ c.innerHTML='<div class="card empty-hint">该公司还没有账户，去"公司与账户"添加</div>'; return; }
-    S.jr.accId = accs[0].id;
+    // 先恢复这家公司上次看的账户；第一次打开则优先银行账户，别默认落在现金账
+    const last = jrAccLast();
+    S.jr.accId = (last && accs.find(a=>a.id===last))
+      ? last : (accs.find(a=>(a.kind||'bank')!=='cash') || accs[0]).id;
     S.jr.loaded = false;
   }
+  jrAccRemember(S.jr.accId);
   if(!S.jr.loaded){
     const d = await api('/api/entries?account_id='+S.jr.accId);
     S.jr.account = d.account;

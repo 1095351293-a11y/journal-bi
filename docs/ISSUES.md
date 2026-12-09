@@ -1517,3 +1517,29 @@ ORDER BY date,
 `agent_extra.py`（`read_attachment`）、`static/app.js`、`static/index.html`
 
 **提交**：本次
+
+---
+
+## 2026-12-09 日记账默认账户：记住每家公司上次看的账户
+
+**现象**：切到另一家公司再打开日记账，总是落在现金日记账（库存现金），要手动切回常用银行账户。
+
+**原因**：`renderJournal` 在 `S.jr.accId` 为空或不属于当前公司时直接取 `coAccs()[0]`；
+账户顺序是 `company_id, sort, id`，有的公司现金账户排在前面。
+真正「上次看的账户」只存在 sessionStorage（同一标签页有效），切公司 / 新标签页就丢。
+
+**解决**：
+- 新增 `jb.jrAcc`（localStorage）：按公司 id 记上次打开的账户，「全部公司」另记 `all`；
+- `renderJournal` 解析账户的顺序改为：当前有效账户 → 该公司上次看的账户 → 第一个银行账户 → 第一个账户；
+  解析成功后 `jrAccRemember()` 落盘（账户选择器点选、看板跳转、现金页跳转都会记住）；
+- 切换公司时仍清空跨公司的账户，由 `renderJournal` 按新公司记忆恢复；
+- `static/index.html` 的 `app.js?v=` 升到 2.27.3。
+
+**验证**（8765 线上 + 无头 Edge CDP，新建临时用户目录，真实库只读）：
+- 公司 2（7 个账户）首次打开落在「澳门华人银行葡币支票户」（银行），不再落到库存现金；
+- 点选「澳门华人银行港币支票户」后 `jb.jrAcc={'2':5}`；切到公司 10 再切回，账户恢复为 5，
+  顶部账户条显示「澳门华人银行港币支票户（HKD）」。
+
+**涉及**：`static/app.js`（`jrAccRemember` / `jrAccLast` / `renderJournal`）、`static/index.html`
+
+**提交**：本次
