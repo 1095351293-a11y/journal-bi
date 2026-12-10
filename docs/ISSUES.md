@@ -19,6 +19,19 @@
 - 弹窗里勾「未兑现」时日期锁今天（与服务端口径一致）。
 **涉及文件**：`app.py`（`print_uploads` 建表、`_entry_snap`/`_log_print_upload`、`/api/print/link/match`、`/api/print/link/uploads*`、`_delete_entry_full` 抽出）、`print_ai.py`（`_day`）、`static/app.js`（`jbpDate`、`jbpUpOpen/Match/Submit`、上传记录列表、`closeModal` 解绑钩子）、`static/style.css`（`.jbp-up*`、`.upm-*`）、`static/index.html`（`app.js?v=2.28.0`、`style.css?v=2.27.0`）
 **验证**：8766 副本（真实数据拷贝）——`/api/print/link/match` 用「2026/10/9 + 潘思贤 + MOP5,648 + 水网费」返回 `2026-10-09`、澳门华人银行葡币支票户、支出，附 6 条历史依据；新增→撤回后该笔 404；覆盖→撤回后日期/金额/摘要逐项还原；清除单条/全部后列表归零。无头 Edge 真渲染：上传页无草稿表单、按钮打开弹窗、匹配状态与字段正确（日期 2026-10-09）、提交后弹窗关闭并出现在上传记录里，页面无 JS 报错。
+**提交**：2be9311
+
+### 45. 澳门支票匹配到库存现金；上传弹窗没标签；没选流水时票面带默认内容
+
+**现象**：① 澳门支票、金额只写「476」，匹配结果落到「库存现金（澳门币）」，把握 15%；② 上传弹窗没有标签可选；③ 刚进票据打印、还没选流水时，右边票面显示上一张记录的内容。
+**原因**：① 票面金额没写币种前缀时 `ccy` 为空，`rule_book` 退回 `accounts[0]`，而账户查询是 `kind DESC`（cash 排在 bank 前）→ 正好选中库存现金；模板名（澳门支票/香港支票…）这个最可靠的币种线索没用上；② 弹窗没做标签控件；③ 编辑器默认激活的是模板里最后一张记录，没有被清空。
+**解决**：
+- 增加模板名 → 币种（`_tpl_ccy`，与前端 `jbpTplCcy` 同词表）；币种确定后在同币种里取**最近最常用的银行账户**，现金只在最后兜底；账户查询改为 `CASE WHEN kind='cash' THEN 1 ELSE 0 END`（银行在前）。
+- 上传弹窗加「标签（可多选）」一排 chip，提交带 `tag_ids`。
+- 进入打印视图且没选流水时，自动开一张全部字段为空的「空白票据」草稿：不推服务端（实测 sync=0），选流水时静默替换，丢弃不写红字；`blanking` 标记让自动填空的回执不进过程记录。
+- 匹配把握 < 50% 时状态条改用黄色提醒，不再一律绿色「✓」。
+**涉及文件**：`app.py`（`_tpl_ccy`、`/api/print/link/match` 账户选择）、`static/app.js`（`jbpBlankTicket`/`jbpMaybeBlank`、标签 chips、`tag_ids` 提交）、`static/style.css`（`.upm-match.warn`、`.upm-tags`）、`static/index.html`（`app.js?v=2.28.1`、`style.css?v=2.27.1`）
+**验证**：线上 8765 只读调用匹配接口——「澳门支票 + 富华酒店有限公司 + MOP476 + 富华酒店蛋卷款」返回「澳门华人银行葡币支票户 / 支出」，依据 5 笔历史相似流水；无头 Edge 实测进入打印视图票面 0 个非空字段、0 次 sync，弹窗 4 个标签 chip 可勾选，页面无 JS 报错。
 **提交**：本次
 
 ---

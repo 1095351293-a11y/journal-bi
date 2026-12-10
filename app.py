@@ -975,6 +975,20 @@ UPLOAD_SNAP_COLS = ('account_id', 'date', 'check_no', 'description', 'party',
                     'debit', 'credit', 'pending', 'project', 'note', 'pay_method',
                     'print_tpl', 'remitter_id', 'beneficiary_id')
 
+_TPL_CCY = [('HKD', ('HKD', '港币', '港幣', '香港')),
+            ('MOP', ('MOP', '澳门', '澳門', '葡币', '葡幣')),
+            ('CNY', ('CNY', 'RMB', '人民币', '人民幣', '中银', '中銀', '国内', '國內')),
+            ('USD', ('USD', '美元', '美金'))]
+
+
+def _tpl_ccy(name):
+    """模板名 → 币种（与前端 jbpTplCcy 同一套关键词）。"""
+    up = str(name or '').upper()
+    for code, words in _TPL_CCY:
+        if any(w.upper() in up for w in words):
+            return code
+    return ''
+
 
 def _entry_snap(row):
     """取流水里可还原的那些栏位（撤回覆盖时用）。"""
@@ -1126,7 +1140,7 @@ def print_link_match():
     accs = db.execute(
         'SELECT a.id,a.name,a.currency,a.bank,a.account_no,a.company_id,a.kind,'
         'c.name company_name FROM accounts a LEFT JOIN companies c ON c.id=a.company_id'
-        + where + ' ORDER BY a.company_id, a.kind DESC, a.id', args).fetchall()
+        + where + ' ORDER BY a.company_id, CASE WHEN a.kind=\'cash\' THEN 1 ELSE 0 END, a.id', args).fetchall()
     acc_list = [rowdict(a) for a in accs]
     if not acc_list:
         return jsonify({'ok': False, 'error': '没有可用账户'})
@@ -1137,6 +1151,18 @@ def print_link_match():
     desc = str(base.get('description') or '').strip()
     amt = float(base.get('amount') or 0)
     ccy = str(base.get('ccy') or '')
+    # 票面金额常只写「476」，没有币种前缀；模板名（澳门支票/香港支票/中银汇款…）
+    # 就是最可靠的币种来源。不认这个时只能落到「第一个账户」，之前正好落到库存现金。
+    tpl_ccy = _tpl_ccy(data.get('tpl_name') or '')
+    if not ccy and tpl_ccy:
+        ccy = tpl_ccy
+        cands = [a for a in acc_list if str(a.get('currency') or '').upper() == ccy]
+        banks = [a for a in cands if (a.get('kind') or 'bank') != 'cash']
+        pick = (banks or cands or [None])[0]
+        if pick:
+            base['account_id'] = pick['id']
+            base['reason'] = '按票面模板「%s」判定币种 %s，匹配到「%s」' % (
+                data.get('tpl_name') or '', ccy, pick.get('name') or '')
 
     # 历史候选：同一公司（或全部）最近的流水，逐条打分，不做数据库模糊匹配，
     # 避免 LIKE 把「相似但不相干」的整批捞进来。
@@ -1145,7 +1171,7 @@ def print_link_match():
         hwhere, hargs = where, list(args)
     hist = db.execute(
         'SELECT e.id,e.date,e.description,e.party,e.debit,e.credit,e.pay_method,'
-        'e.account_id, a.name acc_name, a.currency, a.company_id '
+        'e.account_id, a.name acc_name, a.currency, a.company_id, a.kind '
         'FROM entries e JOIN accounts a ON a.id=e.account_id'
         + hwhere + ' ORDER BY e.date DESC, e.id DESC LIMIT 600', hargs).fetchall()
 
@@ -1182,6 +1208,26 @@ def print_link_match():
         'reason': base.get('reason') or '',
         'evidence': [],
     }
+    if not top and ccy:
+        # 没有相似历史：同币种里挑最近最常用的「银行账户」，现金只是最后兜底
+        freq = {}
+        for r in hist:
+            if (r['kind'] or 'bank') == 'cash':
+                continue
+            if str(r['currency'] or '').upper() != ccy:
+                continue
+            freq[r['account_id']] = freq.get(r['account_id'], 0) + 1
+        if freq:
+            out['account_id'] = max(freq.items(), key=lambda kv: kv[1])[0]
+            nm = next((a['name'] for a in acc_list
+                       if int(a['id'] or 0) == int(out['account_id'] or 0)), '')
+            out['reason'] = '按模板「%s」判定币种 %s，取最近常用的「%s」' % (
+                data.get('tpl_name') or '', ccy, nm)
+    if not ccy and not top:
+        # 币种认不出又没历史：宁可先给银行账户，也不能默认落在库存现金
+        banks = [a for a in acc_list if (a.get('kind') or 'bank') != 'cash']
+        if banks:
+            out['account_id'] = banks[0]['id']
     if top:
         def majority(key):
             cnt = {}

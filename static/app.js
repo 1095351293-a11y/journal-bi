@@ -6353,6 +6353,8 @@ const JBP = {
   tab: (()=>{ try{ return localStorage.getItem('jbPrintTab') === 'book' ? 'book' : 'print'; }catch(_){ return 'print'; } })(),
   uploads:[],           /* 从票面上传过的流水记录（服务端 print_uploads） */
   upTok:0,              /* 上传记录列表的请求令牌，避免慢请求盖掉新结果 */
+  blanked:false,        /* 本次会话是否已经把票面清成空白（没选流水时底图应为空） */
+  blanking:false,       /* 正在自动开空白票，回执不写过程记录 */
   log:[]               /* 过程记录：点了什么、AI 挑了哪套、填了几栏、哪里失败——都留在面板上 */
 };
 
@@ -6491,9 +6493,11 @@ function jbpBindOnce(){
     if(d.type === 'jb-state'){
       JBP.state = d.state;
       if(S.view === 'print') jbpPaint();
+      jbpMaybeBlank();
       return;
     }
     if(d.type === 'jb-filled'){
+      if(JBP.blanking){ JBP.blanking = false; return; }   /* 自动开空白票的回执，不打扰人 */
       if(d.ok){
         jbpLog(`票面已填 ${d.applied} 栏` + (d.tplName ? `（${d.tplName}）` : '')
           + (d.missed && d.missed.length ? `，这套模板没有：${d.missed.length} 栏` : ''), 'ok');
@@ -6506,10 +6510,12 @@ function jbpBindOnce(){
       return;
     }
     if(d.type === 'jb-draft'){
-      /* 草稿状态：新建了一条还没保存的记录 / 被下一次点击丢弃 / 刚保存成功 */
-      JBP.unsaved = !!d.unsaved;
-      if(d.unsaved) JBP.draftName = d.name || '';
-      if(d.dropped) jbpLog(`「${d.name || '上一张'}」没保存就丢了（点流水会换新票，记得点保存）`, 'bad');
+      /* 草稿状态：新建了一条还没保存的记录 / 被下一次点击丢弃 / 刚保存成功。
+         自动开的「空白票据」不算需要提醒的草稿，丢弃时也不写红字。 */
+      const blank = (d.name || '') === JBP_BLANK;
+      JBP.unsaved = !!d.unsaved && !blank;
+      if(d.unsaved && !blank) JBP.draftName = d.name || '';
+      if(d.dropped && !blank) jbpLog(`「${d.name || '上一张'}」没保存就丢了（点流水会换新票，记得点保存）`, 'bad');
       if(!d.unsaved && !d.dropped) JBP.draftName = '';
       jbpPaint();
       return;
@@ -6885,6 +6891,25 @@ async function jbpUpClearAll(){
    上传页只留一个按钮：点开 = 和日记账「编辑流水」差不多的表单，
    先显示系统按历史匹配出来的值（匹配过程写在上面的状态条），
    人可以逐项改，也可以点「AI 重新匹配」让模型重填。 */
+const JBP_BLANK = '空白票据';
+/* 没选流水时底图应该是空的：进视图先把当前模板开成一张空白草稿，
+   原记录一个字段都不动（草稿期不推服务端），选流水时这张空白草稿会被静默替换。 */
+function jbpBlankTicket(){
+  const st = JBP.state;
+  if(!st || !(st.fields || []).length) return;
+  const vals = {};
+  st.fields.forEach(f => { vals[f.id] = ''; });
+  JBP.blanking = true;
+  clearTimeout(jbpBlankTicket._t);
+  jbpBlankTicket._t = setTimeout(() => { JBP.blanking = false; }, 4000);
+  jbpSend({ type: 'jb-fill', tplId: st.tplId || '', newRecord: JBP_BLANK, values: vals });
+}
+function jbpMaybeBlank(){
+  if(JBP.blanked || JBP.src || !JBP.ready || !JBP.state) return;
+  if(!(JBP.state.fields || []).length) return;
+  JBP.blanked = true;
+  jbpBlankTicket();
+}
 function jbpTicketPayload(){
   return { fields: (JBP.state && JBP.state.fields ? JBP.state.fields : []).map(f => ({
     name: f.name, map: f.map || jbpMapOf(f), kind: f.kind || '',
@@ -6910,7 +6935,7 @@ function jbpUpOpen(){
     account_id: (accs[0] || S.accounts[0] || {}).id || '', dir: 'out',
     date: t.date || S.today, amount: t.amount || '', party: t.party || '',
     description: t.description || '', check_no: t.check_no || '',
-    project: t.project || '', pay_method: '', pending: 0, note: '',
+    project: t.project || '', pay_method: '', pending: 0, note: '', tag_ids: [],
     by: '', reason: '', evidence: [], hits: [], ack: false, tok: 0
   };
   jbpUpPaint();
@@ -6957,6 +6982,10 @@ function jbpUpPaint(){
           <span>未兑现 / 未到账<span class="muted small">　日期按今天，不进银行余额</span></span></label></div>
         <div class="field full"><label>备注</label>
           <textarea class="inp" data-up="note" rows="2">${esc(u.note || '')}</textarea></div>
+        <div class="field full"><label>标签（可多选）</label>
+          <div class="upm-tags">${S.tags.length ? S.tags.map(t =>
+            `<span class="tagchip" data-up-tag="${t.id}" style="background:${t.color};opacity:${(u.tag_ids || []).includes(t.id) ? 1 : .35};${(u.tag_ids || []).includes(t.id) ? 'outline:2px solid #0f172a' : ''}">${esc(t.name)}</span>`).join('')
+            : '<span class="hint">还没有标签，可在「标签管理」里新建</span>'}</div></div>
       </div>
       <div id="upDup"></div>
       <div class="modal-actions">
@@ -6984,6 +7013,17 @@ function jbpUpBind(){
     jbpUpAck(false);
   };
   const onClick = e => {
+    const tg = e.target.closest('[data-up-tag]');
+    if(tg && JBP.up){
+      const id = +tg.dataset.upTag || 0;
+      const ids = JBP.up.tag_ids || (JBP.up.tag_ids = []);
+      const i = ids.indexOf(id);
+      if(i >= 0) ids.splice(i, 1); else ids.push(id);
+      const on = ids.includes(id);
+      tg.style.opacity = on ? 1 : .35;
+      tg.style.outline = on ? '2px solid #0f172a' : '';
+      return;
+    }
     const b = e.target.closest('[data-up-act]');
     if(!b) return;
     if(b.dataset.upAct === 'ai') jbpUpMatch(true);
@@ -7031,7 +7071,7 @@ function jbpUpShowMatch(){
         `<div>· ${esc(x.date || '')} ${esc(x.description || x.party || '')} ${fmt(x.amount || 0)}`
         + ` <span class="muted">${esc(x.account_name || '')}</span></div>`).join('') + '</div>'
     : '';
-  el.className = 'upm-match ok';
+  el.className = 'upm-match ' + ((u.confidence || 0) < 0.5 ? 'warn' : 'ok');
   el.innerHTML = `<b>✓ ${by}</b> · 把握 ${pct}%`
     + (u.reason ? `<div class="upm-why">${esc(u.reason)}</div>` : '') + ev;
 }
@@ -7055,7 +7095,8 @@ async function jbpUpMatch(useAI){
       if(!r.reason) r.reason = 'AI 按票面内容判断';
     }else{
       r = await jpost('/api/print/link/match',
-        { ticket: jbpTicketPayload(), company_id: isAllCo() ? 'all' : S.company });
+        { ticket: jbpTicketPayload(), company_id: isAllCo() ? 'all' : S.company,
+          tpl_name: (JBP.state && JBP.state.tplName) || '' });
       if(!r || !r.ok) throw new Error((r && r.error) || '匹配失败');
     }
   }catch(e){ err = e.message; }
@@ -7132,6 +7173,7 @@ async function jbpUpSubmit(){
   const btn = $('#upSubmit'); if(btn){ btn.disabled = true; btn.textContent = '上传中…'; }
   const by = u.by;
   const payload = Object.assign({}, body, {
+    tag_ids: (u.tag_ids || []).slice(),
     from_print: 1,
     print_tpl: (JBP.state && JBP.state.tplId) || '',
     print_tpl_name: (JBP.state && JBP.state.tplName) || '',
