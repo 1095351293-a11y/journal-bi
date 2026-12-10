@@ -1119,6 +1119,42 @@ body.agent-open .agent-fab{opacity:0;pointer-events:none;transform:scale(.8)}
   background:var(--card);padding-top:6px}
 .jbp-btns .btn{flex:1;justify-content:center;min-width:72px}
 
+/* 上传流水 v2（2026-12-10）：页签里只留一个按钮，点开弹窗做匹配与确认 */
+.jbp-up-hint{font-size:11.5px;line-height:1.6;color:var(--muted);margin:6px 0 8px;
+  padding:5px 7px;background:#f8fafc;border:1px dashed var(--line);border-radius:6px;word-break:break-word}
+.jbp-up-hint.warn{color:#b45309;background:#fffbeb;border-color:#fde68a}
+.jbp-up-open{width:100%;height:40px;font-size:14px;font-weight:600;justify-content:center;gap:6px}
+.jbp-sec.upsec{flex:1 1 auto;min-height:150px;display:flex;flex-direction:column;overflow:hidden}
+.jbp-sec.upsec .jbp-t{flex:none}
+.jbp-uplist{flex:1 1 auto;min-height:96px;max-height:32vh;overflow:auto;border:1px solid var(--line);
+  border-radius:8px;background:#fff}
+.jbp-up{padding:6px 8px;border-bottom:1px solid #f1f5f9}
+.jbp-up:last-child{border-bottom:0}
+.jbp-up.undone{opacity:.62}
+.jbp-up1{display:flex;align-items:baseline;gap:5px}
+.jbp-up1 .jbp-amt{margin-left:auto}
+.jbp-up-time{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.jbp-up-act{font-size:10px;border-radius:4px;padding:0 4px;line-height:15px}
+.jbp-up-act.new{background:#dcfce7;color:#166534}
+.jbp-up-act.up{background:#e0e7ff;color:#3730a3}
+.jbp-up2{font-size:12px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.jbp-up3{font-size:10.5px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.jbp-up-done{color:#b45309}
+.jbp-up4{display:flex;gap:5px;margin-top:4px}
+.jbp-up4 .btn{font-size:11px;height:22px;padding:0 7px}
+.jbp-up-clearall{margin-left:auto;font-size:11px;height:22px;padding:0 6px}
+/* 弹窗里的匹配状态条：让人看到「历史/规则/AI 是怎么得出结论的」 */
+.upm-match{display:flex;flex-wrap:wrap;align-items:center;gap:4px;font-size:12px;color:var(--muted);
+  background:#f8fafc;border:1px solid var(--line);border-radius:8px;padding:7px 9px;margin-bottom:10px;line-height:1.55}
+.upm-match.ok{background:#ecfdf5;border-color:#a7f3d0;color:#065f46}
+.upm-match.bad{background:#fef2f2;border-color:#fecaca;color:#b91c1c}
+.upm-why{flex-basis:100%;color:var(--muted);font-size:11.5px}
+.upm-ev{flex-basis:100%;font-size:11px;color:var(--muted);border-top:1px dashed var(--line);
+  margin-top:3px;padding-top:3px}
+.upm-spin{width:10px;height:10px;border:2px solid #93c5fd;border-top-color:transparent;border-radius:50%;
+  display:inline-block;animation:upmSpin .8s linear infinite;flex:none}
+@keyframes upmSpin{to{transform:rotate(360deg)}}
+
 .jbp-main{flex:1;min-width:0;display:flex;flex-direction:column}
 .jbp-frame{flex:1;width:100%;min-height:0;border:1px solid var(--line);border-radius:10px;
   background:#e9edf3;display:block}

@@ -89,6 +89,10 @@ const overlay = $('#modalOverlay'), modalBox = $('#modalBox');
 var _jbcResolve = null;            /* 确认弹层的挂起 Promise（Esc/点遮罩要能取消） */
 function openModal(html){ modalBox.innerHTML = html; overlay.classList.remove('hidden'); document.body.classList.add('modal-open'); }
 function closeModal(){
+  if(typeof window.__jbpUpClose === 'function'){
+    const f = window.__jbpUpClose; window.__jbpUpClose = null;
+    try{ f(); }catch(e){}
+  }
   if(typeof _jbcResolve === 'function'){ const r = _jbcResolve; _jbcResolve = null; r(false); }
   /* 记账弹窗里填了一半的打印资料：关之前先落盘，别让人白填 */
   if(typeof window.__entPayFlush === 'function'){
@@ -6347,6 +6351,8 @@ const JBP = {
   /* 左侧页签：print=打印票据（选流水→选模板→出票），book=上传流水（票面→AI 判断→上传）。
      两件事不塞在同一页里，2026-12-07 用户要求拆开。 */
   tab: (()=>{ try{ return localStorage.getItem('jbPrintTab') === 'book' ? 'book' : 'print'; }catch(_){ return 'print'; } })(),
+  uploads:[],           /* 从票面上传过的流水记录（服务端 print_uploads） */
+  upTok:0,              /* 上传记录列表的请求令牌，避免慢请求盖掉新结果 */
   log:[]               /* 过程记录：点了什么、AI 挑了哪套、填了几栏、哪里失败——都留在面板上 */
 };
 
@@ -6377,10 +6383,18 @@ function jbpMapOf(f){
   for(const [re, m] of JBP_RULES) if(re.test(nm)) return m === '-' ? '' : m;
   return '';
 }
-/* "2026/11/11" / "2026年11月11日" / "20261111" → 2026-11-11 */
+/* "2026/11/11" / "2026年11月11日" / "2026/1/5" / "20261111" → 2026-11-11
+   2026-12-10 修：以前只按「去掉非数字后是 8 位」判断，票面写 2026/10/9
+   （个位数月/日，7 位）会解析失败，草稿默默退回今天，上传的日期就不是票面日期。
+   这里先按分隔符切年月日，再退回纯数字兜底。 */
 function jbpDate(v){
-  const t = String(v ?? '').replace(/[^0-9]/g, '');
+  const raw = String(v ?? '').trim();
   const ok = (y, m, d) => (+y >= 1980 && +y <= 2100 && +m >= 1 && +m <= 12 && +d >= 1 && +d <= 31);
+  const pad = n => String(n).padStart(2, '0');
+  const m3 = raw.match(/^(\d{4})\s*[\/\-\.年]\s*(\d{1,2})\s*[\/\-\.月]\s*(\d{1,2})/);
+  if(m3 && ok(m3[1], m3[2], m3[3]))
+    return `${m3[1]}-${pad(m3[2])}-${pad(m3[3])}`;
+  const t = raw.replace(/[^0-9]/g, '');
   if(t.length >= 8 && ok(t.slice(0, 4), t.slice(4, 6), t.slice(6, 8)))
     return `${t.slice(0,4)}-${t.slice(4,6)}-${t.slice(6,8)}`;
   if(t.length === 6 && ok('20' + t.slice(0,2), t.slice(2,4), t.slice(4,6)))
@@ -6603,15 +6617,18 @@ async function renderPrint(){
       </div>
 
       <div class="jbp-pane" data-pane="book"${JBP.tab === 'book' ? '' : ' hidden'}>
-        <div class="jbp-sec grow">
+        <div class="jbp-sec">
           <div class="jbp-t">上传流水</div>
-          <div class="jbp-tip">把右边票面填好，再点「AI 判断」让它反推账户和收支，确认无误就上传。</div>
-          <div id="jbpDraft" class="jbp-draft"></div>
-          <div class="jbp-btns">
-            <button class="btn primary" data-act="jbp-write" id="jbpWriteBtn">上传流水</button>
-            <button class="btn" data-act="jbp-book" title="从票面内容反推账户与收支方向">AI 判断</button>
-            <button class="btn" data-act="jbp-reset" title="清空带入状态，回到新建">重置</button>
+          <div class="jbp-tip">先在右边把票面填好，再点下面按钮。系统会按<b>历史流水</b>和票面内容匹配账户、收支、摘要，弹窗里确认无误再上传。</div>
+          <div id="jbpUpHint" class="jbp-up-hint"></div>
+          <button class="btn primary jbp-up-open" data-act="jbp-up-open" id="jbpWriteBtn">📥 上传流水</button>
+        </div>
+        <div class="jbp-sec upsec">
+          <div class="jbp-t">上传记录 <span class="muted small" id="jbpUpCnt"></span>
+            <button class="btn sm ghost jbp-up-clearall" data-act="jbp-up-clearall"
+                    title="把下面的记录全部清掉（只是不再显示，不动流水）">清除全部</button>
           </div>
+          <div id="jbpUpList" class="jbp-uplist"><div class="jbp-empty">载入中…</div></div>
         </div>
       </div>
 
@@ -6638,6 +6655,7 @@ async function renderPrint(){
   if(JBP.ready) jbpSend({type:'jb-ask'});
   else jbpWatchdog();
   jbpPaint();
+  jbpLoadUploads();
   await jbpLoadList();
 }
 
@@ -6748,6 +6766,401 @@ function jbpGroupByCo(items){
   /* 公司顺序跟侧栏下拉一致，别让当天哪家最新谁就排最前 */
   out.sort((a, b) => coOrder(a.cid) - coOrder(b.cid));
   return out;
+}
+
+/* ---------- 上传记录（2026-12-10）----------
+   用户要求：能看到从票面上传过哪些流水、传错了能撤回、没问题的能清除。
+   列表来自服务端 print_uploads，刷新/换机器都还在。 */
+async function jbpLoadUploads(){
+  const box = $('#jbpUpList'); if(!box) return;
+  const tok = (JBP.upTok = (JBP.upTok || 0) + 1);
+  try{
+    const d = await api('/api/print/link/uploads?limit=40');
+    if(tok !== JBP.upTok) return;
+    JBP.uploads = d.items || [];
+  }catch(e){
+    if(tok !== JBP.upTok) return;
+    box.innerHTML = `<div class="jbp-empty">取上传记录失败：${esc(e.message)}</div>`;
+    return;
+  }
+  jbpPaintUploads();
+}
+function jbpPaintUploads(){
+  const box = $('#jbpUpList'); if(!box) return;
+  const cnt = $('#jbpUpCnt');
+  const items = JBP.uploads || [];
+  if(cnt) cnt.textContent = items.length ? items.length + ' 条' : '';
+  if(!items.length){
+    box.innerHTML = '<div class="jbp-empty">还没有上传记录。<br>在票面上填好、点「上传流水」后，这里会留一条，可撤回或清除。</div>';
+    return;
+  }
+  box.innerHTML = items.map(it => {
+    const a = it.after || {};
+    const amt = +a.debit || +a.credit || 0;
+    const dir = (+a.debit > 0) ? 'in' : 'out';
+    const ccy = it.currency || '';
+    const t = String(it.created_at || '');
+    const when = t.length >= 16 ? t.slice(5, 16) : t;
+    const act = it.action === 'update'
+      ? '<span class="jbp-up-act up">覆盖</span>'
+      : '<span class="jbp-up-act new">新增</span>';
+    const state = it.undone
+      ? '<span class="jbp-up-done">已撤回</span>'
+      : (it.exists ? '' : '<span class="jbp-up-done">流水已不存在</span>');
+    const canUndo = !it.undone && it.exists;
+    const desc = a.description || a.party || '';
+    return `<div class="jbp-up${it.undone ? ' undone' : ''}" data-id="${it.id}">
+      <div class="jbp-up1">
+        <span class="jbp-up-time">${esc(when)}</span>${act}
+        <b class="jbp-amt ${dir}">${esc(ccy)} ${fmt(amt)}</b>
+      </div>
+      <div class="jbp-up2">${esc(a.date || '')}${desc ? ' · ' + esc(desc) : ''}</div>
+      <div class="jbp-up3" title="${esc(it.company_name || '')}">
+        ${esc(it.account_name || '')}${a.party && a.description ? ' · ' + esc(a.party) : ''}
+        ${it.tpl_name ? ' · ' + esc(it.tpl_name) : ''} ${state}
+      </div>
+      <div class="jbp-up4">
+        ${canUndo ? `<button class="btn sm ghost" data-act="jbp-up-undo" data-id="${it.id}" title="新增的删掉；覆盖的还原成上传前">↩ 撤回</button>` : ''}
+        <button class="btn sm ghost" data-act="jbp-up-clear" data-id="${it.id}" title="只是不再显示这条记录，不动流水">清除</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+async function jbpUpUndo(id){
+  const it = (JBP.uploads || []).find(x => x.id === id);
+  if(!it) return;
+  const what = it.action === 'update'
+    ? `把流水 #${it.entry_id} 还原成上传前的样子`
+    : `删掉这次上传的流水 #${it.entry_id}`;
+  const r = await jbConfirm({
+    title: '撤回这次上传',
+    html: `<div class="jbc-note">撤回会${esc(what)}。流水删掉后不能恢复，确定吗？</div>`,
+    okText: '撤回', danger: true
+  });
+  if(r.act !== 'ok') return;
+  try{
+    const d = await jpost(`/api/print/link/uploads/${id}/undo`, {});
+    jbpLog(d.deleted ? `已撤回：流水 #${d.entry_id} 已删除`
+          : (d.restored ? `已撤回：流水 #${d.entry_id} 已还原` : `已撤回记录 #${id}`), 'ok');
+    /* 撤回的正好是当前草稿绑的那一笔：解绑，免得下一次上传又去改一条不存在的流水 */
+    if(JBP.src && +JBP.src === +d.entry_id){
+      JBP.src = null; JBP.draft = null; JBP.srcSnap = null;
+    }
+    await refreshAfterWrite();
+    if(S.view === 'print'){ await jbpLoadList(); jbpPaint(); }
+    jbpLoadUploads();
+  }catch(e){
+    jbpToast('撤回失败：' + e.message, true);
+  }
+}
+async function jbpUpClear(id){
+  try{
+    await jdel('/api/print/link/uploads/' + id);
+    JBP.uploads = (JBP.uploads || []).filter(x => x.id !== id);
+    jbpPaintUploads();
+    jbpToast('已清除这条上传记录');
+  }catch(e){
+    jbpToast('清除失败：' + e.message, true);
+  }
+}
+async function jbpUpClearAll(){
+  if(!(JBP.uploads || []).length) return;
+  const r = await jbConfirm({
+    title: '清除全部上传记录',
+    html: '<div class="jbc-note">只是把这边的记录清掉，不动已经上传的流水。确定吗？</div>',
+    okText: '清除全部'
+  });
+  if(r.act !== 'ok') return;
+  try{
+    await jpost('/api/print/link/uploads/clear', {});
+    JBP.uploads = [];
+    jbpPaintUploads();
+    jbpToast('上传记录已全部清除');
+  }catch(e){
+    jbpToast('清除失败：' + e.message, true);
+  }
+}
+
+/* ---------- 上传流水弹窗（2026-12-10 用户要求）----------
+   上传页只留一个按钮：点开 = 和日记账「编辑流水」差不多的表单，
+   先显示系统按历史匹配出来的值（匹配过程写在上面的状态条），
+   人可以逐项改，也可以点「AI 重新匹配」让模型重填。 */
+function jbpTicketPayload(){
+  return { fields: (JBP.state && JBP.state.fields ? JBP.state.fields : []).map(f => ({
+    name: f.name, map: f.map || jbpMapOf(f), kind: f.kind || '',
+    auto: f.auto || '', value: f.value || ''
+  })) };
+}
+function jbpAccBrief(){
+  return S.accounts.map(a => ({
+    id: a.id, name: a.name,
+    company_name: (compById(a.company_id) || {}).name || '',
+    currency: a.currency, bank: a.bank || '', kind: a.kind || 'bank'
+  }));
+}
+function jbpUpOpen(){
+  if(JBP.busy) return;
+  const t = jbpFromTicket();
+  if(!t || (!t.amount && !t.party && !t.date)){
+    jbpToast('票面还是空的：先在右边把票面填好，再点「上传流水」', true);
+    return;
+  }
+  const accs = coAccs();
+  JBP.up = {
+    account_id: (accs[0] || S.accounts[0] || {}).id || '', dir: 'out',
+    date: t.date || S.today, amount: t.amount || '', party: t.party || '',
+    description: t.description || '', check_no: t.check_no || '',
+    project: t.project || '', pay_method: '', pending: 0, note: '',
+    by: '', reason: '', evidence: [], hits: [], ack: false, tok: 0
+  };
+  jbpUpPaint();
+  jbpUpMatch(false);
+}
+function jbpUpPaint(){
+  const u = JBP.up; if(!u) return;
+  const accs = coAccs().length ? coAccs() : S.accounts;
+  const accHtml = kindGroups(accs).map(g =>
+    `<optgroup label="${g.icon} ${g.label}">${g.items.map(a =>
+      `<option value="${a.id}" ${+a.id === +u.account_id ? 'selected' : ''}>${esc(a.name)}${a.currency ? ' · ' + esc(a.currency) : ''}</option>`).join('')}</optgroup>`).join('');
+  openModal(modalHead('📥 上传流水（从票面）') + `
+    <div class="upm">
+      <div class="upm-match" id="upMatch"><span class="upm-spin"></span>正在读取票面…</div>
+      <div class="form-grid">
+        <div class="field full"><label>账户 *<span class="hint" style="font-weight:400">　系统匹配出来的，可以改</span></label>
+          <select class="inp" data-up="account_id">${accHtml}</select></div>
+        <div class="field"><label>日期 *</label>
+          <input class="inp${u.pending ? ' locked' : ''}" type="date" data-up="date"
+                 value="${esc(u.pending ? S.today : u.date)}" ${u.pending ? 'disabled' : ''}></div>
+        <div class="field"><label>方向 *</label>
+          <select class="inp" data-up="dir">
+            <option value="out" ${u.dir === 'out' ? 'selected' : ''}>支出（贷方）</option>
+            <option value="in" ${u.dir === 'in' ? 'selected' : ''}>收入（借方）</option>
+          </select></div>
+        <div class="field"><label>金额 *</label>
+          <input class="inp" type="number" step="0.01" min="0" data-up="amount" value="${u.amount || ''}"></div>
+        <div class="field"><label>支付方式</label>
+          <select class="inp" data-up="pay_method">
+            <option value="" ${!u.pay_method ? 'selected' : ''}>（不指定）</option>
+            <option value="check" ${u.pay_method === 'check' ? 'selected' : ''}>支票</option>
+            <option value="remit" ${u.pay_method === 'remit' ? 'selected' : ''}>汇款</option>
+          </select></div>
+        <div class="field full"><label>摘要 *</label>
+          <input class="inp" data-up="description" value="${esc(u.description || '')}" placeholder="这笔钱的用途"></div>
+        <div class="field"><label>对方单位</label>
+          <input class="inp" data-up="party" value="${esc(u.party || '')}"></div>
+        <div class="field"><label>单据号 / 支票号</label>
+          <input class="inp" data-up="check_no" value="${esc(u.check_no || '')}"></div>
+        <div class="field"><label>资金计划项目</label>
+          <input class="inp" data-up="project" value="${esc(u.project || '')}"></div>
+        <div class="field full"><label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+          <input type="checkbox" data-up="pending" ${u.pending ? 'checked' : ''} style="width:16px;height:16px">
+          <span>未兑现 / 未到账<span class="muted small">　日期按今天，不进银行余额</span></span></label></div>
+        <div class="field full"><label>备注</label>
+          <textarea class="inp" data-up="note" rows="2">${esc(u.note || '')}</textarea></div>
+      </div>
+      <div id="upDup"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn left" data-up-act="ai">🤖 AI 重新匹配</button>
+        <button type="button" class="btn" data-action="modal-close">取消</button>
+        <button type="button" class="btn primary" data-up-act="submit" id="upSubmit">上传流水</button>
+      </div>
+    </div>`);
+  jbpUpBind();
+}
+function jbpUpBind(){
+  const box = modalBox;
+  const onEdit = e => {
+    const k = e.target && e.target.dataset ? e.target.dataset.up : '';
+    if(!k || !JBP.up) return;
+    const u = JBP.up;
+    if(e.target.type === 'checkbox') u[k] = e.target.checked ? 1 : 0;
+    else if(k === 'account_id') u[k] = +e.target.value || 0;
+    else u[k] = e.target.value;
+    if(k === 'pending'){
+      /* 勾了未兑现：日期锁今天，界面显示和入库口径一致 */
+      u.date = u.pending ? S.today : u.date;
+      jbpUpValues();
+    }
+    jbpUpAck(false);
+  };
+  const onClick = e => {
+    const b = e.target.closest('[data-up-act]');
+    if(!b) return;
+    if(b.dataset.upAct === 'ai') jbpUpMatch(true);
+    else if(b.dataset.upAct === 'submit') jbpUpSubmit();
+  };
+  box.addEventListener('input', onEdit);
+  box.addEventListener('change', onEdit);
+  box.addEventListener('click', onClick);
+  window.__jbpUpClose = () => {
+    box.removeEventListener('input', onEdit);
+    box.removeEventListener('change', onEdit);
+    box.removeEventListener('click', onClick);
+    JBP.up = null;
+  };
+}
+function jbpUpValues(){
+  const u = JBP.up; if(!u) return;
+  $$('[data-up]', modalBox).forEach(el => {
+    const k = el.dataset.up;
+    if(el.type === 'checkbox'){ el.checked = !!u[k]; return; }
+    if(k === 'date'){
+      el.value = u.pending ? S.today : (u.date || '');
+      el.disabled = !!u.pending;
+      el.classList.toggle('locked', !!u.pending);
+      return;
+    }
+    el.value = (u[k] === undefined || u[k] === null) ? '' : u[k];
+  });
+  const ds = modalBox.querySelector('[data-up="dir"]'); if(ds) ds.value = u.dir;
+  const ps = modalBox.querySelector('[data-up="pay_method"]'); if(ps) ps.value = u.pay_method || '';
+  const as = modalBox.querySelector('[data-up="account_id"]'); if(as && u.account_id) as.value = u.account_id;
+}
+function jbpUpMatchText(html, bad){
+  const el = $('#upMatch'); if(!el) return;
+  el.className = 'upm-match' + (bad ? ' bad' : '');
+  el.innerHTML = (bad ? '' : '<span class="upm-spin"></span>') + html;
+}
+function jbpUpShowMatch(){
+  const u = JBP.up; if(!u) return;
+  const el = $('#upMatch'); if(!el) return;
+  const by = u.by === 'history' ? '按历史流水匹配' : (u.by === 'ai' ? 'AI 匹配' : '按规则匹配');
+  const pct = Math.round((u.confidence || 0) * 100);
+  const ev = (u.evidence || []).length
+    ? '<div class="upm-ev">' + u.evidence.slice(0, 3).map(x =>
+        `<div>· ${esc(x.date || '')} ${esc(x.description || x.party || '')} ${fmt(x.amount || 0)}`
+        + ` <span class="muted">${esc(x.account_name || '')}</span></div>`).join('') + '</div>'
+    : '';
+  el.className = 'upm-match ok';
+  el.innerHTML = `<b>✓ ${by}</b> · 把握 ${pct}%`
+    + (u.reason ? `<div class="upm-why">${esc(u.reason)}</div>` : '') + ev;
+}
+async function jbpUpMatch(useAI){
+  const u = JBP.up; if(!u) return;
+  const tok = (u.tok = (u.tok || 0) + 1);
+  if(useAI){
+    jbpUpMatchText('AI 正在重新读票面、判断账户和收支…');
+  }else{
+    jbpUpMatchText('① 读取票面字段…');
+    await new Promise(r => setTimeout(r, 200));
+    if(!JBP.up || u.tok !== tok) return;
+    jbpUpMatchText('② 查历史相似流水、归堆账户与收支…');
+  }
+  let r = null, err = '';
+  try{
+    if(useAI){
+      r = await jpost('/api/print/ai/book', { ticket: jbpTicketPayload(), accounts: jbpAccBrief(), ai: true });
+      if(!r || !r.ok) throw new Error((r && r.error) || 'AI 没有返回');
+      r.by = 'ai';
+      if(!r.reason) r.reason = 'AI 按票面内容判断';
+    }else{
+      r = await jpost('/api/print/link/match',
+        { ticket: jbpTicketPayload(), company_id: isAllCo() ? 'all' : S.company });
+      if(!r || !r.ok) throw new Error((r && r.error) || '匹配失败');
+    }
+  }catch(e){ err = e.message; }
+  if(!JBP.up || u.tok !== tok) return;
+  if(err){
+    jbpUpMatchText('匹配没跑成：' + esc(err) + '。下面保留票面原值，可以手动改。', true);
+    return;
+  }
+  const keep = (v, old) => (v === undefined || v === null || v === '') ? old : v;
+  u.account_id = +r.account_id || u.account_id;
+  u.dir = r.dir || u.dir;
+  u.date = r.date || u.date;
+  u.amount = (+r.amount > 0) ? +r.amount : u.amount;
+  u.party = keep(r.party, u.party);
+  u.description = keep(r.description, u.description);
+  u.check_no = keep(r.check_no, u.check_no);
+  u.project = keep(r.project, u.project);
+  u.pay_method = r.pay_method || u.pay_method;
+  u.by = r.by || (useAI ? 'ai' : 'rule');
+  u.confidence = r.confidence || 0.3;
+  u.reason = r.reason || '';
+  u.evidence = r.evidence || [];
+  jbpUpValues();
+  jbpUpShowMatch();
+  jbpUpDup();
+}
+function jbpUpBody(){
+  const u = JBP.up; if(!u) return null;
+  const amt = r2(+u.amount || 0);
+  return {
+    account_id: +u.account_id || 0,
+    date: u.pending ? S.today : (u.date || ''),
+    party: u.party || '', description: u.description || '',
+    check_no: u.check_no || '', project: u.project || '', note: u.note || '',
+    debit: u.dir === 'in' ? amt : 0, credit: u.dir === 'out' ? amt : 0,
+    pending: u.pending ? 1 : 0, pay_method: u.pay_method || ''
+  };
+}
+async function jbpUpDup(){
+  const u = JBP.up; if(!u) return;
+  const box = $('#upDup'); if(!box) return;
+  const body = jbpUpBody();
+  if(!body || !body.account_id || !(body.debit + body.credit > 0)){ box.innerHTML = ''; u.hits = []; return; }
+  const tok = u.tok;
+  try{
+    const r = await jpost('/api/entries/dup-check', { items: [body] });
+    if(!JBP.up || u.tok !== tok) return;
+    u.hits = ((r.items || [])[0] || {}).hits || [];
+    box.innerHTML = u.hits.length ? jbcDupList(u.hits) : '';
+    jbpUpAck(false);
+  }catch(e){ if(JBP.up && u.tok === tok){ u.hits = []; box.innerHTML = ''; } }
+}
+function jbpUpAck(on){
+  const u = JBP.up; if(!u) return;
+  u.ack = !!on;
+  const b = $('#upSubmit'); if(!b) return;
+  b.textContent = on ? '仍然上传（确认不是重复）' : '上传流水';
+  b.classList.toggle('danger', !!on);
+  b.classList.toggle('primary', !on);
+}
+async function jbpUpSubmit(){
+  const u = JBP.up; if(!u || JBP.busy) return;
+  const body = jbpUpBody();
+  if(!body.account_id) return jbpToast('先选账户', true);
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(body.date || '')) return jbpToast('日期不对：' + (body.date || ''), true);
+  if(!(body.debit + body.credit > 0)) return jbpToast('金额要大于 0', true);
+  if(!String(body.description || '').trim()) return jbpToast('摘要不能为空', true);
+  if((u.hits || []).length && !u.ack){
+    jbpUpAck(true);
+    jbpToast('可能已经记过（见弹窗提醒）。确认不是同一笔，再点一次', true);
+    return;
+  }
+  JBP.busy = true;
+  const btn = $('#upSubmit'); if(btn){ btn.disabled = true; btn.textContent = '上传中…'; }
+  const by = u.by;
+  const payload = Object.assign({}, body, {
+    from_print: 1,
+    print_tpl: (JBP.state && JBP.state.tplId) || '',
+    print_tpl_name: (JBP.state && JBP.state.tplName) || '',
+    print_rec_name: (JBP.state && JBP.state.recName) || ''
+  });
+  try{
+    const saved = await jpost('/api/entries', payload);
+    closeModal();
+    jbpToast('已上传流水 #' + saved.id);
+    jbpLog(`已上传流水 #${saved.id}（${by === 'history' ? '历史匹配' : (by === 'ai' ? 'AI 匹配' : '规则匹配')}）`, 'ok');
+    await refreshAfterWrite();
+    if(S.view === 'print'){ await jbpLoadList(); jbpPaint(); }
+    jbpLoadUploads();
+  }catch(e){
+    jbpToast('上传失败：' + e.message, true);
+    JBP.busy = false;
+    const b2 = $('#upSubmit'); if(b2){ b2.disabled = false; b2.textContent = '上传流水'; }
+  }
+}
+function jbpPaintUpHint(){
+  const el = $('#jbpUpHint'); if(!el) return;
+  const t = jbpFromTicket();
+  if(!t || (!t.amount && !t.party && !t.date)){
+    el.className = 'jbp-up-hint warn';
+    el.textContent = '票面还是空的：先在右边填好票面，再来点上传。';
+    return;
+  }
+  el.className = 'jbp-up-hint';
+  el.textContent = `票面已读：${t.date || '无日期'} · ${t.party || '无收款人'} · ${t.amount ? fmt(t.amount) : '无金额'}`;
 }
 
 /* ---------- 做账 → 打印 ---------- */
@@ -7043,6 +7456,7 @@ function jbpFromTicket(){
   return {
     amount,
     date,
+    dateRaw: pick('date'),
     party: pick('party'),
     description: pick('desc'),
     check_no: pick('checkno'),
@@ -7059,6 +7473,12 @@ function jbpPaintDraft(){
     if(!t || (!t.amount && !t.party && !t.date)){
       box.innerHTML = `<div class="jbp-empty">票面还是空的。<br>左边选一条流水带入，或在右侧票面上直接填，然后回到这里点「上传流水」。</div>`;
       return;
+    }
+    if(t.date) JBP.dateWarn = '';
+    else if(t.dateRaw && JBP.dateWarn !== t.dateRaw){
+      /* 认不出的日期不再默默换成今天：留一行日志，人能在草稿里改 */
+      JBP.dateWarn = t.dateRaw;
+      jbpLog(`票面日期「${t.dateRaw}」认不出来，先按今天 ${S.today} 填；请在草稿里改成正确日期`, 'bad');
     }
     box.innerHTML = jbpDraftForm({
       account_id: coAccs()[0]?.id || S.accounts[0]?.id || '',
@@ -7079,7 +7499,9 @@ function jbpDraftForm(d){
       <select class="inp" data-jbp="account_id">${accOptionsByCo(list, d.account_id, false)}</select>
     </div>
     <div class="jbp-f2">
-      <div class="jbp-f"><label>日期</label><input class="inp" type="date" data-jbp="date" value="${esc(d.date)}"></div>
+      <div class="jbp-f"><label>日期${d.pending ? ' <span class="muted small">未兑现=今天</span>' : ''}</label>
+        <input class="inp${d.pending ? ' locked' : ''}" type="date" data-jbp="date"
+               value="${esc(d.pending ? S.today : d.date)}" ${d.pending ? 'disabled' : ''}></div>
       <div class="jbp-f"><label>方向</label>
         <select class="inp" data-jbp="dir">
           <option value="out" ${d.dir==='out'?'selected':''}>支出</option>
@@ -7141,7 +7563,12 @@ async function jbpWrite(){
     debit: d.dir === 'in' ? r2(d.amount) : 0,
     credit: d.dir === 'out' ? r2(d.amount) : 0,
     pending: d.pending ? 1 : 0,
-    pay_method: d.pay_method || ''
+    pay_method: d.pay_method || '',
+    /* 来源标记：服务端据此写「上传记录」，之后可撤回 / 清除（2026-12-10） */
+    from_print: 1,
+    print_tpl: (JBP.state && JBP.state.tplId) || '',
+    print_tpl_name: (JBP.state && JBP.state.tplName) || '',
+    print_rec_name: (JBP.state && JBP.state.recName) || ''
   };
 
   /* ① 先查重：只提示不拦。查重接口自己挂了也不许挡住记账，记一行日志就行 */
@@ -7271,6 +7698,7 @@ async function jbpFinishWrite(r, d, body, hits){
                     description: body.description, check_no: body.check_no };
     await refreshAfterWrite();
     if(S.view === 'print'){ await jbpLoadList(); jbpPaint(); }
+    jbpLoadUploads();
   }catch(e){
     jbpToast('写入失败：' + e.message, true);
   }finally{
@@ -7399,9 +7827,10 @@ function jbpPaint(){
   }
   const btn = $('#jbpWriteBtn');
   if(btn){
-    btn.textContent = '上传流水';                       /* 文案恒定：改票面、AI 重新判断都不换 */
-    btn.title = JBP.src ? '会覆盖已有流水 #' + JBP.src : '存成一笔新流水';
+    btn.textContent = '📥 上传流水';
+    btn.title = '按票面匹配后弹窗确认，再上传';
   }
+  jbpPaintUpHint();
   jbpPaintSave();
   jbpPaintDraft();
   jbpPaintWhy();
@@ -7427,6 +7856,8 @@ function jbpBindOnce2(){
       if(!JBP.draft) JBP.draft = {};
       const k = e.target.dataset.jbp;
       JBP.draft[k] = (k === 'amount' || k === 'account_id') ? (+e.target.value || 0) : e.target.value;
+      /* 勾/取消「未兑现」：日期要跟着锁今天 / 放开，不能显示的和入库的不一致 */
+      if(k === 'pending') jbpPaintDraft();
     }
   });
   content.addEventListener('change', e => {
@@ -7476,8 +7907,13 @@ function jbpBindOnce2(){
       try{ localStorage.setItem('jbPrintTab', JBP.tab); }catch(_){}
       document.querySelectorAll('.jbp-tab').forEach(x => x.classList.toggle('on', x.dataset.tab === JBP.tab));
       document.querySelectorAll('[data-pane]').forEach(x => { x.hidden = (x.dataset.pane !== JBP.tab); });
+      if(JBP.tab === 'book') jbpLoadUploads();
       return;
     }
+    if(act === 'jbp-up-open'){ jbpUpOpen(); return; }
+    if(act === 'jbp-up-undo'){ jbpUpUndo(+b.dataset.id); return; }
+    if(act === 'jbp-up-clear'){ jbpUpClear(+b.dataset.id); return; }
+    if(act === 'jbp-up-clearall'){ jbpUpClearAll(); return; }
     if(act === 'jbp-reload'){ jbpReloadFrame(); return; }
     if(act === 'jbp-write'){ jbpWrite(); return; }
     if(act === 'jbp-book'){ jbpBook(); return; }

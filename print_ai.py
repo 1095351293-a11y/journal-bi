@@ -81,8 +81,18 @@ def _fmt_amt(n):
 
 
 def _day(v):
-    t = re.sub(r'[^0-9]', '', str(v or ''))
+    """票面日期 → YYYY-MM-DD。
+
+    2026-12-10 修：先按分隔符切年月日，兼容 2026/10/9、2026年1月5日 这种
+    个位数月/日；只按「去掉非数字是 8 位」判断会漏掉它们，后台反推日期就变空，
+    前端只能退回今天。纯数字写法（20261009 / 261009）仍走原来的兜底。
+    """
+    raw = str(v or '').strip()
     ok = lambda y, m, d: 1980 <= int(y) <= 2100 and 1 <= int(m) <= 12 and 1 <= int(d) <= 31
+    m3 = re.match(r'^(\d{4})\s*[/\-.\u5e74]\s*(\d{1,2})\s*[/\-.\u6708]\s*(\d{1,2})', raw)
+    if m3 and ok(m3.group(1), m3.group(2), m3.group(3)):
+        return '%s-%02d-%02d' % (m3.group(1), int(m3.group(2)), int(m3.group(3)))
+    t = re.sub(r'[^0-9]', '', raw)
     if len(t) >= 8 and ok(t[:4], t[4:6], t[6:8]):
         return '%s-%s-%s' % (t[:4], t[4:6], t[6:8])
     if len(t) == 6 and ok('20' + t[:2], t[2:4], t[4:6]):

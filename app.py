@@ -8,6 +8,7 @@ import io
 import os
 import re
 import sys
+import json
 import uuid
 import difflib
 import shutil
@@ -141,6 +142,19 @@ CREATE TABLE IF NOT EXISTS print_jobs(
   tpl_id TEXT DEFAULT '', tpl_name TEXT DEFAULT '', record_name TEXT DEFAULT '',
   printed_at TEXT);
 CREATE INDEX IF NOT EXISTS ix_pj_entry ON print_jobs(entry_id);
+-- 票据「上传流水」记录：每次从票面上传都留一条，可撤回 / 清除。
+-- before_json 只对 action=update 有值：撤回时用它把原流水还原。
+CREATE TABLE IF NOT EXISTS print_uploads(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  entry_id INTEGER NOT NULL,
+  action TEXT NOT NULL DEFAULT 'create',   -- create 新增 / update 覆盖
+  before_json TEXT DEFAULT '',
+  after_json TEXT DEFAULT '',
+  tpl_name TEXT DEFAULT '', record_name TEXT DEFAULT '',
+  created_at TEXT,
+  undone INTEGER NOT NULL DEFAULT 0,
+  cleared INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS ix_pu_entry ON print_uploads(entry_id);
 '''
 
 CASH_DENOMS = [1000, 500, 100, 50, 20, 10, 5, 2, 1, 0.5, 0.2, 0.1]
@@ -638,6 +652,12 @@ def add_entry():
         if f['group_in']:
             _sync_group_income(db, eid, want=True)
         set_entry_tags(db, eid, data.get('tag_ids'))
+        if data.get('from_print'):
+            # 从票面上传：留一条上传记录，撤回时直接把这一笔删掉
+            _log_print_upload(db, eid, 'create', {},
+                              _entry_snap(db.execute(
+                                  'SELECT * FROM entries WHERE id=?', (eid,)).fetchone()),
+                              data)
         db.commit()
     row = db.execute('SELECT * FROM entries WHERE id=?', (eid,)).fetchone()
     return jsonify(serialize_entries(db, [row])[0])
@@ -947,7 +967,253 @@ def print_link_job_add():
     return jsonify({'ok': True})
 
 
-@app.post('/api/transfers')
+# ============ 票据「上传流水」记录（2026-12-10） ============
+# 用户要求：能看到从票面上传过哪些流水、传错了能撤回、没问题的能清除记录。
+# 记录只在「打印→做账」这条路上写（前端带 from_print=1），不影响别的新增/编辑口子。
+
+UPLOAD_SNAP_COLS = ('account_id', 'date', 'check_no', 'description', 'party',
+                    'debit', 'credit', 'pending', 'project', 'note', 'pay_method',
+                    'print_tpl', 'remitter_id', 'beneficiary_id')
+
+
+def _entry_snap(row):
+    """取流水里可还原的那些栏位（撤回覆盖时用）。"""
+    if not row:
+        return {}
+    return {k: row[k] for k in UPLOAD_SNAP_COLS if k in row.keys()}
+
+
+def _json_obj(s):
+    try:
+        v = json.loads(s or '{}')
+        return v if isinstance(v, dict) else {}
+    except (TypeError, ValueError):
+        return {}
+
+
+def _log_print_upload(db, eid, action, before, after, data):
+    """记一条票面上传（不 commit）。before 仅 update 时有值。"""
+    db.execute(
+        'INSERT INTO print_uploads(entry_id,action,before_json,after_json,'
+        'tpl_name,record_name,created_at,undone,cleared) VALUES(?,?,?,?,?,?,?,0,0)',
+        (int(eid), action,
+         json.dumps(before or {}, ensure_ascii=False) if before else '',
+         json.dumps(after or {}, ensure_ascii=False),
+         str(data.get('print_tpl_name') or data.get('print_tpl') or ''),
+         str(data.get('print_rec_name') or ''),
+         now_iso()))
+
+
+@app.get('/api/print/link/uploads')
+def print_upload_list():
+    """最近的上传记录（未清除的），带上传时的值和流水当前状态。"""
+    try:
+        limit = max(1, min(100, int(request.args.get('limit') or 40)))
+    except (TypeError, ValueError):
+        limit = 40
+    db = get_db()
+    rows = db.execute('SELECT * FROM print_uploads WHERE cleared=0 '
+                      'ORDER BY id DESC LIMIT ?', (limit,)).fetchall()
+    accs = {a['id']: {'name': a['name'], 'currency': a['currency'],
+                      'company_id': a['company_id']}
+            for a in db.execute('SELECT id,name,currency,company_id FROM accounts')}
+    comps = {c['id']: c['name'] for c in db.execute('SELECT id,name FROM companies')}
+    out = []
+    for r in rows:
+        after = _json_obj(r['after_json'])
+        before = _json_obj(r['before_json'])
+        ent = db.execute('SELECT id,account_id,date,description,party,debit,credit,pending '
+                         'FROM entries WHERE id=?', (r['entry_id'],)).fetchone()
+        aid = after.get('account_id') or (ent['account_id'] if ent else 0)
+        acc = accs.get(aid) or {}
+        out.append({
+            'id': r['id'],
+            'entry_id': r['entry_id'],
+            'action': r['action'],
+            'created_at': r['created_at'] or '',
+            'undone': bool(r['undone']),
+            'tpl_name': r['tpl_name'] or '',
+            'record_name': r['record_name'] or '',
+            'exists': bool(ent),
+            'after': after,
+            'before': before if r['action'] == 'update' else {},
+            'entry': rowdict(ent) if ent else None,
+            'account_name': acc.get('name') or '',
+            'currency': acc.get('currency') or '',
+            'company_name': comps.get(acc.get('company_id')) or '',
+        })
+    return jsonify({'items': out})
+
+
+@app.post('/api/print/link/uploads/<int:uid>/undo')
+def print_upload_undo(uid):
+    """撤回一次票面上传：新增的删掉，覆盖的把原值还原。"""
+    db = get_db()
+    r = db.execute('SELECT * FROM print_uploads WHERE id=?', (uid,)).fetchone()
+    if not r:
+        return bad('上传记录不存在', 404)
+    if r['undone']:
+        return bad('这条上传已经撤回过了')
+    eid = int(r['entry_id'] or 0)
+    deleted = restored = False
+    with _write_lock:
+        ent = (db.execute('SELECT * FROM entries WHERE id=?', (eid,)).fetchone()
+               if eid else None)
+        if r['action'] == 'update':
+            b = _json_obj(r['before_json'])
+            if ent and b:
+                db.execute(
+                    'UPDATE entries SET account_id=?, date=?, check_no=?, description=?, '
+                    'party=?, debit=?, credit=?, pending=?, project=?, note=?, '
+                    'pay_method=?, print_tpl=?, remitter_id=?, beneficiary_id=? WHERE id=?',
+                    (int(b.get('account_id') or ent['account_id']), str(b.get('date') or ent['date']),
+                     str(b.get('check_no') or ''), str(b.get('description') or ''),
+                     str(b.get('party') or ''), float(b.get('debit') or 0),
+                     float(b.get('credit') or 0), 1 if b.get('pending') else 0,
+                     str(b.get('project') or ''), str(b.get('note') or ''),
+                     str(b.get('pay_method') or ''), str(b.get('print_tpl') or ''),
+                     int(b.get('remitter_id') or 0), int(b.get('beneficiary_id') or 0),
+                     eid))
+                restored = True
+        elif ent:
+            _delete_entry_full(db, eid)
+            deleted = True
+        db.execute('UPDATE print_uploads SET undone=1 WHERE id=?', (uid,))
+        db.commit()
+    return jsonify({'ok': True, 'entry_id': eid, 'deleted': deleted, 'restored': restored})
+
+
+@app.delete('/api/print/link/uploads/<int:uid>')
+def print_upload_clear(uid):
+    """清除一条上传记录（只是不再显示，不动流水）。"""
+    db = get_db()
+    if not db.execute('SELECT 1 FROM print_uploads WHERE id=?', (uid,)).fetchone():
+        return bad('上传记录不存在', 404)
+    with _write_lock:
+        db.execute('UPDATE print_uploads SET cleared=1 WHERE id=?', (uid,))
+        db.commit()
+    return jsonify({'ok': True})
+
+
+@app.post('/api/print/link/uploads/clear')
+def print_upload_clear_all():
+    """清除全部当前可见的上传记录（不动流水）。"""
+    db = get_db()
+    with _write_lock:
+        cur = db.execute('UPDATE print_uploads SET cleared=1 WHERE cleared=0')
+        db.commit()
+    return jsonify({'ok': True, 'cleared': cur.rowcount})
+
+
+@app.post('/api/print/link/match')
+def print_link_match():
+    """票面 → 流水字段的「历史匹配」（2026-12-10 用户要求）。
+
+    先按票面取出金额/日期/对方/摘要，再在历史流水里找相似的：
+    对方单位相同、摘要相近的越多，越信得过；账户、收支方向、支付方式取多数。
+    找不到相似历史才退回按币种匹配账户。AI 复核由前端另调 /api/print/ai/book。
+    """
+    data = request.get_json(force=True, silent=True) or {}
+    ticket = data.get('ticket') or {}
+    cid = str(data.get('company_id') or '')
+    db = get_db()
+    where, args = '', []
+    if cid and cid != 'all':
+        try:
+            where, args = ' WHERE a.company_id=?', [int(cid)]
+        except (TypeError, ValueError):
+            where, args = '', []
+    accs = db.execute(
+        'SELECT a.id,a.name,a.currency,a.bank,a.account_no,a.company_id,a.kind,'
+        'c.name company_name FROM accounts a LEFT JOIN companies c ON c.id=a.company_id'
+        + where + ' ORDER BY a.company_id, a.kind DESC, a.id', args).fetchall()
+    acc_list = [rowdict(a) for a in accs]
+    if not acc_list:
+        return jsonify({'ok': False, 'error': '没有可用账户'})
+
+    from print_ai import rule_book, _guess_map
+    base = rule_book(ticket, acc_list)
+    party = str(base.get('party') or '').strip()
+    desc = str(base.get('description') or '').strip()
+    amt = float(base.get('amount') or 0)
+    ccy = str(base.get('ccy') or '')
+
+    # 历史候选：同一公司（或全部）最近的流水，逐条打分，不做数据库模糊匹配，
+    # 避免 LIKE 把「相似但不相干」的整批捞进来。
+    hwhere, hargs = '', []
+    if where:
+        hwhere, hargs = where, list(args)
+    hist = db.execute(
+        'SELECT e.id,e.date,e.description,e.party,e.debit,e.credit,e.pay_method,'
+        'e.account_id, a.name acc_name, a.currency, a.company_id '
+        'FROM entries e JOIN accounts a ON a.id=e.account_id'
+        + hwhere + ' ORDER BY e.date DESC, e.id DESC LIMIT 600', hargs).fetchall()
+
+    scored = []
+    for r in hist:
+        ps = _sim(party, r['party']) if party and r['party'] else 0.0
+        ds = _sim(desc, r['description']) if desc and r['description'] else 0.0
+        if ps < 0.6 and ds < 0.55:
+            continue
+        same_amt = amt > 0 and abs(amt - (+r['debit'] or +r['credit'] or 0)) < 0.005
+        same_ccy = ccy and str(r['currency'] or '').upper() == ccy.upper()
+        sc = 0.55 * ps + 0.3 * ds + 0.1 * (1 if same_amt else 0) + 0.05 * (1 if same_ccy else 0)
+        if sc < 0.35:
+            continue
+        d = rowdict(r)
+        d['_score'] = round(sc, 3)
+        d['dir'] = 'in' if (+r['debit'] or 0) > 0 else 'out'
+        scored.append(d)
+    scored.sort(key=lambda x: x['_score'], reverse=True)
+    top = scored[:6]
+
+    out = {
+        'account_id': base.get('account_id') or 0,
+        'dir': base.get('dir') or 'out',
+        'date': base.get('date') or '',
+        'amount': base.get('amount') or 0,
+        'party': party,
+        'description': desc,
+        'check_no': base.get('check_no') or '',
+        'project': base.get('project') or '',
+        'pay_method': '',
+        'confidence': base.get('confidence') or 0.15,
+        'by': 'rule',
+        'reason': base.get('reason') or '',
+        'evidence': [],
+    }
+    if top:
+        def majority(key):
+            cnt = {}
+            for x in top:
+                v = x.get(key)
+                if v in (None, ''):
+                    continue
+                cnt[v] = cnt.get(v, 0) + 1
+            return max(cnt.items(), key=lambda kv: kv[1])[0] if cnt else None
+        aid = majority('account_id')
+        if aid:
+            out['account_id'] = int(aid)
+        out['dir'] = majority('dir') or out['dir']
+        out['pay_method'] = majority('pay_method') or ''
+        if not out['description']:
+            out['description'] = majority('description') or ''
+        if not out['party']:
+            out['party'] = majority('party') or ''
+        out['by'] = 'history'
+        out['confidence'] = round(min(0.95, 0.45 + 0.08 * len(top) + top[0]['_score'] * 0.3), 2)
+        near = top[0]
+        out['reason'] = '按 %d 笔历史相似流水匹配（最近：%s %s）' % (
+            len(top), near['date'], near['description'] or near['party'] or '')
+        out['evidence'] = [{
+            'id': x['id'], 'date': x['date'], 'description': x['description'],
+            'party': x['party'], 'account_name': x['acc_name'],
+            'amount': round(+x['credit'] or +x['debit'] or 0, 2), 'dir': x['dir'],
+            'score': x['_score'],
+        } for x in top]
+    out['account_name'] = next(
+        (a['name'] for a in acc_list if int(a.get('id') or 0) == int(out['account_id'] or 0)), '')
+    return jsonify(dict(out, ok=True))
 def add_transfer():
     """资金调拨：一次操作同时记两条流水（调出方支出 + 调入方收入）。
 
@@ -1216,6 +1482,7 @@ def upd_entry(eid):
         return bad(err)
     merged = dict(row)
     merged.update(f)
+    before_snap = _entry_snap(row)
     merged['date'] = pend_date(merged['pending'], merged['date'])   # 未兑现 ⇒ 日期绑定今天
     if 'items' in data:
         items_total = round(sum(abs(float(it.get('amount') or 0))
@@ -1267,6 +1534,12 @@ def upd_entry(eid):
                 else:
                     db.execute('UPDATE entries SET date=? WHERE id=?',
                                (merged['date'], tpeer))
+        if data.get('from_print'):
+            # 从票面覆盖已有流水：留下覆盖前的快照，撤回时原样还原
+            _log_print_upload(db, eid, 'update', before_snap,
+                              _entry_snap(db.execute(
+                                  'SELECT * FROM entries WHERE id=?', (eid,)).fetchone()),
+                              data)
         db.commit()
     row = db.execute('SELECT * FROM entries WHERE id=?', (eid,)).fetchone()
     return jsonify(serialize_entries(db, [row])[0])
@@ -1447,25 +1720,33 @@ def _sync_group_income(db, eid, want=None):
         db.execute('UPDATE entries SET group_link=0 WHERE id=?', (eid,))
 
 
+def _delete_entry_full(db, eid):
+    """删一笔流水，连同资金调拨 / 集团下拨的对方腿一起处理（不 commit）。"""
+    row = db.execute('SELECT * FROM entries WHERE id=?', (eid,)).fetchone()
+    if not row:
+        return False
+    # 资金调拨的两条流水是一体的：删一边，另一边跟着删
+    if row['transfer_id']:
+        for p in db.execute('SELECT id FROM entries WHERE transfer_id=? AND id<>?',
+                            (row['transfer_id'], eid)).fetchall():
+            _purge_entry(db, p['id'])
+    # 「集团下拨」的支出与自动收入也是一对：删支出带着删收入，删收入就把支出的标记清掉
+    link = int(row['group_link'] or 0) if 'group_link' in row.keys() else 0
+    if link:
+        p = db.execute('SELECT id, group_in FROM entries WHERE id=?', (link,)).fetchone()
+        if p and p['group_in']:
+            _purge_entry(db, p['id'])
+        else:
+            db.execute('UPDATE entries SET group_link=0 WHERE id=?', (link,))
+    _purge_entry(db, eid)
+    return True
+
+
 @app.delete('/api/entries/<int:eid>')
 def del_entry(eid):
     db = get_db()
-    row = db.execute('SELECT * FROM entries WHERE id=?', (eid,)).fetchone()
     with _write_lock:
-        # 资金调拨的两条流水是一体的：删一边，另一边跟着删
-        if row and row['transfer_id']:
-            for p in db.execute('SELECT id FROM entries WHERE transfer_id=? AND id<>?',
-                                (row['transfer_id'], eid)).fetchall():
-                _purge_entry(db, p['id'])
-        # 「集团下拨」的支出与自动收入也是一对：删支出带着删收入，删收入就把支出的标记清掉
-        link = int(row['group_link'] or 0) if row and 'group_link' in row.keys() else 0
-        if link:
-            p = db.execute('SELECT id, group_in FROM entries WHERE id=?', (link,)).fetchone()
-            if p and p['group_in']:
-                _purge_entry(db, p['id'])
-            else:
-                db.execute('UPDATE entries SET group_link=0 WHERE id=?', (link,))
-        _purge_entry(db, eid)
+        _delete_entry_full(db, eid)
         db.commit()
     return jsonify({'ok': True})
 
