@@ -1767,9 +1767,8 @@ function openEntryModal(entryId){
         <div class="field full">
           <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;color:var(--txt)">
             <input type="checkbox" name="group_in" id="grpInChk" ${(e.group_in||e.group_link)?'checked':''} style="width:16px;height:16px">
-            <span>⬇️ 集团下拨<span class="muted small" style="font-weight:400">　钱是集团拨下来的，保存时自动补一笔等额收入</span></span>
+            <span>⬇️ 集团下拨</span>
           </label>
-          <div class="hint" id="grpInTip" style="margin-top:6px"></div>
         </div>
         <div class="field"><label>收入（借方）<span id="entDebitCur">${esc(acc.currency)}</span></label><input class="inp" type="number" step="0.01" min="0" name="debit" value="${e.debit?r2(e.debit):''}" placeholder="0.00"></div>
         <div class="field"><label>支出（贷方）<span id="entCreditCur">${esc(acc.currency)}</span></label><input class="inp" type="number" step="0.01" min="0" name="credit" value="${e.credit?r2(e.credit):''}" placeholder="0.00"></div>
@@ -1798,7 +1797,7 @@ function openEntryModal(entryId){
             <button type="button" class="btn sm" id="tagNewCancel">取消</button>
           </div>
         </div>
-        <div class="field full"><label>标签备注（针对本条流水的补充说明，会显示在摘要下方）</label>
+        <div class="field full" id="entNoteField"><label>标签备注（针对本条流水的补充说明，会显示在摘要下方）</label>
           <textarea class="inp" name="note" rows="2" placeholder="例如：款项用途、到期提醒、跟进事项…">${esc(e.note||'')}</textarea></div>
         <div class="field full"><label>电子凭证存档（收据 / 支票影像 / 回单，可拖拽上传）</label>
           <div id="attZone">${attZoneHTML(e)}</div>
@@ -1845,15 +1844,12 @@ function openEntryModal(entryId){
 
   const form = $('#entryForm');
 
-  /* ---------- 集团下拨：勾上只是加个标记，支出照常填；保存时后端补一笔等额收入 ---------- */
+  /* ---------- 集团下拨：勾上只是加个标记，支出照常填；保存时后端补一笔等额收入；该模式不要标签备注 ---------- */
   (function groupIn(){
     const chk = $('#grpInChk'); if(!chk) return;
-    const tip = $('#grpInTip');
+    const noteField = $('#entNoteField');
     const apply = ()=>{
-      if(!tip) return;
-      tip.innerHTML = chk.checked
-        ? '勾选后保存时，系统会在本账户自动补一笔等额收入「收集团资金下拨」；支出按你填的摘要和金额照常记账。'
-        : '';
+      if(noteField) noteField.style.display = chk.checked ? 'none' : '';
     };
     chk.addEventListener('change', apply);
     apply();
