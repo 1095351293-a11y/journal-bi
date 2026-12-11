@@ -122,6 +122,17 @@ button{font-family:inherit}
 .tbl .sum-row.mid td{position:static;bottom:auto;border-top:1px solid var(--line);background:#f8fafc}
 .tbl .sum-row.mid .end-amt{font-size:15px;color:#0f172a}
 .tbl tbody tr.group-row:hover{background:#f1f5f9;cursor:default}
+/* 已入账 / 未兑现 两段分组头：蓝 / 琥珀两色 + 粗分隔线，段与段一眼分开 */
+.tbl .group-row[data-sec="booked"] td{background:#d3e3ff;color:#1d4ed8;
+  border-top:1px solid #b0cbf7;border-bottom:1px solid #b0cbf7}
+.tbl .group-row[data-sec="booked"] td:first-child{box-shadow:inset 3px 0 0 #2563eb}
+.tbl .group-row[data-sec="pend"] td{background:#ffeccf;color:#9a3412;
+  border-top:3px solid #f59e0b;border-bottom:1px solid #f5c987}
+.tbl .group-row[data-sec="pend"] td:first-child{box-shadow:inset 3px 0 0 #f59e0b}
+.tbl tbody tr.group-row[data-sec="booked"]:hover td{background:#d3e3ff}
+.tbl tbody tr.group-row[data-sec="pend"]:hover td{background:#ffeccf}
+.tbl .sum-row.pend-sum td{background:#fff9ef;border-top:2px solid #f59e0b}
+.tbl .sum-row.pend-sum .end-amt{color:#b45309}
 .tbl .chk-cell{width:34px;text-align:center;padding:0 0 0 10px}
 .tbl .chk-cell input[type=checkbox]{cursor:pointer}
 .desc-cell{max-width:380px}

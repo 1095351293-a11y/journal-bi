@@ -1368,7 +1368,6 @@ async function renderJournal(){
   </div>
   ${jrSelectMode?`<div class="hint mb pick-bar">🔗 <b>多选合并</b>：勾选同一个账户、同一方向（都是收入或都是支出）的几笔，点「合并选中」。合并后账上只留一笔合计金额，每笔原样成为小明细，<b>导出时按小笔逐行展开</b>。已选 <b>${jrSelected.size}</b> 笔${jrSelTip()}</div>`:''}
   ${jrAccBar(acc)}
-  <div class="hint mb">按日期自动排序；表格分两段——<b>已入账</b>在上、<b>未兑现/未到账</b>在下。已入账段的余额与期初期末均为实际余额（不含未兑现/未到账款项）；<b>下方待兑付段固定列出该账户全部月份的未兑现/未到账</b>，不随日期范围收窄（不在本期的会标「非本期」）；勾选支票/待到账，可实时看到扣除后的余额。</div>
   <div class="hint mb jr-scroll-tip" id="jrScrollTip" hidden>↔ 窗口放不下全部列，表格可以左右拖动：<b>标签 / 备注</b>在最右边，拖底部滚动条或按住 Shift 滚鼠标滚轮就能看到。</div>
   <div class="tbl-wrap">
     <table class="tbl" id="jrTable">
@@ -1386,7 +1385,7 @@ async function renderJournal(){
           <td colspan="${nar?'1':'4'}"></td>
         </tr>`:''}
       <tr class="group-row foldable${jrFold.booked?' folded':''}" data-action="jr-fold" data-sec="booked"${bookedRows.length?' style="cursor:pointer"':' style="cursor:default"'}>
-        <td></td><td colspan="${nar?'6':'10'}"><span class="fold-caret">${jrFold.booked?'▸':'▾'}</span>✅ 已入账（${bookedRows.length} 笔）<span class="hint">余额＝实际余额（不含未兑现/未到账）</span>${bookedRows.length?`<span class="co-fold-tip">${jrFold.booked?'展开':'收起'}</span>`:''}</td></tr>
+        <td></td><td colspan="${nar?'6':'10'}"><span class="fold-caret">${jrFold.booked?'▸':'▾'}</span>✅ 已入账（${bookedRows.length} 笔）${bookedRows.length?`<span class="co-fold-tip">${jrFold.booked?'展开':'收起'}</span>`:''}</td></tr>
       ${bookedHTML || `<tr data-sec="booked"><td></td><td colspan="${nar?'6':'10'}" class="empty-hint">${rows.length?'当前筛选下没有已入账流水':'暂无流水，点右上角"新增流水"开始记账'}</td></tr>`}
       <tr class="sum-row mid">
         <td></td>
@@ -1397,12 +1396,11 @@ async function renderJournal(){
         <td colspan="${nar?'1':'4'}"></td>
       </tr>
       <tr class="group-row foldable${jrFold.pend?' folded':''}" data-action="jr-fold" data-sec="pend"${pendRows.length?' style="cursor:pointer"':' style="cursor:default"'}>
-        <td></td><td colspan="${nar?'6':'10'}"><span class="fold-caret">${jrFold.pend?'▸':'▾'}</span>未兑现 / 未到账（${pendRows.length} 笔）
-        <span class="hint">含全部月份（不随上方日期范围变化）${pendOutRange?`，其中 ${pendOutRange} 笔不在所选期间`:''}；勾选＝模拟该笔已兑现/已到账，下方合计实时变化</span>${pendRows.length?`<span class="co-fold-tip">${jrFold.pend?'展开':'收起'}</span>`:''}</td></tr>
+        <td></td><td colspan="${nar?'6':'10'}"><span class="fold-caret">${jrFold.pend?'▸':'▾'}</span>未兑现 / 未到账（${pendRows.length} 笔）${pendOutRange?`<span class="hint">其中 ${pendOutRange} 笔不在所选期间</span>`:''}${pendRows.length?`<span class="co-fold-tip">${jrFold.pend?'展开':'收起'}</span>`:''}</td></tr>
       ${pendRows.map(e=>journalRow(e,'pend')).join('') || `<tr data-sec="pend"><td></td><td colspan="${nar?'6':'10'}" class="empty-hint">没有未兑现/未到账的款项</td></tr>`}
-      <tr class="sum-row">
+      <tr class="sum-row pend-sum">
         <td></td>
-        <td colspan="${nar?'2':'3'}">未兑现 / 未到账合计（已勾选 <b id="jrPendN">0</b> / ${pendRows.length} 笔）<span class="muted small" style="margin-left:10px">截至 ${esc(endLabel)||'—'} 已入账余额，扣除全部待兑付后</span></td>
+        <td colspan="${nar?'2':'3'}">未兑现 / 未到账合计（已勾选 <b id="jrPendN">0</b> / ${pendRows.length} 笔）</td>
         <td class="num green">收 <span id="jrPendIn">0.00</span></td>
         <td class="num red">支 <span id="jrPendOut">0.00</span></td>
         <td class="num end-amt" id="jrPendBal" data-base="${endBalBooked}">余额 <span id="jrPendBalNum">${fmt(endBalBooked)}</span></td>
