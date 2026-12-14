@@ -23,9 +23,12 @@ run_script(skill_id="fsc-boe-extract", script="run_fsc.py", args=[
 
 - `{data}` 会被替换成本系统的数据目录绝对路径（通常是 `…/银行日记账BI系统/data`）。
   产物因此落在 `data/imports/fsc/`，属于用户数据、不入库。
-- `--work-dir` 存浏览器 profile 副本，**同一目录下次通常免登录**，建议固定写这个值。
+- `--work-dir` 存浏览器 profile 副本，建议固定写 `{data}/fsc_profile`；cookie 存档默认落在同目录
+  `_auth_cookies.json`，也可以 `--auth-file` 单独指定。**正常情况下无需人工登录**（见下条）。
 - 也能按单据号：`--items "NY-BX2611110070,NY-BX2611120051"`。
 - 只要列表不要详情：`script="grab_boe.py"`、`args=["--dump-rows", "--list-url", "...", "--out", "{data}/imports/fsc/rows.json"]`。
+- 只想确认登录态（几秒钟，不抓数据）：`script="check_login.py"`，args 可省；看
+  `RESULT: OK` 与 `ROWS: n` 就知道 cookie 存档还能不能用。
 
 **必须后台跑**（默认就是 background=true）。脚本里有「等用户手动登录」的阻塞，
 最长 300 秒；前台会卡住整轮对话。
@@ -42,8 +45,12 @@ run_script(skill_id="fsc-boe-extract", script="run_fsc.py", args=[
 
 1. **CDP 接管**：运行中的 Edge 无法 attach，必须带 `--remote-debugging-port` 启动。
    `attach_edge.py` 会复制一份 profile 到临时目录再启动，不动用户原浏览器。
-2. **session cookie 不落盘**：复制 profile 后仍是未登录状态。必须让用户在新窗口
-   手动登录一次，图形验证码只能人工输。**这是硬约束，不要试图自动化。**
+2. **session cookie 不落盘**：FSC 的 `ZTESSCAUTH` 是 `is_persistent=0 / has_expires=0` 的
+   会话 cookie，浏览器进程一关就销毁，profile 目录带不走——所以**每关一次浏览器就要重登一次**。
+   `scripts/fsc_session.py` 的做法：登录成功后把 cookie 值存到 `_auth_cookies.json`，
+   下次启动先 `add_cookies` 注回去，失效才弹登录，登完自动刷新存档（实测复用后 9 秒进系统）。
+   **别把一个任务拆成多次启动浏览器**：探测菜单、看列表、抓详情合并进同一个进程，否则每一步都要重新过登录。
+   存档等同登录凭证——只放本地，不入库、不贴给别人。
 3. **详情字段不在 DOM 里**：详情页是表单，`inner_text` 只有 label，值是空的。
    真实数据在 XHR 响应 JSON 里，脚本靠拦截 `--match` 指定的接口拿。
 4. **详情是同页 iframe**：点下一笔前必须重载列表页，否则元素被遮挡、点击超时。

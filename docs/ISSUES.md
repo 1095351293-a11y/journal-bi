@@ -5,6 +5,30 @@
 
 ---
 
+## 2026-12-14
+
+### 45. 抓一次共享中心单据，让人登录了 4 次
+
+**现象**：用户问「为什么刚刚登陆了这么多次」。为给 4 笔待付款单据登账，一轮里起了 4 次浏览器（列待办 → 探菜单 → 点已审任务 → 抓详情），每次都停在登录页，用户手工登录 4 遍。
+
+**原因**：
+- FSC 的登录凭证 `ZTESSCAUTH` 是 `is_persistent=0 / has_expires=0` 的**会话 cookie**（读 profile 的 `Default/Network/Cookies` 确认，只有 `user_language` 是持久 cookie），浏览器进程一关就销毁，profile 目录带不走；
+- 而 `run_fsc.py` 原先每次 `launch_persistent_context` 都是全新进程，脚本跑完 `ctx.close()`，所以「一次任务拆成多个进程」等于「每一步都重新登录」；
+- 技能文档里「同一 work-dir 下次通常免登录」这句是错的，误导了拆分执行。
+
+**解决**：
+- 新增 `scripts/fsc_session.py`：`launch()` 启动后把 `_auth_cookies.json` 里的 cookie `add_cookies` 注回去（session cookie 保持 `expires=-1`）；`ensure_login()` 只有真的落在登录页才等人，登录成功自动 `save_cookies()` 刷新存档；`check_login.py` 用来几秒钟确认存档是否还有效。
+- `run_fsc.py` 改用 `fsc_session.launch/ensure_login`，并加 `--auth-file`；单进程内完成「登录 → 抓取 → 解析」。
+- 文档改口径：会话 cookie 是硬限制，但**能靠存档复用**；明确写「别把一个任务拆成多次启动浏览器」。
+
+**验证**：首次跑 `check_login.py` 弹登录，用户登完存下 2 条 cookie（`ZTESSCAUTH`/`user_language`）；再跑一次 9 秒直接进系统，`ROWS: 4`，无登录。存档在 `data/fsc_profile/_auth_cookies.json`（`data/` 已 gitignore，不入库）。
+
+**涉及文件**：`skills/fsc-boe-extract/scripts/fsc_session.py`（新增）、`check_login.py`（新增）、`run_fsc.py`、`skills/fsc-boe-extract/SKILL.md`
+
+**提交**：本次
+
+---
+
 ## 2026-12-10
 
 ### 44. 票面上传的日期不是票面日期；上传页改成「一个按钮 + 匹配弹窗」

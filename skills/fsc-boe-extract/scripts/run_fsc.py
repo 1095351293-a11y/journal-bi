@@ -104,6 +104,7 @@ def main():
     ap.add_argument("--profile-src", default=None)
     ap.add_argument("--work-dir", default=None)
     ap.add_argument("--login-timeout", type=int, default=300)
+    ap.add_argument("--auth-file", default=None, help="cookie 存档路径，默认 <work-dir>/_auth_cookies.json")
     ap.add_argument("--wait", type=int, default=5000)
     ap.add_argument("--keep-open", action="store_true", help="结束后不关闭浏览器")
     a = ap.parse_args()
@@ -116,17 +117,16 @@ def main():
     json_dir = os.path.join(a.out, "json")
     os.makedirs(json_dir, exist_ok=True)
 
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import fsc_session as S
+
     with sync_playwright() as p:
-        ctx = p.chromium.launch_persistent_context(
-            user_data_dir=work, channel="msedge", headless=False,
-            args=["--no-first-run", "--no-default-browser-check",
-                  "--disable-features=msEdgeFirstRunExperience"],
-            viewport={"width": 1680, "height": 1000},
-        )
+        ctx = S.launch(p, work, auth_file=a.auth_file)
         pg = ctx.pages[0] if ctx.pages else ctx.new_page()
 
-        load_list(pg, a.list_url, a.wait)
-        if not wait_login(pg, a.login_timeout):
+        if not S.ensure_login(pg, a.list_url, work,
+                              timeout=a.login_timeout,
+                              auth_file=a.auth_file, wait_ms=a.wait):
             ctx.close()
             sys.exit(1)
         load_list(pg, a.list_url, a.wait)
