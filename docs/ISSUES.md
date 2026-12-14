@@ -1655,3 +1655,38 @@ Agent 过几轮就忘；要求自己从对话里提炼，冲突时记住新的�
 **提交**：本次
 
 
+
+---
+
+## 2026-12-14 新增「📇 档案库」页：对方单位 / 汇款人 / 收款人 全都能手工维护
+
+**需求**：对方单位也要有档案可以维护；所有这类档案集中放在一个单独的页面里，能人工改。
+
+**解决**：
+- 后端 `app.py` 新增 `parties` 表（name 唯一 + note），并在 `entries` / `entry_items`
+  的插入、改 party 上加 4 个触发器：记账时填的对方单位自动收进档案（`INSERT OR IGNORE`
+  + 刷新 `updated_at`），老库首次升级时把已有单位名一次性播种进来；
+- 新接口 `/api/parties`：GET（带 `usage_count`、支持 `?q=` 搜索）、POST（重名 409）、
+  PUT（改名会同步改写 `entries.party` / `entry_items.party`，先改档案再改流水，避免触发器抢先插新名字撞 UNIQUE）、
+  DELETE（只删档案，流水里的名字保留）；
+- `payee.py` 列表加 `usage_count`；PUT 允许改 `company_id`（档案可在公司/集团通用之间搬）；
+- 前端新页 `files`（侧栏「📇 档案库」）：三个 tab（对方单位 / 汇款人 / 收款人）+ 搜索，
+  对方单位表格行内改名称/备注并保存、删除，新增卡片；汇款人/收款人列表带归属、银行、账号、
+  已用笔数，新增/编辑走弹窗（票面那组地址账号 SWIFT 全在），删除前确认；
+  页头放了「标签管理」「公司与账户」的快捷入口；
+- 记账表单和票据上传面板的「对方单位」都挂上 `list="dlParties"`，候选来自档案库
+  （`/#dlParties` 由 `loadPartyOptions()` 维护，记账保存后自动刷新）。
+
+**验证**（隔离数据目录 + 真实库副本 + 8766 实例 + 无头 Edge，真实库零写）：
+- 播种：126 条流水单位名进档案；POST 新增 200、重名 409；PUT 改名后流水 party 同步变成新名；
+  DELETE 200 且流水不受影响；`?q=` 搜索只回 1 条；
+- 触发器：直接 INSERT 一条 flow，`parties` 里立刻出现该单位；
+- 页面：标题「档案库」，三个 tab 正常；新增→127 行；行内改名保存生效；搜索「浏览器」只 1 行；
+  删除后从列表消失；收款人 6 行、编辑弹窗 13 个输入框；记账页 `#dlParties` 127 个候选；
+  控制台 0 报错。
+
+**涉及**：`app.py`（SCHEMA / init_db / 新接口）、`payee.py`（usage_count、PUT company_id）、
+`static/app.js`（`renderFiles` 系列、导航、`loadPartyOptions`、点击分发、搜索监听）、
+`static/index.html`（导航按钮、`#dlParties`、`app.js?v=2.28.4`）
+
+**提交**：本次

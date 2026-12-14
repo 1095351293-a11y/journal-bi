@@ -192,7 +192,11 @@ def list_payees():
         cid = int(request.args.get('company_id') or 0)
     except (TypeError, ValueError):
         cid = 0
-    sql = 'SELECT * FROM payees WHERE 1=1'
+    sql = ("SELECT p.*, "
+           "CASE WHEN p.kind='remitter' "
+           "THEN (SELECT COUNT(*) FROM entries e WHERE e.remitter_id=p.id) "
+           "ELSE (SELECT COUNT(*) FROM entries e WHERE e.beneficiary_id=p.id) "
+           "END usage_count FROM payees p WHERE 1=1")
     args = []
     if kind in KINDS:
         sql += ' AND kind=?'
@@ -268,15 +272,18 @@ def upd_payee(pid):
         for c in COLS:
             if c in data:
                 cur[c] = d[c]
+        # 归属公司允许改：档案本来就在公司之间搬来搬去，不让改就只能删了重建
+        if 'company_id' in data:
+            cur['company_id'] = d['company_id']
         if not cur['name']:
             return jsonify({'ok': False, 'error': '名称不能为空'}), 400
         with _lock:
             con.execute(
-                'UPDATE payees SET name=?,address1=?,address2=?,account=?,tel=?,bank=?,'
+                'UPDATE payees SET company_id=?,name=?,address1=?,address2=?,account=?,tel=?,bank=?,'
                 'bank_address1=?,bank_address2=?,swift=?,city=?,country=?,bank_country=?,note=?,'
                 'updated_at=? WHERE id=?',
-                (cur['name'], cur['address1'], cur['address2'], cur['account'], cur['tel'],
-                 cur['bank'], cur['bank_address1'], cur['bank_address2'], cur['swift'],
+                (cur['company_id'], cur['name'], cur['address1'], cur['address2'], cur['account'],
+                 cur['tel'], cur['bank'], cur['bank_address1'], cur['bank_address2'], cur['swift'],
                  cur['city'], cur['country'], cur['bank_country'], cur['note'], _now(), pid))
             con.commit()
         row = con.execute('SELECT * FROM payees WHERE id=?', (pid,)).fetchone()

@@ -51,7 +51,7 @@ function jfFlash(msg, bad){
 
 /* ============ 状态 ============ */
 const S = {
-  companies:[], accounts:[], tags:[], rates:{}, today:'', depAlerts:{due:0,soon:0},
+  companies:[], accounts:[], tags:[], parties:[], rates:{}, today:'', depAlerts:{due:0,soon:0},
   range:null, mxAcc:{}, depCounts:{}, mxOff:[], mxDepOff:[],
   reminders:[], company:null, view:'dashboard',
   jr:{ accId:null, account:null, entries:[], loaded:false,
@@ -219,7 +219,7 @@ const modalHead = t => `<div class="modal-title">${t}<button class="modal-close"
 /* ============ 导航 ============ */
 const TITLES = {dashboard:'总览看板', journal:'日记账', cash:'现金管理',
                 deposits:'定期存款', print:'票据打印', tags:'标签管理',
-                orgs:'公司与账户', settings:'设置'};
+                files:'档案库', orgs:'公司与账户', settings:'设置'};
 const VIEW_KEY = 'jb.view', CO_KEY = 'jb.company', JR_KEY = 'jb.jr';
 const JRACC_KEY = 'jb.jrAcc';   // 每家公司上次看的账户，切公司回来还停在那个账户
 const REM_POP_KEY = 'jb.remPopped';   // 本次会话是否已自动弹过提醒
@@ -292,8 +292,8 @@ function switchView(v, opt){
   }
   viewStateSave();
   return ({dashboard:renderDashboard, journal:renderJournal, cash:renderCash,
-    deposits:renderDeposits, print:renderPrint, tags:renderTags, orgs:renderOrgs,
-    settings:renderSettings})[v]();
+    deposits:renderDeposits, print:renderPrint, tags:renderTags, files:renderFiles,
+    orgs:renderOrgs, settings:renderSettings})[v]();
 }
 /* 账本被改过：把带缓存的数据丢掉再重画当前页 */
 function invalidateCaches(){ S.jr.loaded = false; S.loadedAt = 0; }
@@ -307,6 +307,7 @@ async function refreshAfterWrite(){
   const scTop = wrap0 ? wrap0.scrollTop : 0;
   const winTop = window.scrollY || document.documentElement.scrollTop || 0;
   await refreshBootstrap();
+  loadPartyOptions();       // 刚记的对方单位要能立刻出现在下拉里
   invalidateCaches();
   try{ await switchView(S.view, {nohash:true}); }catch(e){}
   const restore = ()=>{
@@ -321,6 +322,7 @@ async function refreshAfterWrite(){
 /* ============ 启动 ============ */
 async function boot(){
   await refreshBootstrap();
+  await loadPartyOptions();
   bindStatic();
   pBindPrint();
   agentBindMode();
@@ -661,6 +663,14 @@ async function refreshBootstrap(){
   paintCompanySelect();
   renderDepBadge();
 }
+/* 对方单位档案：给记账表单的 datalist 做候选，也留着给档案库页用 */
+async function loadPartyOptions(){
+  try{ S.parties = (await api('/api/parties')) || []; }
+  catch(e){ S.parties = []; }
+  const dl = $('#dlParties');
+  if(dl) dl.innerHTML = S.parties
+    .map(p=>`<option value="${esc(p.name)}"></option>`).join('');
+}
 /* 侧栏"定期存款"到期数量角标 */
 function renderDepBadge(){
   const btn = $('[data-view="deposits"]');
@@ -696,6 +706,13 @@ function bindStatic(){
   });
   $('#globalSearch').addEventListener('keydown', e=>{
     if(e.key==='Enter' && e.target.value.trim()) globalSearch(e.target.value.trim());
+  });
+  /* 档案库搜索：停手再查，别每敲一个字就重画一遍表格 */
+  $('#content').addEventListener('input', e=>{
+    if(S.view !== 'files' || e.target.id !== 'filesQ') return;
+    filesQ = e.target.value.trim();
+    clearTimeout(bindStatic._fqT);
+    bindStatic._fqT = setTimeout(()=>{ filesPaint(); }, 260);
   });
 }
 
@@ -1762,7 +1779,7 @@ function openEntryModal(entryId){
           <div id="entPayFields" class="pay-fields"></div>
         </div>
         <div class="field full"><label>摘要 *</label><input class="inp" name="description" value="${esc(e.description)}" required placeholder="例如：付 2026年9月员工工资（梁烈）"></div>
-        <div class="field"><label>对方单位</label><input class="inp" name="party" value="${esc(e.party)}"></div>
+        <div class="field"><label>对方单位</label><input class="inp" name="party" list="dlParties" value="${esc(e.party)}"></div>
         <div class="field"><label>资金计划项目</label><input class="inp" name="project" value="${esc(e.project)}"></div>
         <div class="field full">
           <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;color:var(--txt)">
@@ -3089,6 +3106,182 @@ async function renderTags(){
         <button class="btn sm danger" data-action="tag-del" data-id="${t.id}">删除</button>
       </div>`).join('') || '<div class="card empty-hint">还没有标签，先在上面新建一个</div>'}
   </div>`;
+}
+
+/* ================================================================
+   档案库（对方单位 / 汇款人 / 收款人）
+   这三个都是「填过一次、以后一直用」的资料：集中在这儿维护，
+   记账和打票时下拉直接挑，改一处全局生效
+================================================================ */
+let filesTab = 'party';
+let filesQ = '';
+const FILES_TABS = [['party', '📇 对方单位'], ['remitter', '💸 汇款人'],
+                    ['beneficiary', '💰 收款人']];
+
+async function renderFiles(){
+  const c = $('#content');
+  c.innerHTML = `
+  <div class="toolbar">
+    <span class="hint">这里改就是全局改：记账的「对方单位」、打票的「汇款人 / 收款人」都从这份档案里取</span>
+    <span class="sep"></span>
+    <button class="btn sm" data-action="nav" data-view="tags">🏷️ 标签管理</button>
+    <button class="btn sm" data-action="nav" data-view="orgs">🏢 公司与账户</button>
+  </div>
+  <div class="row mb" style="gap:8px;flex-wrap:wrap">
+    ${FILES_TABS.map(([k, label]) =>
+      `<button class="btn ${filesTab===k?'primary':''}" data-action="files-tab" data-tab="${k}">${label}</button>`
+    ).join('')}
+    <span class="sep"></span>
+    <input id="filesQ" class="inp" style="width:240px" placeholder="搜索名称 / 账号 / 银行…" value="${esc(filesQ)}">
+  </div>
+  <div id="filesBody"><div class="card empty-hint">读取中…</div></div>`;
+  await filesPaint();
+}
+async function filesPaint(){
+  const box = $('#filesBody');
+  if(!box) return;
+  box.innerHTML = filesTab === 'party'
+    ? await filesPartyHTML() : await filesPayeeHTML(filesTab);
+}
+function filesCoName(id){
+  if(!+id) return '<span class="muted">集团通用</span>';
+  return esc(compById(+id)?.name || ('公司 #' + id));
+}
+
+/* ---------- 对方单位 ---------- */
+async function filesPartyHTML(){
+  let list = [];
+  try{
+    list = await api('/api/parties' + (filesQ ? '?q=' + encodeURIComponent(filesQ) : ''));
+  }catch(e){ return `<div class="card empty-hint">读取失败：${esc(e.message)}</div>`; }
+  return `
+  <div class="card mb">
+    <div class="row">
+      <input class="inp" id="newPartyName" placeholder="对方单位名称，如：XX贸易有限公司" style="width:300px">
+      <input class="inp" id="newPartyNote" placeholder="备注（可空）" style="width:260px">
+      <button class="btn primary" data-action="party-add">＋ 新增</button>
+      <span class="hint">记账时新填的名字会自动收进来，这里只是补录 / 纠错</span>
+    </div>
+  </div>
+  <div class="card">
+    <table class="tbl"><thead><tr>
+      <th>对方单位</th><th>备注</th><th class="num">已用于</th><th></th>
+    </tr></thead><tbody>
+    ${list.map(p=>`<tr data-pid="${p.id}">
+      <td><input class="inp" data-role="pname" value="${esc(p.name)}" style="width:100%"></td>
+      <td><input class="inp" data-role="pnote" value="${esc(p.note||'')}" placeholder="—" style="width:100%"></td>
+      <td class="num">${p.usage_count||0} 笔</td>
+      <td style="white-space:nowrap">
+        <button class="btn sm" data-action="party-save" data-id="${p.id}">保存</button>
+        <button class="btn sm danger" data-action="party-del" data-id="${p.id}">删除</button>
+      </td></tr>`).join('') ||
+      '<tr><td colspan="4" class="empty-hint">还没有对方单位档案</td></tr>'}
+    </tbody></table>
+  </div>`;
+}
+
+/* ---------- 汇款人 / 收款人 ---------- */
+async function filesPayeeHTML(kind){
+  const label = kind === 'remitter' ? '汇款人' : '收款人';
+  let items = [];
+  try{
+    items = (await api('/api/payees?kind=' + kind
+      + (filesQ ? '&q=' + encodeURIComponent(filesQ) : ''))).items || [];
+  }catch(e){ return `<div class="card empty-hint">读取失败：${esc(e.message)}</div>`; }
+  return `
+  <div class="card mb">
+    <div class="row">
+      <span class="hint">${kind === 'remitter'
+        ? '汇款人一般按公司记：同一家公司常从同一个账户打款'
+        : '收款人默认「集团通用」，各家公司共用一份；个别公司专属的也可选具体公司'}</span>
+      <span class="sep"></span>
+      <button class="btn primary" data-action="payee-add" data-kind="${kind}">＋ 新增${label}</button>
+    </div>
+  </div>
+  <div class="card">
+    <table class="tbl"><thead><tr>
+      <th>${label}名称</th><th>归属</th><th>银行</th><th>账号</th>
+      <th class="num">已用于</th><th></th>
+    </tr></thead><tbody>
+    ${items.map(p=>`<tr>
+      <td>${esc(p.name)}${p.note ? `<div class="small muted">${esc(p.note)}</div>` : ''}</td>
+      <td>${filesCoName(p.company_id)}</td>
+      <td>${esc(p.bank) || '<span class="muted">—</span>'}</td>
+      <td class="mono-no">${esc(p.account) || '<span class="muted">—</span>'}</td>
+      <td class="num">${p.usage_count||0} 笔</td>
+      <td style="white-space:nowrap">
+        <button class="btn sm" data-action="payee-edit" data-kind="${kind}" data-id="${p.id}">编辑</button>
+        <button class="btn sm danger" data-action="payee-del" data-id="${p.id}">删除</button>
+      </td></tr>`).join('') ||
+      `<tr><td colspan="6" class="empty-hint">还没有${label}档案</td></tr>`}
+    </tbody></table>
+  </div>`;
+}
+
+/* 汇款人 / 收款人编辑弹窗：票面上那一整组栏位都在这里维护 */
+async function openPayeeModal(kind, pid){
+  const blank = {kind, company_id:0, name:'', address1:'', address2:'', account:'', tel:'',
+    bank:'', bank_address1:'', bank_address2:'', swift:'', city:'', country:'',
+    bank_country:'', note:''};
+  let p = blank;
+  if(pid){
+    try{
+      const r = await api('/api/payees?kind=' + kind);
+      p = (r.items || []).find(x => x.id === pid) || blank;
+    }catch(e){ alert(e.message); return; }
+  }
+  const label = kind === 'remitter' ? '汇款人' : '收款人';
+  openModal(modalHead((pid ? '编辑' : '新增') + label + '档案') + `
+    <form id="payeeForm">
+      <div class="form-grid">
+        <div class="field"><label>名称 *</label>
+          <input class="inp" name="name" value="${esc(p.name)}" required></div>
+        <div class="field"><label>归属</label>
+          <select class="inp" name="company_id">
+            <option value="0" ${!p.company_id?'selected':''}>集团通用</option>
+            ${S.companies.map(cp=>`<option value="${cp.id}" ${cp.id===p.company_id?'selected':''}>${esc(cp.name)}</option>`).join('')}
+          </select></div>
+        <div class="field"><label>银行名称</label>
+          <input class="inp" name="bank" value="${esc(p.bank||'')}"></div>
+        <div class="field"><label>银行账号</label>
+          <input class="inp" name="account" value="${esc(p.account||'')}"></div>
+        <div class="field"><label>SWIFT</label>
+          <input class="inp" name="swift" value="${esc(p.swift||'')}"></div>
+        <div class="field"><label>电话</label>
+          <input class="inp" name="tel" value="${esc(p.tel||'')}"></div>
+        <div class="field full"><label>地址 ①</label>
+          <input class="inp" name="address1" value="${esc(p.address1||'')}"></div>
+        <div class="field full"><label>地址 ②</label>
+          <input class="inp" name="address2" value="${esc(p.address2||'')}"></div>
+        <div class="field full"><label>银行地址 ①</label>
+          <input class="inp" name="bank_address1" value="${esc(p.bank_address1||'')}"></div>
+        <div class="field full"><label>银行地址 ②</label>
+          <input class="inp" name="bank_address2" value="${esc(p.bank_address2||'')}"></div>
+        <div class="field"><label>城市</label>
+          <input class="inp" name="city" value="${esc(p.city||'')}"></div>
+        <div class="field"><label>国家 / 地区</label>
+          <input class="inp" name="country" value="${esc(p.country||'')}"></div>
+        <div class="field"><label>银行所属国家</label>
+          <input class="inp" name="bank_country" value="${esc(p.bank_country||'')}"></div>
+        <div class="field full"><label>备注</label>
+          <input class="inp" name="note" value="${esc(p.note||'')}"></div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-action="modal-close">取消</button>
+        <button type="submit" class="btn primary">保存</button>
+      </div>
+    </form>`);
+  $('#payeeForm').addEventListener('submit', async ev=>{
+    ev.preventDefault();
+    const body = Object.fromEntries(new FormData(ev.target).entries());
+    body.kind = p.kind || kind;
+    body.company_id = +body.company_id || 0;
+    try{
+      if(pid) await jput('/api/payees/' + pid, body);
+      else await jpost('/api/payees', body);
+      closeModal(); await filesPaint();
+    }catch(err){ alert(err.message); }
+  });
 }
 
 /* ================================================================
@@ -5925,6 +6118,45 @@ document.addEventListener('click', async e=>{
       }
       case 'tag-view': globalSearchByTag(+el.dataset.id); break;
       case 'tag-alert': globalSearchByTag(+el.dataset.id); break;
+      case 'files-tab': {
+        filesTab = el.dataset.tab || 'party';
+        filesQ = '';
+        await renderFiles();
+        break;
+      }
+      case 'party-add': {
+        const name = $('#newPartyName').value.trim();
+        const note = $('#newPartyNote').value.trim();
+        if(!name){ alert('请输入对方单位名称'); break; }
+        await jpost('/api/parties', {name, note});
+        await filesPaint();
+        await loadPartyOptions();
+        break;
+      }
+      case 'party-save': {
+        const tr = el.closest('tr[data-pid]');
+        await jput('/api/parties/'+el.dataset.id, {
+          name: $('[data-role="pname"]', tr).value.trim(),
+          note: $('[data-role="pnote"]', tr).value.trim() });
+        await filesPaint();
+        await loadPartyOptions();
+        break;
+      }
+      case 'party-del': {
+        if(!confirm('删除这条对方单位档案？流水里已经填过的名字不受影响。')) break;
+        await jdel('/api/parties/'+el.dataset.id);
+        await filesPaint();
+        await loadPartyOptions();
+        break;
+      }
+      case 'payee-add': await openPayeeModal(el.dataset.kind, null); break;
+      case 'payee-edit': await openPayeeModal(el.dataset.kind, +el.dataset.id); break;
+      case 'payee-del': {
+        if(!confirm('删除这条档案？选过它的流水会丢掉档案关联（票面已填的内容仍在模板里）。')) break;
+        await jdel('/api/payees/'+el.dataset.id);
+        await filesPaint();
+        break;
+      }
       case 'reminders': openReminderModal(); break;
       case 'comp-add': {
         const name = await promptName('新公司名称');
@@ -7548,7 +7780,7 @@ function jbpDraftForm(d){
     <div class="jbp-f"><label>金额</label>
       <input class="inp" type="number" step="0.01" data-jbp="amount" value="${d.amount || ''}"></div>
     <div class="jbp-f"><label>收款人</label>
-      <input class="inp" data-jbp="party" value="${esc(d.party || '')}"></div>
+      <input class="inp" data-jbp="party" list="dlParties" value="${esc(d.party || '')}"></div>
     <div class="jbp-f"><label>摘要</label>
       <input class="inp" data-jbp="description" value="${esc(d.description || '')}"></div>
     <div class="jbp-f2">

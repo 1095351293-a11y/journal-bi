@@ -26,6 +26,7 @@
       <button class="nav-btn" data-action="nav" data-view="deposits">💰 定期存款</button>
       <button class="nav-btn" data-action="nav" data-view="print">🖨️ 票据打印</button>
       <button class="nav-btn" data-action="nav" data-view="tags">🏷️ 标签管理</button>
+      <button class="nav-btn" data-action="nav" data-view="files">📇 档案库</button>
       <button class="nav-btn" data-action="nav" data-view="orgs">🏢 公司与账户</button>
       <button class="nav-btn" data-action="nav" data-view="settings">⚙️ 设置</button>
     </nav>
@@ -45,6 +46,7 @@
   </main>
 </div>
 <div id="modalOverlay" class="hidden"><div id="modalBox"></div></div>
+<datalist id="dlParties"></datalist>
 
 <!-- Agent（右侧抽屉，不遮挡主页面） -->
 <button id="agentFab" class="agent-fab" data-action="agent-toggle" title="Agent（Alt+A）">🤖</button>
@@ -96,7 +98,7 @@
   </div>
 </aside>
 
-<script src="app.js?v=2.28.3"></script>
+<script src="app.js?v=2.28.4"></script>
 <script>
 /* 深链接：#agent 直接打开助手（方便收藏 / 排查问题） */
 if(/[#&]agent/.test(location.hash)){

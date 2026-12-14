@@ -155,6 +155,43 @@ CREATE TABLE IF NOT EXISTS print_uploads(
   undone INTEGER NOT NULL DEFAULT 0,
   cleared INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS ix_pu_entry ON print_uploads(entry_id);
+
+-- 对方单位档案（往来单位）：记账时对方单位这一格随手填的，容易写错写重。
+-- 这里集中维护一份，录入时下拉可选；流水里仍然存名字文本，所以老数据不用动。
+CREATE TABLE IF NOT EXISTS parties(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  note TEXT DEFAULT '',
+  created_at TEXT, updated_at TEXT);
+-- 记账时新填的对方单位自动进档案：录入过的名字不该再手抄一遍
+CREATE TRIGGER IF NOT EXISTS trg_parties_entry_ins AFTER INSERT ON entries
+WHEN TRIM(COALESCE(NEW.party,'')) <> ''
+BEGIN
+  INSERT OR IGNORE INTO parties(name, created_at, updated_at)
+  VALUES(TRIM(NEW.party), datetime('now','localtime'), datetime('now','localtime'));
+  UPDATE parties SET updated_at=datetime('now','localtime') WHERE name=TRIM(NEW.party);
+END;
+CREATE TRIGGER IF NOT EXISTS trg_parties_entry_upd AFTER UPDATE OF party ON entries
+WHEN TRIM(COALESCE(NEW.party,'')) <> ''
+BEGIN
+  INSERT OR IGNORE INTO parties(name, created_at, updated_at)
+  VALUES(TRIM(NEW.party), datetime('now','localtime'), datetime('now','localtime'));
+  UPDATE parties SET updated_at=datetime('now','localtime') WHERE name=TRIM(NEW.party);
+END;
+CREATE TRIGGER IF NOT EXISTS trg_parties_item_ins AFTER INSERT ON entry_items
+WHEN TRIM(COALESCE(NEW.party,'')) <> ''
+BEGIN
+  INSERT OR IGNORE INTO parties(name, created_at, updated_at)
+  VALUES(TRIM(NEW.party), datetime('now','localtime'), datetime('now','localtime'));
+  UPDATE parties SET updated_at=datetime('now','localtime') WHERE name=TRIM(NEW.party);
+END;
+CREATE TRIGGER IF NOT EXISTS trg_parties_item_upd AFTER UPDATE OF party ON entry_items
+WHEN TRIM(COALESCE(NEW.party,'')) <> ''
+BEGIN
+  INSERT OR IGNORE INTO parties(name, created_at, updated_at)
+  VALUES(TRIM(NEW.party), datetime('now','localtime'), datetime('now','localtime'));
+  UPDATE parties SET updated_at=datetime('now','localtime') WHERE name=TRIM(NEW.party);
+END;
 '''
 
 CASH_DENOMS = [1000, 500, 100, 50, 20, 10, 5, 2, 1, 0.5, 0.2, 0.1]
@@ -162,7 +199,23 @@ CASH_DENOMS = [1000, 500, 100, 50, 20, 10, 5, 2, 1, 0.5, 0.2, 0.1]
 
 def init_db():
     con = sqlite3.connect(DB_PATH)
+    # 对方单位档案是后加的：第一次建表时把流水里已有的单位名收进来，
+    # 免得升级完档案库是空的、还得自己一条条补录
+    seeded = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='parties'"
+                         ).fetchone()
     con.executescript(SCHEMA)
+    if not seeded:
+        ts = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        try:
+            con.execute(
+                "INSERT OR IGNORE INTO parties(name, created_at, updated_at) "
+                "SELECT nm, ?, ? FROM ("
+                "  SELECT DISTINCT TRIM(party) nm FROM entries WHERE TRIM(COALESCE(party,''))<>'' "
+                "  UNION SELECT DISTINCT TRIM(party) FROM entry_items "
+                "  WHERE TRIM(COALESCE(party,''))<>''"
+                ") ORDER BY nm", (ts, ts))
+        except sqlite3.Error as e:
+            print('[提示] 对方单位档案初始化失败：', e)
     con.commit()
     # 空库提示：直接 python app.py 不会生成演示数据，别让人以为是程序坏了
     try:
@@ -1943,6 +1996,89 @@ def del_tag(tid):
     with _write_lock:
         db.execute('DELETE FROM entry_tags WHERE tag_id=?', (tid,))
         db.execute('DELETE FROM tags WHERE id=?', (tid,))
+        db.commit()
+    return jsonify({'ok': True})
+
+
+# ---------------------------------------------------------------- parties (对方单位)
+@app.get('/api/parties')
+def list_parties():
+    q = str(request.args.get('q') or '').strip()
+    db = get_db()
+    sql = ('SELECT p.*, '
+           '(SELECT COUNT(*) FROM entries e WHERE TRIM(e.party)=p.name) usage_count '
+           'FROM parties p')
+    args = []
+    if q:
+        sql += ' WHERE p.name LIKE ? OR p.note LIKE ?'
+        args += ['%%%s%%' % q] * 2
+    sql += ' ORDER BY p.name COLLATE NOCASE, p.id'
+    rows = db.execute(sql, args).fetchall()
+    return jsonify([rowdict(r) for r in rows])
+
+
+@app.post('/api/parties')
+def add_party():
+    data = request.get_json(force=True, silent=True) or {}
+    name = str(data.get('name') or '').strip()
+    note = str(data.get('note') or '').strip()
+    if not name:
+        return bad('名称不能为空')
+    db = get_db()
+    if db.execute('SELECT 1 FROM parties WHERE name=?', (name,)).fetchone():
+        return bad('「%s」已经在档案里了' % name, 409)
+    ts = now_iso()
+    cur = db.execute('INSERT INTO parties(name, note, created_at, updated_at) '
+                     'VALUES(?,?,?,?)', (name, note, ts, ts))
+    db.commit()
+    row = db.execute('SELECT * FROM parties WHERE id=?', (cur.lastrowid,)).fetchone()
+    d = rowdict(row)
+    d['usage_count'] = 0
+    return jsonify(d)
+
+
+@app.put('/api/parties/<int:pid>')
+def upd_party(pid):
+    data = request.get_json(force=True, silent=True) or {}
+    db = get_db()
+    row = db.execute('SELECT * FROM parties WHERE id=?', (pid,)).fetchone()
+    if not row:
+        return bad('档案不存在', 404)
+    old = row['name']
+    name = str(data.get('name') or '').strip() if 'name' in data else old
+    note = str(data.get('note') or '').strip() if 'note' in data else (row['note'] or '')
+    if not name:
+        return bad('名称不能为空')
+    with _write_lock:
+        if name != old:
+            dup = db.execute('SELECT 1 FROM parties WHERE name=? AND id<>?',
+                             (name, pid)).fetchone()
+            if dup:
+                return bad('「%s」已经在档案里了' % name, 409)
+        # 先改档案、再改流水：反过来的话，改流水会触发「自动收进档案」的触发器，
+        # 抢先把新名字插成另一条档案，接着这条就撞 UNIQUE 了
+        db.execute('UPDATE parties SET name=?, note=?, updated_at=? WHERE id=?',
+                   (name, note, now_iso(), pid))
+        if name != old:
+            # 流水里存的是名字文本：改名得一起改，不然档案和账就脱钩了
+            db.execute('UPDATE entries SET party=? WHERE TRIM(party)=?', (name, old))
+            db.execute('UPDATE entry_items SET party=? WHERE TRIM(party)=?', (name, old))
+        db.commit()
+    d = rowdict(db.execute('SELECT * FROM parties WHERE id=?', (pid,)).fetchone())
+    d['usage_count'] = db.execute('SELECT COUNT(*) FROM entries WHERE TRIM(party)=?',
+                                  (name,)).fetchone()[0]
+    return jsonify(d)
+
+
+@app.delete('/api/parties/<int:pid>')
+def del_party(pid):
+    db = get_db()
+    row = db.execute('SELECT name FROM parties WHERE id=?', (pid,)).fetchone()
+    if not row:
+        return bad('档案不存在', 404)
+    with _write_lock:
+        # 只删档案，流水里的名字保留（账不能因为整理档案被改）
+        db.execute('DELETE FROM parties WHERE id=?', (pid,))
         db.commit()
     return jsonify({'ok': True})
 
