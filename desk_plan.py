@@ -10,6 +10,39 @@ from pathlib import Path
 PLAN_COMPANIES = frozenset({2, 10, 11, 12})
 
 
+def format_bi_export(path, month, mode):
+    """在写入公式缓存前裁剪临时成表，保留原模板和 D、E 列的公式位置。"""
+    import openpyxl
+    wb = openpyxl.load_workbook(path)
+    ws = wb.active
+    try:
+        for merged in list(ws.merged_cells.ranges):
+            if merged.max_col > 5:
+                ws.unmerge_cells(str(merged))
+        ws.delete_cols(6, ws.max_column - 5)
+        for key, dim in list(ws.column_dimensions.items()):
+            if dim.min > 5:
+                del ws.column_dimensions[key]
+            elif dim.max > 5:
+                dim.max = 5
+        ws.merge_cells('B3:E4')
+        ws['B3'] = ws['B3'].value.strip()
+        ws['D5'] = month[:4] + '年'
+        if mode == 'actual':
+            ws['D6'] = '本月实际发生数'
+        ws.column_dimensions['D'].width = 18
+        ws.column_dimensions['E'].width = 20
+        ws.row_dimensions[6].height = ws.row_dimensions[7].height = 19
+        ws.print_area = 'B3:E140'
+        ws.page_setup.scale = None
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        ws.page_setup.fitToWidth = 1
+        ws.page_setup.fitToHeight = 0
+        wb.save(path)
+    finally:
+        wb.close()
+
+
 def generate(tmp, scripts, month, company, export, selected=''):
     sys.path.insert(0,str(scripts))
     import pipeline as p
@@ -88,6 +121,7 @@ def generate(tmp, scripts, month, company, export, selected=''):
             # 136 行与表内收支使用相同的逐科目分位精度，避免换汇尾数累加。
             shown={key:round(v,2) for key,v in agg.items()}
             path=p.build(i,month,export,shown,pend,spec,bal,overrides=patch if export=='plan' else None)
+            format_bi_export(path,month,export)
             vals=p.inject(path)
             if not p.check(path,vals,bal,i,month):
                 raise ValueError('模板勾稽检查未通过')
