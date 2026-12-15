@@ -103,8 +103,7 @@ const Monthly={
     const m=Reports.month,now=this.options.current,n=this.selected.size;
     $('#planMode').textContent=!m?'请选择制表月份':m+(m<now?' · 按实际发生数填表':m===now?' · 本月资金计划':' · 未来月份资金计划');
     $('#planHint').textContent=!m?'':m<now?'只计入已入账流水，不含未兑付支票和预算调整。第二列为上月实际数。':
-      m===now?'按上月收支规律和本月已发生金额测算，考虑未兑付支票和已核定预算。':
-      '沿用计划规则，以上月已入账流水为基准。上月数据不完整时，建议核对预算。';
+      m===now?'逐笔核对本月已发生和未兑付流水，只补计尚未发生的预计收支。':'按所选月份之前的历史流水测算，上月数据不完整时请核对预算。';
     $('#planSelected').textContent=n?'已选 '+n+' 家，点击「生成计划表」后可预览和下载。':'请至少选择一家公司。';
     $('[data-desk="p.all"]').textContent=n===this.options.companies.length?'取消全选':'全选';
     $('[data-desk="p.generate"]').disabled=!m||!n||this.busy;
@@ -163,10 +162,14 @@ const Monthly={
     const value=n=>n?`<span class="num">${fmt(n)}</span>`:'—';
     const items=actual?Reports.table('科目 · 点击查看依据|所选月实际|上月实际',c.items.map(x=>[
       b(x.code+' '+x.label,'p.details',x.code)+' '+(x.code===139?'受限':x.income?'收':'支'),value(x.actual),value(x.previous)])):
-      Reports.table('科目 · 点击查看依据|上月实际|一次性扣减|上月基准|本月已发生|未兑付|建议计划|核定计划',c.items.map(x=>[
+      Reports.table('科目 · 点击查看依据|上月实际|已匹配笔数|本月已发生|未兑付|剩余预测|建议计划|核定计划',c.items.map(x=>[
       b(x.code+' '+x.label,'p.details',x.code)+' '+(x.code===139?'受限':x.income?'收':'支'),
-      value(x.previous),value(x.once),x.code===22&&c.gap!=null?'按需下拨':value(x.base),value(x.actual),value(x.pending),value(x.suggested),
+      value(x.previous),x.code===22&&c.gap!=null?'按需下拨':x.forecast.filter(f=>f.matched).length||'—',
+      value(x.actual),value(x.pending),value(x.remaining),value(x.suggested),
       b((x.manual?'已核定 ':'')+fmt(x.plan),'r.budget',c.id+'.'+x.code)]));
+    const checks=c.items.flatMap(x=>x.forecast.filter(f=>f.review).map(f=>({x,f})));
+    const spikes=checks.filter(t=>t.f.spike);
+    const matched=c.items.reduce((n,x)=>n+x.forecast.filter(f=>f.matched).length,0);
     const excluded=c.audit.filter(x=>['一次性','整组剔除','换汇剔除','未兑付支票'].includes(x.kind));
     const top=c.rows.filter(x=>x.converted<0&&['一次性','计入'].includes(x.kind)).sort((x,y)=>x.converted-y.converted).slice(0,10);
     $('#planCompany').innerHTML=`<section class="panel planBook">
@@ -175,8 +178,14 @@ const Monthly={
       ${gaps.length?'':b('下载本公司 Excel','p.download','single',true)}</div></div>
       ${gapBlock}
       <div class="kpis">${[['期初余额',c.opening],['经营净额',v[60]],['投资净额',v[98]],['筹资净额',v[135]],...(actual?[['汇率及划转差额',v[136]]]:[]),[actual?'本月净增':'计划净增',v[137]],[actual?'期末余额':'预计期末',v[138]],['可用资金',v[140]]].map(([k,n],i)=>`<span>${k}<b>${gaps.length&&i?'待分类':fmt(n)}</b></span>`).join('')}</div>
-      <p>${actual?'本月与上月均按已入账金额列示，点击科目可查看对应流水。':`逐科目比较「上月实际扣除一次性项目」与「本月已发生加未兑付」，取较大值。点击核定金额可调整，清空可恢复建议值。
+      <p>${actual?'本月与上月均按已入账金额列示，点击科目可查看对应流水。':`建议计划 = 本月已发生 + 未兑付 + 剩余预测。已逐笔匹配 ${matched} 笔，相应历史金额不再计入。点击科目查看依据，核定金额优先。
       ${c.gap!=null?'本公司第 22 行按需下拨，按计划流出加上月差额 '+fmt(c.gap)+' 计算，至少覆盖已发生及未兑付金额。':''}`}</p>
+      ${spikes.map(({x,f})=>`<p class="planAlert">${b('核对 #'+f.matched,'r.peek',f.matched)} ${esc(x.label)} · ${fmt(f.replacement)} ${esc(c.currency)}，${esc(f.reason)}，已按本月原金额计入。</p>`).join('')}
+      ${checks.length?`<details class="planReview"><summary>建议核对 ${checks.length} 笔预测</summary>
+        <p>疑似一次性项目默认不再预测。本月已有的实际金额照常计入。需要调整时可核定该科目的整月金额。</p>
+        ${Reports.table('科目|历史流水|历史金额|判断依据|本月匹配|剩余预测|操作',checks.map(({x,f})=>[
+          b(x.label,'p.details',x.code),this.source(f),value(f.amount),esc(f.reason),f.matched?b('#'+f.matched,'r.peek',f.matched)+' '+fmt(f.replacement):'—',fmt(f.estimate),b('核定科目','r.budget',c.id+'.'+x.code)]))}
+      </details>`:''}
       <div class="planRows">${items}</div>
       <details><summary>本月大额支出 · 前十笔</summary>${Reports.detailTable(top)}</details>
       <details><summary>${actual?'已计入的一次性项目及换汇剔除项':'一次性项目、未兑付与剔除项'} · ${excluded.length} 笔</summary>${Reports.detailTable(excluded)}</details>
@@ -197,10 +206,19 @@ const Monthly={
     f.elements.code.required=true;
     f.insertAdjacentHTML('afterbegin','<p>规则将应用到本公司同方向的所有匹配流水，保存前请核对关键词。</p>');
   },
+  source(f){
+    return `<div class="planSource">${Desk.btn(f.date+' #'+f.id,'r.peek',f.id)} ${esc(f.name)}<br>${esc(f.text)}</div>`;
+  },
   details(k){
     const c=this.company,x=c.items.find(x=>x.code==k);
-    Desk.box(c.name+' · '+x.label,(Reports.plans.mode==='actual'?`<p>所选月实际 ${fmt(x.actual)} · 上月实际 ${fmt(x.previous)}</p>`:`<p>上月基准 ${fmt(x.base)} · 本月已发生加未兑付 ${fmt(x.actual+x.pending)} · 建议 ${fmt(x.suggested)} · 核定 ${fmt(x.plan)}</p>`)+
-      Reports.detailTable(c.audit.filter(r=>r.code==k)));
+    const actual=Reports.plans.mode==='actual',funded=x.code===22&&c.gap!=null;
+    const explanation=actual?`<p>所选月实际 ${fmt(x.actual)} · 上月实际 ${fmt(x.previous)}</p>`:
+      `<p>本月已发生 ${fmt(x.actual)} + 未兑付 ${fmt(x.pending)} + 剩余预测 ${fmt(x.remaining)} = 建议 ${fmt(x.suggested)} · 核定 ${fmt(x.plan)}</p>`+
+      (funded?`<p>按需下拨，按计划流出加上月差额 ${fmt(c.gap)} 计算，至少覆盖本月已发生及未兑付金额。</p>`:
+      `<p>在同公司、科目、方向和币种内逐笔匹配。参考近 12 个月，年度及半年规律最多回看 24 个月。金额单位为 ${esc(c.currency)}。</p>`+
+      (x.forecast.length?Reports.table('历史流水|历史金额|判断依据|本月匹配流水|剩余预测',x.forecast.map(f=>[
+        this.source(f),fmt(f.amount),esc(f.reason),f.matched?Desk.btn('#'+f.matched,'r.peek',f.matched)+' '+fmt(f.replacement):'—',fmt(f.estimate)])):''));
+    Desk.box(c.name+' · '+x.label,explanation+'<h4>本月及上月流水</h4>'+Reports.detailTable(c.audit.filter(r=>r.code==k)));
   },
   audit(){
     const d=Reports.plans;

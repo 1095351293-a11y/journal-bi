@@ -7,6 +7,8 @@ import sys
 import re
 from pathlib import Path
 
+from desk_forecast import forecast, history_start, month_number
+
 
 # BI 资金计划仅覆盖这四家公司。日记账、银行对账仍使用完整公司列表。
 PLAN_COMPANIES = frozenset({2, 10, 11, 12})
@@ -86,22 +88,34 @@ def generate(tmp, scripts, month, company, export, selected=''):
     if historical:
         # 临时代付等仅在预测时剔除，历史月份保留已入账的真实收支。
         c.EXCL_DEC={}
-    agg,pend,spec,bal,_,detail=p.load(ids,pm)
+    since=pm if historical else history_start(month)
+    agg,pend,spec,bal,_,detail=p.load(ids,since)
     if historical:
         pending={r[0] for r in db.execute('select id from entries where pending=1 and date>=?',(pm,))}
         detail=[x for x in detail if x[4] not in pending]
         pend={}
     result=dict(month=month,previous=pm,mode=mode,rates=c.RATE,companies=[],codes=category_options,
                 excluded=[name for i,name in companies.items() if i in scope and i not in ids and not company and not selected])
+    month_index=month_number(month)
     for i in ids:
         cfg=c.COMPANIES[i]
         budget={} if historical else {int(k):v/100 for k,v in db.execute('select code,amount from desk_budget where company_id=? and month=?',(i,month))}
-        codes={k for cid,m,k in set(agg)|set(pend) if cid==i and m in (month,pm)}|set(budget)
+        history=[dict(id=x[4],date=x[3],text=x[5],party=x[6],value=x[7],cur=x[2],
+                      converted=x[8],code=x[10],label=x[11],kind=x[12],note=x[13])
+                 for x in detail if x[0]==i and x[3][:7]<=month]
+        rows=[x for x in history if x['date'][:7] in (month,pm)]
+        coverage=len({x['date'][:7] for x in history if 0<month_index-month_number(x['date'])<=12
+                      and x['kind'] in ('计入','一次性')})
+        lines={} if historical else forecast(history,month,c.OUT_ROWS,coverage)
+        codes={k for cid,m,k in set(agg)|set(pend) if cid==i and m in (month,pm)}|set(budget)|set(lines)
         if not historical and i in c.DEMAND_FUNDED:
             codes.add(22)
         for k in codes:
             agg.setdefault((i,month,k),0)
-        suggested={k:round(agg[i,month,k],2) if historical else p.plan_value(agg,pend,spec,i,k,month) for k in codes}
+        remaining={k:round(sum(x['estimate'] for x in lines.get(k,())),2) for k in codes}
+        # 原 p.plan_value 保留在制表脚本中。BI 按实际、未兑付和未匹配预测分别计入。
+        suggested={k:round(round(agg[i,month,k],2)+round(pend.get((i,month,k),0),2)+remaining[k],2)
+                   for k in codes}
         plan={**suggested,**budget}
         gap=None
         if not historical and i in c.DEMAND_FUNDED:
@@ -109,14 +123,14 @@ def generate(tmp, scripts, month, company, export, selected=''):
             need=gap+sum(plan.get(k,0) for k in c.OUT_ROWS if k!=139)
             suggested[22]=round(max(agg[i,month,22]+pend.get((i,month,22),0),need),2)
             plan[22]=budget.get(22,suggested[22])
+            lines.pop(22,None)
+            remaining[22]=round(suggested[22]-round(agg[i,month,22],2)-round(pend.get((i,month,22),0),2),2)
         items=[dict(code=k,label=labels.get(k,''),income=k in c.IN_ROWS,plan=plan[k],
                     previous=round(agg.get((i,pm,k),0),2),once=round(spec.get((i,pm,k),0),2),
                     pending=round(pend.get((i,month,k),0),2),suggested=suggested[k],
+                    remaining=remaining[k],forecast=lines.get(k,[]),
                     base=round(agg.get((i,pm,k),0)-spec.get((i,pm,k),0),2),
                     actual=round(agg[i,month,k],2),manual=k in budget) for k in sorted(codes)]
-        rows=[dict(id=x[4],date=x[3],text=x[5],party=x[6],value=x[7],cur=x[2],
-                   converted=x[8],code=x[10],label=x[11],kind=x[12],note=x[13])
-              for x in detail if x[0]==i and x[3][:7] in (month,pm)]
         profile=scripts.parent/'references'/'companies'/cfg['profile']
         # 预览与工作簿共用模板公式，受限资金第 139 行不计作本期流出。
         preview={'D'+str(k):v for k,v in plan.items()}
@@ -144,7 +158,7 @@ def generate(tmp, scripts, month, company, export, selected=''):
             if 22 in plan:
                 patch[month][22]=plan[22]
             # 136 行与表内收支使用相同的逐科目分位精度，避免换汇尾数累加。
-            shown={key:round(v,2) for key,v in agg.items()}
+            shown={key:round(v,2) for key,v in agg.items() if key[1] in (month,pm)}
             path=p.build(i,month,export,shown,pend,spec,bal,overrides=patch if export=='plan' else None)
             format_bi_export(path,month,export)
             vals=p.inject(path)
