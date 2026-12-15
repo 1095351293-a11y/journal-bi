@@ -1,0 +1,94 @@
+/* 日记账工作台 */
+:root{--bg:#f3f6fa;--side:#12263e;--blue:#145aca;--line:#dce4ee;--green:#087959;--red:#be3846}
+body,.deskBox{font-family:"Segoe UI","Microsoft YaHei",sans-serif;color:#172d46}
+body{font-variant-numeric:tabular-nums}
+#sidebar{width:202px;flex-basis:202px;background:linear-gradient(180deg,#10243f,#17314c)}
+#sidebar .logo{display:flex;align-items:center;gap:12px;padding:16px 14px 9px}
+.logo button,.side-label button,.dline button:not(.btn){border:none;background:none;cursor:pointer;color:inherit}
+.logo button{color:#fff;background:#26507a;width:32px;height:32px;border-radius:9px;font-size:17px}
+#nav{overflow-y:auto;min-height:0;scrollbar-width:thin;scrollbar-color:#486580 transparent;padding:8px 10px}
+#nav .nav-btn{display:flex;align-items:center;gap:12px;min-height:35px;padding:8px 12px;font-weight:500;color:#cfdeef;font-size:13px;border-radius:7px}
+#nav .nav-btn:hover{background:#23425f}
+#nav .nav-btn.active{background:#215eae;color:white;box-shadow:inset 3px 0 #75d3f7}
+#nav .nav-btn svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linejoin:round;stroke-linecap:round}
+#nav [data-view=bank],#nav [data-view=tasks]{margin-top:7px}
+#nav .nav-badge{margin-left:auto}
+.side-label{display:flex;justify-content:space-between}
+.side-label button{color:#a5cdf8;font-size:11px}
+.company-wrap{padding:6px 12px}
+.company-row select{background:#203e5d}
+.side-foot{font-size:10px;padding:10px 14px}
+.compactSide #sidebar{width:64px;flex-basis:64px}
+.compactSide #sidebar :is(.company-wrap,.side-foot,.logo b,.nav-btn span){display:none}
+.compactSide #sidebar .nav-btn{justify-content:center}
+#topbar{padding:12px 20px;flex-wrap:wrap;gap:8px}
+.topbar-tools{min-width:0;flex-wrap:wrap}
+#globalSearch{max-width:100%;width:clamp(210px,28vw,440px)}
+#deskTabs{display:flex;align-items:end;background:white;overflow:auto;border-bottom:1px solid var(--line);padding:0 16px;min-height:35px;scrollbar-width:thin}
+#deskTabs div{display:flex;align-items:center;border-radius:7px 7px 0 0;padding:1px 5px;gap:2px;color:#67788c}
+#deskTabs .here{color:#154eae;background:#e9f1ff;box-shadow:inset 0 -2px #2367d6}
+#deskTabs button{max-width:195px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;font:inherit;font-size:12px;background:none;border:none;color:inherit;padding:8px}
+#deskTabs button:hover{color:#103e7b;background:#eef4fb}
+#content{padding:16px 20px}
+.card,.panel,#modalBox,.tbl-wrap{border-radius:12px;border:1px solid var(--line);box-shadow:0 2px 5px #20304005}
+.btn,.inp,button,input,select{font-family:inherit}
+.btn,.inp{border-radius:7px}
+.btn.primary{background:#175ecd}
+.btn.primary:hover{background:#10489f}
+.btn:focus-visible,button:focus-visible{outline:3px solid #80b3fb;outline-offset:1px}
+.num,.kpis b{font-family:Consolas,"Microsoft YaHei",monospace;font-variant-numeric:tabular-nums;white-space:nowrap}
+#jrTable td.num{user-select:none}
+#jrTable .fixedCol{position:sticky;z-index:2;background:#fff}
+#jrTable th.fixedCol{z-index:5;background:#f2f6fb}
+#jrTable .amtPick{background:#cfe6ff!important;box-shadow:inset 0 0 0 1px #83bfff}
+#jrTable td[hidden],#jrTable th[hidden],.report tr[hidden],.deskBox [hidden]{display:none!important}
+.quickCell{width:100%;min-width:76px}
+.dbar,.dline,.rhead,.kpis{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.dbar{padding:6px 0}
+.dline,.rhead{justify-content:space-between}
+.dline{padding:10px 0;border-bottom:1px solid #e8eef4}
+.dline .inp{width:140px}
+.dline button[data-pin]{font-size:20px;color:#b27a1b}
+.rhead{margin:5px 0 18px}
+.rhead span,.report p,.deskBox p,.evidence p{font-size:12px;line-height:1.7;color:#63738a;margin:8px 0}
+.rhead h2{font-size:22px;margin-top:5px}
+.panel{background:white;padding:18px;margin-bottom:14px;max-width:100%}
+.panel h3{font-size:15px;margin:3px 0 10px}
+.kpis{gap:18px 36px;padding:16px;border-radius:9px;background:#f3f7fd;margin:12px 0}
+.kpis span{font-size:12px;color:#607691}
+.kpis b{display:block;font-size:19px;color:#15365c;margin-top:6px}
+.kpis b span{font-size:inherit;color:inherit}
+.dtwrap{overflow:auto;max-height:64vh;max-width:100%;margin:10px 0;scrollbar-width:thin}
+.dtwrap .tbl{white-space:nowrap;font-size:13px;border-collapse:separate;border-spacing:0}
+.dtwrap .tbl th{z-index:3}
+.dtwrap .tbl td{background:white;border-bottom:1px solid #e7edf3}
+.dtwrap .tbl tr:hover td{background:#f4f8fc;cursor:default}
+.dtwrap .tbl td:has(>.num){text-align:right}
+.pill{font-size:12px;background:#fff1da;color:#975009;padding:4px 9px;border-radius:5px}
+.pill.ok{background:#e4f6f0;color:#097455}
+.report summary,.evidence summary{cursor:pointer;font-size:13px;color:#225ca1;padding:7px 0}
+.report input,.report select{max-width:100%}
+.deskBox{width:max-content;min-width:min(420px,94vw);max-width:94vw;max-height:89vh;overflow:auto;margin:auto;border:0;border-radius:14px;padding:0 22px 20px;box-shadow:0 20px 90px #112c4840}
+.deskBox::backdrop{background:#10233c66}
+.deskBox header{position:sticky;top:0;background:white;display:flex;align-items:center;justify-content:space-between;font-size:16px;gap:20px;padding:16px 0;z-index:7}
+.deskBox header button{border:0;background:#eef3fa;color:#345477;font-size:20px;width:30px;height:30px;cursor:pointer;border-radius:7px}
+.deskBox section,.deskBox textarea{display:block;margin:12px 0;max-height:52vh;overflow:auto;max-width:78vw}
+.deskBox textarea{width:600px}
+.dform label{display:flex;justify-content:space-between;gap:12px;align-items:center;margin-bottom:12px}
+.dform .inp{width:265px}
+.job{padding:14px 0;border-bottom:1px solid #e8edf4;font-size:13px}
+.job progress{display:block;accent-color:#167668;margin:8px 0;width:100%}
+#agentScope{padding:7px 12px 2px;font-size:12px;color:#405e82;background:#f4f8ff}
+#agentScope .btn,#ticketBar .btn{font-size:12px;padding:4px 8px}
+.evidence{max-width:100%;margin-top:10px;border-top:1px solid #dbe5ee;overflow:auto}
+.evidence pre{white-space:pre-wrap;word-break:break-word;font-size:11px}
+.evidence .dtwrap{max-height:290px}
+.batchPages{max-height:55vh;overflow:auto;text-align:center;background:#f4f6fa}
+.batchPages img{max-width:100%;max-height:420px;box-shadow:0 1px 6px #14284324}
+#ruleHint{background:#ecf6ff;color:#154980;padding:8px}
+#content .jbprint{height:calc(100vh - 132px)}
+.soloAgent #app,.soloAgent #agentFab{display:none}
+@media(max-height:830px){#sidebar .side-foot{display:none}#nav .nav-btn{min-height:32px;padding-block:6px}}
+@media(max-width:1000px){#content{padding:12px}.panel{padding:12px}.rhead h2{font-size:18px}}
+@media print{#deskTabs,#ledgerBar,#ticketBar{display:none!important}}
+#jrTable td.hasDraft{box-shadow:inset 0 -2px #d6851d;background-color:#fffaeb}

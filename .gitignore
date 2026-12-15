@@ -3,6 +3,7 @@ data/journal.db
 data/journal.db-journal
 data/agent_config.json
 data/uploads/
+data/backups/
 data/agent_uploads/
 data/agent_proposals.json
 data/agent_writes.jsonl

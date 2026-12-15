@@ -414,8 +414,8 @@
     }
   });
 
-  /* 真出纸才回调：打印窗口关闭后浏览器会派 afterprint，
-     外层据此把这笔流水记进打印台账（不是点按钮就算打过）。 */
+  /* 浏览器只通知打印窗口关闭，是否成功出纸由用户确认。 */
+  window.addEventListener('beforeprint',function(){toParent({type:'jb-printing',state:window.__JB_READ__()})});
   window.addEventListener('afterprint', function(){
     setTimeout(function(){ toParent({ type:'jb-printed' }); state(); }, 400);
   });

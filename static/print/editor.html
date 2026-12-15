@@ -454,6 +454,7 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 10a9 9 0 1 0-2 8M21 4v6h-6"/></svg>右转 90°
       </button>
     </div>
+    <div id="previewPager" style="text-align:center;margin-bottom:8px"><button class="ghost" id="sheetBack">上一页</button> <button class="ghost" id="sheetNext">下一页</button></div>
     <div class="prtDirRow">
       <span>打印方向 <b id="prtDirName" aria-live="polite">正向</b></span>
       <em id="prtBgNote"></em>
@@ -473,6 +474,7 @@
       <label>垂直偏移<input type="number" id="prtDy" step="0.5" value="0" style="width:56px">mm</label>
       <span id="prtWarn" style="display:none;color:#c0392b">纸张比内容小，会被裁掉</span>
     </div>
+    <div class="prtCal"><label>校准方案<select id="printerChoice"><option value="">选择打印机方案</option></select></label><button class="ghost" id="printerStore">保存当前偏移</button><button class="ghost" id="printerDrop">移除方案</button></div>
     <details><summary>打印机设置建议</summary>
     <div class="prtRow"><b>缩放</b><span>100%</span><em>不要选「适合页面 / 适应纸张 / 默认缩放」</em></div>
     <div class="prtRow"><b>页边距</b><span>无</span><em>选「默认」会整体缩小并偏移</em></div>
@@ -3224,7 +3226,30 @@
   var prtModal = document.getElementById('prtModal');
   var prtSizeEl = document.getElementById('prtSize');
   /* 预览期间独立保存方向、纸型与位置，避免编辑器自动保存把试转的方向写回模板。 */
-  var prtDraft = null;
+  var prtDraft = null, previewIndex = 0;
+  var printerChoice = document.getElementById('printerChoice');
+  function printerKey(){return 'desk.printers.' + templates[activeTpl].id}
+  function profiles(){try{return JSON.parse(localStorage.getItem(printerKey()) || '{}')}catch(e){return {}}}
+  function listPrinters(){
+    printerChoice.length=1;
+    Object.keys(profiles()).forEach(function(k){printerChoice.add(new Option(k,k))});
+  }
+  printerChoice.onchange=function(){
+    var v=profiles()[printerChoice.value];
+    if(v){prtDxEl.value=prtDraft.pdx=v.x;prtDyEl.value=prtDraft.pdy=v.y}
+  };
+  document.getElementById('printerStore').onclick=function(){
+    var name=(prompt('输入打印机或校准方案名',printerChoice.value)||'').trim();
+    if(!name)return;
+    var p=profiles();p[name]={x:prtDraft.pdx,y:prtDraft.pdy};
+    localStorage.setItem(printerKey(),JSON.stringify(p));listPrinters();printerChoice.value=name;
+  };
+  document.getElementById('printerDrop').onclick=function(){
+    if(!printerChoice.value||!confirm('移除当前方案？'))return;
+    var p=profiles();delete p[printerChoice.value];localStorage.setItem(printerKey(),JSON.stringify(p));listPrinters();
+  };
+  document.getElementById('sheetBack').onclick=function(){if(previewIndex>0){previewIndex--;renderPrtPreview()}};
+  document.getElementById('sheetNext').onclick=function(){if(previewIndex+1<pageTotal()){previewIndex++;renderPrtPreview()}};
   document.getElementById('printBtn').addEventListener('click', function(){
     var t = templates[activeTpl];
     if(!t) return;
@@ -3240,6 +3265,7 @@
     }
     prtDxEl.value = (typeof st.pdx === 'number') ? st.pdx : 0;
     prtDyEl.value = (typeof st.pdy === 'number') ? st.pdy : 0;
+    previewIndex=viewPage; listPrinters();
     prtModal.style.display = 'flex';
     prtModal.querySelector('.prtBox').scrollTop = 0;
     renderPrtPreview();
@@ -3322,13 +3348,16 @@
     var rot = prtDraft.rot;
     prtDirEl.textContent = PRT_DIR_TXT[rot] || rot;
     var n = pageTotal();
-    prtPagesEl.textContent = n > 1 ? ('预览第 ' + (viewPage + 1) + ' 页，共 ' + n + ' 页，全部打印') : '';
+    document.getElementById('previewPager').hidden=n<2;
+    document.getElementById('sheetBack').disabled=!previewIndex;
+    document.getElementById('sheetNext').disabled=previewIndex>=n-1;
+    prtPagesEl.textContent = n > 1 ? ('预览第 ' + (previewIndex + 1) + ' 页，共 ' + n + ' 页，全部打印') : '';
   }
   function renderPrtPreview(){
     var t = templates[activeTpl];
     if(!t || !prtDraft) return;
     setPrtDirLabel();
-    var bg = viewPage ? curExtra().bg : t.bg;
+    var bg = previewIndex ? t.extraPages[previewIndex-1].bg : t.bg;
     document.getElementById('prtBgNote').textContent = !bg ? '本页无底图' :
       (els.printbg.checked ? '底图与内容一起打印' : '底图仅供预览，打印时只输出填写内容');
     var tok = ++prtPreviewTok;
@@ -3342,7 +3371,7 @@
     function failed(){
       if(tok === prtPreviewTok) prtShotMsg.textContent = '预览生成失败，请检查底图并重试';
     }
-    renderPageCanvas(preview, viewPage, 150, !!bg).then(function(r){
+    renderPageCanvas(preview, previewIndex, 150, !!bg).then(function(r){
       if(tok !== prtPreviewTok) return;
       if(r.bgFailed) document.getElementById('prtBgNote').textContent = '底图加载失败，当前仅显示填写内容';
       prtImgEl.onload = function(){
@@ -3467,6 +3496,29 @@
     });
   }
 
+  /* 批量支票只用模板版式和本笔填值，不带入上一张的运行期内容。 */
+  window.deskBatchPage = function(id,values){
+    var src=templates.find(function(x){return x.id===id});
+    if(!src || (src.extraPages||[]).length)throw Error('连续打印请选择单页支票模板');
+    var t=Object.assign({},src,{fields:src.fields.map(function(f){
+      return Object.assign({},f,{value:values[f.id] || ''});
+    })});
+    var i=findAmtSrc(t.fields);
+    if(i<0 || !t.fields[i].value)throw Error('缺少金额来源，请核对模板');
+    var raw=t.fields[i].value;
+    t.fields.forEach(function(f){
+      if(f.auto==='words')f.value=toChineseAmount(raw);
+      if(f.auto==='figs')f.value=toFigureAmount(raw);
+    });
+    var preview=Object.assign({},t,{settings:Object.assign({},t.settings,{papW:0,papH:0,pdx:0,pdy:0})});
+    return Promise.all([renderPageCanvas(t,0,300,!!t.settings.printbg),renderPageCanvas(preview,0,150,!!t.bg)]).then(function(pages){
+      var page=pages[0];
+      page.preview=pages[1].url;
+      page.printbg=!!(t.bg&&t.settings.printbg);
+      page.bgFailed=page.bgFailed||pages[1].bgFailed;
+      return page;
+    });
+  };
   function exportPdf(opts){
     opts = opts || {};
     var t = templates[activeTpl];
@@ -3995,6 +4047,6 @@
   })();
 })();
 </script>
-<script src="jb-bridge.js?v=2.22.1"></script>
+<script src="jb-bridge.js?v=3.0.0"></script>
 </body>
 </html>

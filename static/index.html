@@ -6,6 +6,7 @@
 <title>日记账 BI 系统</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css?v=2.27.5">
+<link rel="stylesheet" href="desk.css?v=3.0.0">
 </head>
 <body>
 <div id="app">
@@ -42,6 +43,7 @@
         <button class="btn primary" data-action="master-export" title="全量导出：目录 + 每个账户一个工作表 + 定期存款">📤 全量导出</button>
       </div>
     </header>
+    <div id="deskTabs"></div>
     <div id="content"></div>
   </main>
 </div>
@@ -84,6 +86,7 @@
       <button class="btn sm" data-action="agent-close" title="收起（Esc）">✕</button>
     </div>
   </div>
+  <div id="agentScope"></div>
   <div class="agent-chat" id="agentChat"></div>
   <div class="agent-quick" id="agentQuick"></div>
   <div class="agent-atts" id="agentAtts" style="display:none"></div>
@@ -98,7 +101,12 @@
   </div>
 </aside>
 
-<script src="app.js?v=2.28.6"></script>
+<script src="desk.js?v=3.0.0"></script>
+<script src="ledger.js?v=3.0.0"></script>
+<script src="reports.js?v=3.0.0"></script>
+<script src="assistant.js?v=3.0.0"></script>
+<script src="ticket.js?v=3.0.0"></script>
+<script src="app.js?v=3.0.0"></script>
 <script>
 /* 深链接：#agent 直接打开助手（方便收藏 / 排查问题） */
 if(/[#&]agent/.test(location.hash)){

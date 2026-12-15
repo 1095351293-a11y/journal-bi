@@ -280,9 +280,11 @@ function switchView(v, opt){
   /* 票据打印里的「未保存票据」只活在 iframe 内存里，换个视图 iframe 就重载了 ——
      走之前问一句，别让人填完一张票回来发现没了 */
   if(S.view === 'print' && v !== 'print' && typeof JBP !== 'undefined' && JBP.unsaved){
+    Ticket.snapshot();
     if(!confirm(`票据「${JBP.draftName || '未命名'}」还没保存，离开这个页面就没了。\n\n确定要走？（想保留就点「保存这张票据」）`)) return;
     JBP.unsaved = false; JBP.draftName = '';
   }
+  Desk.depart(v);
   S.view = v;
   $$('#nav .nav-btn').forEach(b=>b.classList.toggle('active', b.dataset.view===v));
   $('#viewTitle').textContent = TITLES[v]||v;
@@ -291,9 +293,11 @@ function switchView(v, opt){
     try{ history.replaceState(null, '', '#'+v); }catch(e){ location.hash = v; }
   }
   viewStateSave();
-  return ({dashboard:renderDashboard, journal:renderJournal, cash:renderCash,
+  Desk.track();
+  const draw = {dashboard:renderDashboard, journal:renderJournal, cash:renderCash,
     deposits:renderDeposits, print:renderPrint, tags:renderTags, files:renderFiles,
-    orgs:renderOrgs, settings:renderSettings})[v]();
+    orgs:renderOrgs, settings:renderSettings}[v];
+  return Promise.resolve(draw ? draw() : Reports.show(v)).then(()=>Desk.track());
 }
 /* 账本被改过：把带缓存的数据丢掉再重画当前页 */
 function invalidateCaches(){ S.jr.loaded = false; S.loadedAt = 0; }
@@ -323,6 +327,7 @@ async function refreshAfterWrite(){
 async function boot(){
   await refreshBootstrap();
   await loadPartyOptions();
+  Desk.init();
   bindStatic();
   pBindPrint();
   agentBindMode();
@@ -330,6 +335,9 @@ async function boot(){
   viewStateRestore();
   S.agent.msgs = agentLoadMsgs();
   await initAgentDock();
+  if(location.search.includes('agentWindow')){
+    agentOpen();agentSetSize('full');return;
+  }
   // #journal / #cash 这类锚点可直接打开对应页面；否则回到上次停留的页面
   // #print/<模板id>/<票据序号> 这种带参数的，取第一段判断页面
   const hash = (location.hash || '').replace('#', '');
@@ -1282,7 +1290,9 @@ async function renderJournal(){
   }
   jrAccRemember(S.jr.accId);
   if(!S.jr.loaded){
+    const loading=S.jr, requested=loading.accId;
     const d = await api('/api/entries?account_id='+S.jr.accId);
+    if(loading!==S.jr || requested!==S.jr.accId || S.view!=='journal') return;
     S.jr.account = d.account;
     let bal = d.account.opening, bbal = d.account.opening;
     for(const e of d.entries){
@@ -1380,7 +1390,7 @@ async function renderJournal(){
     ${jrSelectMode
       ? `<button class="btn primary" data-action="jr-merge"${jrSelected.size<2?' disabled':''}>🔗 合并选中${jrSelected.size?`（${jrSelected.size} 笔）`:''}</button>
          <button class="btn" data-action="jr-select" data-on="0">取消多选</button>`
-      : `<button class="btn" data-action="jr-select" data-on="1" title="勾选几笔合成一笔：合计记一笔，每笔变成小明细">🔗 多选合并</button>`}
+      : `<button class="btn" data-action="jr-select" data-on="1" title="勾选几笔合成一笔：合计记一笔，每笔变成小明细">多选操作</button>`}
     <button class="btn primary" data-action="entry-add">＋ 新增流水</button>
   </div>
   ${jrSelectMode?`<div class="hint mb pick-bar">🔗 <b>多选合并</b>：勾选同一个账户、同一方向（都是收入或都是支出）的几笔，点「合并选中」。合并后账上只留一笔合计金额，每笔原样成为小明细，<b>导出时按小笔逐行展开</b>。已选 <b>${jrSelected.size}</b> 笔${jrSelTip()}</div>`:''}
@@ -1436,6 +1446,7 @@ async function renderJournal(){
   const wrap = document.querySelector('.tbl-wrap');
   if(wrap){
     wrap.addEventListener('scroll', ()=>jrScrollHint(wrap), { passive:true });
+    Ledger.mount();
     jrFitWrap(wrap);
     jrScrollHint(wrap);
   }
@@ -1645,12 +1656,13 @@ function depStatus(d){
 
 /* ---------- 新增 / 编辑流水 ---------- */
 const tmpTags = new Set();
-function openEntryModal(entryId){
+function openEntryModal(entryId, copy){
   const isNew = !entryId;
   const e = isNew
     ? {id:null, account_id:S.jr.accId, date:S.today, check_no:'', description:'',
        party:'', project:'', debit:'', credit:'', pending:0, note:'', tags:[], attachments:[]}
     : S.jr.entries.find(x=>x.id===entryId);
+  if(copy && isNew) Object.assign(e,copy,{id:null,date:S.today,attachments:[],check_no:'',pending:0,group_in:0,group_link:0,transfer_id:'',transfer_peer:0});
   if(!e) return;
   tmpTags.clear(); e.tags.forEach(t=>tmpTags.add(t.id));
   // 组合分录的小明细（编辑已有流水时带出来；新增时为空）
@@ -3850,6 +3862,7 @@ function agTitle(msgs){
 function agSlimMsgs(msgs){
   return (msgs || []).slice(-60).map(m => ({
     role: m.role, content: m.content || '', error: m.error || false,
+    evidence: (m.evidence || []).slice(-3),
     links: (m.links || []).slice(0, 20),
     steps: (m.steps || []).slice(0, 10).map(s => ({label:s.label, name:s.name,
       ms:s.ms, summary:(s.summary||'').slice(0,300), ok:s.ok, state:s.state})),
@@ -4333,6 +4346,7 @@ function agentMsgHTML(m, idx){
   if(m.ms) meta.push(`${(m.ms/1000).toFixed(1)}s`);
   return `<div class="ag-msg ai"><div class="ag-bubble">
       ${agRouteHTML(m)}${agThinkHTML(m, false)}${agStepsHTML(m)}${body}
+      ${Assist.cards(m,idx)}
       ${agPropsHTML(m, idx)}
       ${links}
       <div class="ag-ops">
@@ -4753,6 +4767,7 @@ function agentOnEvent(m, ev){
       }
       break;
     }
+    case 'evidence': (m.evidence ||= []).push(ev.card); break;
     case 'links': m.links = ev.links || []; break;
     case 'proposal':
       if(ev.proposal){
@@ -4879,6 +4894,7 @@ document.addEventListener('change', e=>{
 });
 function agentStop(){
   if(S.agent.abort){
+    Assist.stop();
     try{ S.agent.abort.abort(); }catch(e){}
   }
 }
@@ -4888,6 +4904,7 @@ async function agentSend(text){
   const msg = (text !== undefined ? text : (input?.value || '')).trim();
   const atts = (S.agent.atts || []).slice();
   if(!msg && !atts.length) return;
+  if(await Assist.local(msg,atts)) return;
   if(input) input.value = '';
   slashHide();
   S.agent.atts = []; agentPaintAtts();
@@ -4914,14 +4931,15 @@ async function agentSend(text){
   agentSaveMsgs(); agentPaint(); agentPaintSessions(); agentSetBusy(true);
   const ctrl = new AbortController();
   S.agent.abort = ctrl;
+  const job=Assist.begin(msg,ctrl,atts);
   const t0 = performance.now();
   try{
     const res = await fetch('/api/agent/chat/stream', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
         message: msg || '请看我上传的附件，说明关键内容',
-        history, sid: agentSid(),
-        company_id: S.company,          // 界面当前公司：'all' 或公司 id，让 agent 和界面看到同一家
+        page:Assist.context(), history, sid: agentSid(),
+        company_id: Assist.context().company,          // 界面当前公司：'all' 或公司 id，让 agent 和界面看到同一家
         attachments: atts.map(a => a.fid),
         session_atts: sessionAtts,
       }),
@@ -4947,7 +4965,7 @@ async function agentSend(text){
           if(line.indexOf('data:') !== 0) continue;
           const p = line.slice(5).trim();
           if(!p || p === '[DONE]') continue;
-          try{ agentOnEvent(live, JSON.parse(p)); }catch(err){}
+          try{ const ev=JSON.parse(p);agentOnEvent(live,ev);Assist.event(job,ev); }catch(err){}
         }
       }
     }
@@ -4966,6 +4984,7 @@ async function agentSend(text){
     live.content = '（没有拿到内容，可以点重新生成或换个模型试试）';
   }
   S.agent.abort = null;
+  Assist.end(job,live);
   agentSetBusy(false);
   agentSaveMsgs(); agentPaint(); agentPaintSessions();
 }
@@ -5097,7 +5116,7 @@ function agentApplyWidth(w){
 function agentSetSize(mode){
   if(mode !== 'narrow' && mode !== 'wide' && mode !== 'full') mode = 'narrow';
   agentSizeMode = mode;
-  try{ localStorage.setItem(AGENT_SIZE_KEY, mode); }catch(e){}
+  try{ if(!location.search.includes('agentWindow'))localStorage.setItem(AGENT_SIZE_KEY, mode); }catch(e){}
   document.body.classList.toggle('agent-full', mode === 'full');
   if(mode !== 'full') agentApplyWidth(agentWidth());
   agentPaintSize();
@@ -5107,6 +5126,7 @@ function agentPaintSize(){
   $$('#agentSize [data-size]').forEach(b => b.classList.toggle('on', b.dataset.size === agentSizeMode));
 }
 function agentOpen(){
+  Assist.scope();
   const dock = $('#agentDock');
   if(!dock) return;
   document.body.classList.toggle('agent-full', agentSizeMode === 'full');
@@ -5995,6 +6015,7 @@ document.addEventListener('click', async e=>{
       case 'apick-pick': {
         const aid = +el.dataset.id;
         if(!aid) break;
+        Desk.depart('journal');
         S.jr.accId = aid;
         S.jr.account = null;
         S.jr.entries = [];
@@ -6760,8 +6781,9 @@ function jbpBindOnce(){
       }
       return;
     }
+    if(d.type === 'jb-printing'){ Ticket.begin(d.state);return; }
     if(d.type === 'jb-printed'){
-      jbpAfterPrint();
+      Ticket.confirmPrint();
       return;
     }
     if(d.type === 'jb-error'){
@@ -6872,7 +6894,7 @@ async function renderPrint(){
     </aside>
 
     <div class="jbp-main">
-      <iframe id="jbpFrame" class="jbp-frame" src="/print/editor.html?v=2.25.3" title="票据打印编辑器"></iframe>
+      <iframe id="jbpFrame" class="jbp-frame" src="/print/editor.html?v=3.0.0" title="票据打印编辑器"></iframe>
     </div>
   </div>`;
 
@@ -6890,6 +6912,7 @@ async function renderPrint(){
   jbpPaint();
   jbpLoadUploads();
   await jbpLoadList();
+  Ticket.mount();
 }
 
 /* ---------- 候选流水 ---------- */
@@ -7502,6 +7525,7 @@ async function jbpFill(id, opts){
   const e = JBP.entries.find(x => x.id === id);
   if(!e) return;
   if(JBP.busy) return;
+  Ticket.snapshot();
 
   const amt = +e.debit || +e.credit || 0;
   /* 本系统的记账口径：借方=收入，贷方=支出（见流水表「收入（借方）」）。

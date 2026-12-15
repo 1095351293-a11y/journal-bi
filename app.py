@@ -8,6 +8,10 @@ import io
 import os
 import re
 import sys
+import desk_audit
+import desk
+if __name__ == "__main__":
+    sys.modules.setdefault("app", sys.modules[__name__])
 import json
 import uuid
 import difflib
@@ -286,6 +290,7 @@ def get_db():
     if 'db' not in g:
         g.db = sqlite3.connect(DB_PATH)
         g.db.row_factory = sqlite3.Row
+        desk_audit.prepare(g.db, DATA_DIR)
     return g.db
 
 
@@ -627,6 +632,8 @@ def upd_account(aid):
 
 def _delete_account_db(db, aid):
     """级联删除账户（附件文件、标签关联、流水）"""
+    if db.execute("select 1 from accounts a join desk_lock l on l.company_id=a.company_id where a.id=?", (aid,)).fetchone():
+        raise sqlite3.IntegrityError("该公司有已结账月份")
     for r in db.execute('SELECT * FROM attachments WHERE entry_id IN '
                         '(SELECT id FROM entries WHERE account_id=?)', (aid,)):
         p = os.path.join(UPLOAD_DIR, r['stored'])
@@ -914,7 +921,7 @@ def add_entries_batch():
         except Exception:
             db.rollback()
             raise
-    return jsonify({'ok': True, 'ids': ids, 'count': len(ids)})
+    return jsonify({'ok': True, 'ids': ids, 'count': len(ids), 'batch': g.desk_batch})
 
 
 # ============ 票据打印 ↔ 日记账 联动 ============
@@ -981,7 +988,7 @@ def print_link_entries():
     amap = _print_acc_map(db)
     jobs = {}
     for j in db.execute('SELECT entry_id,tpl_name,record_name,printed_at '
-                        'FROM print_jobs ORDER BY id DESC'):
+                        "FROM print_jobs WHERE id NOT IN (SELECT job_id FROM desk_print WHERE void!='') ORDER BY id DESC"):
         if j['entry_id'] not in jobs:
             jobs[j['entry_id']] = {'tpl_name': j['tpl_name'],
                                    'record_name': j['record_name'],
@@ -1016,6 +1023,8 @@ def print_link_job_add():
                    'VALUES(?,?,?,?,?)',
                    (eid, str(data.get('tpl_id') or ''), str(data.get('tpl_name') or ''),
                     str(data.get('record_name') or ''), now_iso()))
+        db.execute("INSERT INTO desk_print(job_id,reason) VALUES(last_insert_rowid(),?)",
+                   (str(data.get('reason') or ''),))
         db.commit()
     return jsonify({'ok': True})
 
@@ -1313,6 +1322,9 @@ def print_link_match():
     out['account_name'] = next(
         (a['name'] for a in acc_list if int(a.get('id') or 0) == int(out['account_id'] or 0)), '')
     return jsonify(dict(out, ok=True))
+
+
+@app.post('/api/transfers')
 def add_transfer():
     """资金调拨：一次操作同时记两条流水（调出方支出 + 调入方收入）。
 
@@ -1762,6 +1774,7 @@ def merge_entries():
 
 def _purge_entry(db, eid):
     """删一笔流水及其标签 / 明细 / 附件文件（不 commit）"""
+    desk_audit.guard_files(db,[eid])
     for r in db.execute('SELECT * FROM attachments WHERE entry_id=?', (eid,)):
         p = os.path.join(UPLOAD_DIR, r['stored'])
         if os.path.exists(p):
@@ -1824,6 +1837,11 @@ def _delete_entry_full(db, eid):
     row = db.execute('SELECT * FROM entries WHERE id=?', (eid,)).fetchone()
     if not row:
         return False
+    # 先校验整组，避免另一条腿被锁时已经移除附件。
+    related=[eid,row['group_link']]
+    if row['transfer_id']:
+        related.extend(p[0] for p in db.execute('select id from entries where transfer_id=?',(row['transfer_id'],)))
+    desk_audit.guard_files(db,related)
     # 资金调拨的两条流水是一体的：删一边，另一边跟着删
     if row['transfer_id']:
         for p in db.execute('SELECT id FROM entries WHERE transfer_id=? AND id<>?',
@@ -1939,6 +1957,7 @@ def del_attachment(attid):
     if not r:
         return bad('附件不存在', 404)
     with _write_lock:
+        desk_audit.guard_files(db,[r['entry_id']])
         p = os.path.join(UPLOAD_DIR, r['stored'])
         if os.path.exists(p):
             try:
@@ -4425,10 +4444,16 @@ def restore():
         if 'journal.db' not in names:
             return bad('备份文件缺少 journal.db，无法恢复')
         zf.extractall(tmpdir)
+        try:
+            desk_audit.validate_db(os.path.join(tmpdir, 'journal.db'))
+        except (ValueError, sqlite3.Error) as exc:
+            return bad('备份数据库校验失败：'+str(exc))
+        desk_audit.backup(get_db(), DATA_DIR, True)
     except zipfile.BadZipFile:
         return bad('无法读取 zip 文件')
     with _write_lock:
         shutil.copyfile(os.path.join(tmpdir, 'journal.db'), DB_PATH)
+        _migrate()
         for fn in os.listdir(UPLOAD_DIR):
             try:
                 os.remove(os.path.join(UPLOAD_DIR, fn))
@@ -4442,6 +4467,8 @@ def restore():
     shutil.rmtree(tmpdir, ignore_errors=True)
     return jsonify({'ok': True})
 
+
+desk.register(sys.modules[__name__])
 
 # ---------------------------------------------------------------- main
 def port_open():

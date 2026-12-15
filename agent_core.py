@@ -850,7 +850,7 @@ def _typewriter(s):
 
 
 def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
-                     force_agent=False, session_atts=None):
+                     force_agent=False, session_atts=None, page=None, task=None):
     """yield 事件 dict；由 SSE 层序列化。"""
     t0 = time.time()
     atts = atts or []
@@ -904,7 +904,12 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
                                              has_write=has_write)}]
         for h in compact_history(history):
             messages.append({'role': h['role'], 'content': h['content']})
+        import desk_context
+        context, card = desk_context.describe(page, company_id, text)
+        if card:
+            yield {'t':'evidence','card':card}
         carry = carry_images(text, atts, session_atts, cfg)
+        text += context
         messages.append({'role': 'user',
                          'content': build_user_content(
                              text, atts + carry, cfg,
@@ -923,12 +928,14 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
         wrote_n = 0
 
         for turn in range(rounds):
+            if task: task.checkpoint()
             turns = turn + 1
             turn_cache = {}
             yield {'t': 'phase', 'name': '思考中' if turn == 0 else '继续分析'}
             calls = {}
             turn_text = ''
             for kind, val in llm_stream(cfg, messages, tools):
+                if task: task.checkpoint()
                 if kind == 'think':
                     yield {'t': 'think', 'd': val}
                 elif kind == 'text':
@@ -980,6 +987,7 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
                 if ck in turn_cache:      # 同一轮里模型重复发同一个调用，直接复用
                     result, links, ms, ui = turn_cache[ck]
                 else:
+                    if task: task.checkpoint()
                     result, links, ms = run_tool(name, cargs, sid)
                     # 草稿明细只推前端，不进模型上下文（批量 200 行会把窗口撑爆）
                     ui = None
@@ -992,6 +1000,8 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
                 yield {'t': 'tool', 'state': 'end', 'id': cid, 'name': name,
                        'label': TOOL_LABEL.get(name, name), 'ms': ms,
                        'ok': ok, 'summary': summary[:300]}
+                if ok and name in ('query_entries','account_balance','company_summary','aggregate_entries','compare_periods','data_overview'):
+                    yield {'t':'evidence','card':desk_context.evidence(name,cargs,result)}
                 if ui and ui.get('proposal'):
                     emitted_proposal = True
                     yield {'t': 'proposal', **ui}
@@ -1071,6 +1081,35 @@ def _cfg_ready(cfg):
     return ''
 
 
+# 协作式暂停：只在模型输出和工具调用之间等待，不打断写入事务。
+_stream_jobs = {}
+
+
+class StreamJob:
+    def __init__(self):
+        self.gate = threading.Event()
+        self.gate.set()
+        self.cancelled = False
+
+    def checkpoint(self):
+        if not self.gate.wait(timeout=900) or self.cancelled:
+            raise RuntimeError('任务已取消或暂停超时，请核对已执行步骤')
+
+
+@bp.post('/api/agent/task/<key>/<action>')
+def control_stream(key, action):
+    task = _stream_jobs.get(key)
+    if not task or action not in ('pause','resume','cancel'):
+        return jsonify(error='任务已结束或不存在'), 404
+    if action == 'cancel':
+        task.cancelled = True
+    if action == 'pause':
+        task.gate.clear()
+    else:
+        task.gate.set()
+    return jsonify(ok=True)
+
+
 @bp.post('/api/agent/chat/stream')
 def chat_stream():
     data = request.get_json(force=True) or {}
@@ -1104,17 +1143,22 @@ def chat_stream():
         atts, session_atts = [], []
 
     def gen():
+        import uuid
+        key = uuid.uuid4().hex
+        task = _stream_jobs[key] = StreamJob()
         try:
-            yield sse({'t': 'start', 'model': cfg.get('model'),
+            yield sse({'t': 'start', 'job': key, 'model': cfg.get('model'),
                        'vision': vision_capable(cfg)})
             for ev in run_agent_stream(cfg, sid, data.get('history') or [],
                                        text, atts, data.get('company_id'),
-                                       bool(_slash), session_atts):
+                                       bool(_slash), session_atts, data.get('page'), task):
                 yield sse(ev)
         except GeneratorExit:
             return
         except Exception as exc:                       # 兜底，别让连接裸断
             yield sse({'t': 'error', 'msg': f'{type(exc).__name__}: {exc}'})
+        finally:
+            _stream_jobs.pop(key, None)
         yield 'data: [DONE]\n\n'
 
     resp = Response(stream_with_context(gen()), mimetype='text/event-stream')
