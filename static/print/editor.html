@@ -204,7 +204,7 @@
 
   /* 打印前设置清单 */
   #prtModal{position:fixed;inset:0;background:rgba(20,28,40,.45);z-index:1000;display:flex;align-items:center;justify-content:center;}
-  #prtModal .prtBox{background:#fff;border-radius:12px;padding:18px 20px;width:500px;max-width:92%;box-shadow:0 8px 40px rgba(0,0,0,.25);}
+  #prtModal .prtBox{background:#fff;border-radius:12px;padding:16px 20px 0;width:920px;max-width:96%;max-height:96vh;overflow:auto;box-shadow:0 8px 40px rgba(0,0,0,.25);}
   #prtModal h3{margin:0 0 10px;font-size:15px;}
   .prtRow{display:flex;gap:10px;align-items:baseline;padding:6px 0;border-bottom:1px dashed #eef1f5;font-size:13px;}
   .prtRow b{width:76px;flex-shrink:0;color:#42505f;}
@@ -215,7 +215,28 @@
   .prtCal b{font-size:13px;color:#42505f;}
   .prtCal span{color:#6b7684;}
   .prtCal label{display:flex;align-items:center;gap:2px;}
-  .prtBtns{display:flex;justify-content:flex-end;gap:10px;}
+  .prtBtns{position:sticky;bottom:0;background:#fff;display:flex;justify-content:flex-end;gap:10px;padding:12px 0;border-top:1px solid #e2e8f0;}
+  .prtBtns button{height:34px;padding:0 18px;font-size:14px;}
+  .prtView{display:flex;align-items:center;gap:12px;margin:4px 0 10px;}
+  .prtShot{position:relative;display:flex;align-items:center;justify-content:center;flex:1;min-width:0;height:clamp(320px,54vh,610px);
+    background:#eef2f7;border:1px solid #dbe3ee;border-radius:8px;overflow:hidden;}
+  .prtShot img{max-width:calc(100% - 24px);max-height:calc(100% - 24px);background:#fff;box-shadow:0 4px 14px rgba(15,23,42,.18);}
+  .prtShot .prt-shot-msg{position:absolute;font-size:12px;color:#64748b;}
+  .prtArrow{flex:0 0 auto;flex-direction:column;width:68px;height:82px;border-radius:14px;padding:0;color:#1d4ed8;background:#eff6ff;border:1px solid #bfdbfe;font-weight:600;}
+  .prtArrow:hover{background:#dbeafe;border-color:#60a5fa;}
+  .prtArrow svg{width:36px;height:36px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}
+  #prtRotL svg{transform:scaleX(-1);}
+  #prtModal summary{font-size:13px;color:#475569;cursor:pointer;padding:6px 0;}
+  @media(max-width:600px){
+    .prtView{gap:6px;}
+    .prtArrow{width:46px;height:68px;font-size:11px;}
+    .prtArrow svg{width:28px;height:28px;}
+    #prtModal .prtBox{padding:10px 10px 0;}
+  }
+  .prtDirRow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px;color:#42505f;margin-bottom:8px;}
+  .prtDirRow b{color:#2563eb;}
+  .prtDirRow em{color:#6b7684;font-style:normal;}
+  .prtDirRow .prt-pages{margin-left:auto;color:#64748b;}
 
   @media print{
     body{background:#fff;overflow:visible !important;}
@@ -238,8 +259,8 @@
     /* 多页模板：所有页都要打印；底图是否输出仍看「打印底图」开关 */
     #extraPrint{display:block !important;}
     .xpage{break-before:page;page-break-before:always;}
-    .xpage>img.xbg{display:none !important;}
-    body.print-bg-on .xpage>img.xbg{display:block !important;opacity:1 !important;}
+    .xpage img.xbg{display:none !important;}
+    body.print-bg-on .xpage img.xbg{display:block !important;opacity:1 !important;}
   }
 </style>
 </head>
@@ -361,6 +382,7 @@
   <select id="rot">
     <option value="0">正向打印</option>
     <option value="90cw">顺时针转 90°</option>
+    <option value="180">旋转 180°</option>
     <option value="90ccw">逆时针转 90°</option>
   </select>
 </div>
@@ -419,15 +441,27 @@
 
 <div id="prtModal" style="display:none">
   <div class="prtBox">
-    <h3>打印前确认（这几项设错就会打出黑白 / 缩小 / 偏位）</h3>
-    <div class="prtRow"><b>纸张</b><span id="prtSize">—</span><em>要和打印机里实际装的纸一致。打印机只有 A4 时，用下面「纸张与位置」选 A4——这样版面就不会被居中</em></div>
-    <div class="prtRow"><b>缩放</b><span>100%</span><em>不要选「适合页面 / 适应纸张 / 默认缩放」</em></div>
-    <div class="prtRow"><b>页边距</b><span>无</span><em>选「默认」会整体缩小并偏移</em></div>
-    <div class="prtRow"><b>颜色</b><span>彩色</span><em>选黑白就会变灰；打印机本身是黑白机则无法输出彩色</em></div>
-    <div class="prtRow"><b>背景图形</b><span>开启</span><em>Chrome/Edge → 更多设置 → 勾选「背景图形」</em></div>
+    <h3>票据打印预览</h3>
+    <div class="prtView">
+      <button class="prtArrow" id="prtRotL" title="逆时针旋转 90°">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 10a9 9 0 1 0-2 8M21 4v6h-6"/></svg>左转 90°
+      </button>
+      <div class="prtShot" id="prtShot">
+        <span class="prt-shot-msg" id="prtShotMsg">正在生成预览…</span>
+        <img id="prtImg" alt="打印预览" style="display:none">
+      </div>
+      <button class="prtArrow" id="prtRotR" title="顺时针旋转 90°">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 10a9 9 0 1 0-2 8M21 4v6h-6"/></svg>右转 90°
+      </button>
+    </div>
+    <div class="prtDirRow">
+      <span>打印方向 <b id="prtDirName" aria-live="polite">正向</b></span>
+      <em id="prtBgNote"></em>
+      <span class="prt-pages" id="prtPages"></span>
+    </div>
+    <div class="prtRow"><b>出纸尺寸</b><span id="prtSize">—</span><em>预览只显示票面。请按实际用纸选择纸张，偏移量仅用于出纸。</em></div>
     <div class="prtCal">
-      <b>纸张与位置</b><span>打印到别的纸上时用（例如打印机只有 A4）：内容按这里的纸型与位置落纸</span>
-      <label>纸张<select id="prtPaper" style="width:158px">
+      <label><b>纸张</b><select id="prtPaper" style="width:158px">
         <option value="auto">跟随模板尺寸</option>
         <option value="A4P">A4 纵向 210×297</option>
         <option value="A4L">A4 横向 297×210</option>
@@ -435,10 +469,16 @@
         <option value="custom">自定义…</option>
       </select></label>
       <span id="prtCWrap" style="display:none;color:#42505f">宽<input type="number" id="prtPW" step="0.5" style="width:56px">高<input type="number" id="prtPH" step="0.5" style="width:56px">mm</span>
-      <label>左<input type="number" id="prtDx" step="0.5" value="0" style="width:56px">上<input type="number" id="prtDy" step="0.5" value="0" style="width:56px">mm</label>
+      <label>水平偏移<input type="number" id="prtDx" step="0.5" value="0" style="width:56px">mm</label>
+      <label>垂直偏移<input type="number" id="prtDy" step="0.5" value="0" style="width:56px">mm</label>
       <span id="prtWarn" style="display:none;color:#c0392b">纸张比内容小，会被裁掉</span>
     </div>
-    <label class="prtSkip"><input type="checkbox" id="prtSkip"> 以后不再提示，直接打印</label>
+    <details><summary>打印机设置建议</summary>
+    <div class="prtRow"><b>缩放</b><span>100%</span><em>不要选「适合页面 / 适应纸张 / 默认缩放」</em></div>
+    <div class="prtRow"><b>页边距</b><span>无</span><em>选「默认」会整体缩小并偏移</em></div>
+    <div class="prtRow"><b>颜色</b><span>彩色</span><em>选黑白就会变灰；打印机本身是黑白机则无法输出彩色</em></div>
+    <div class="prtRow"><b>背景图形</b><span>开启</span><em>Chrome/Edge → 更多设置 → 勾选「背景图形」</em></div>
+    </details>
     <div class="prtBtns"><button class="ghost" id="prtCancel">取消</button><button id="prtGo">继续打印</button></div>
   </div>
 </div>
@@ -1619,7 +1659,7 @@
       inner.className = 'xpage-in';
       inner.style.width = pw + 'mm';
       inner.style.height = ph + 'mm';
-      if(rot === '90cw' || rot === '90ccw'){
+      if(swapsAxes(rot)){
         /* 和第 1 页一起转：外框宽高互换，内容整体旋转，落纸尺寸才和 @page 一致 */
         pg.style.width = ph + 'mm';
         pg.style.height = pw + 'mm';
@@ -1630,6 +1670,7 @@
       } else {
         pg.style.width = pw + 'mm';
         pg.style.height = ph + 'mm';
+        if(rot === '180') inner.style.transform = 'rotate(180deg)';
       }
       if(ep.bg){
         var img = document.createElement('img');
@@ -3033,7 +3074,7 @@
     render();
   });
 
-  function render(){
+  function render(noSave){
     syncAmount();
     syncDockHeight();
     /* 所有页统一用模板纸型（纸宽/纸高/整体偏移/进纸方向），翻页不再改变画布大小 */
@@ -3052,7 +3093,8 @@
     } else if(rot === '90ccw'){
       prtPageW = sheetH; prtPageH = sheetW; prtSheetT = 'translate(0,' + sheetW + 'mm) rotate(-90deg)';
     } else {
-      prtPageW = sheetW; prtPageH = sheetH; prtSheetT = 'none';
+      prtPageW = sheetW; prtPageH = sheetH;
+      prtSheetT = rot === '180' ? 'translate(' + sheetW + 'mm,' + sheetH + 'mm) rotate(180deg)' : 'none';
     }
 
     var root = document.documentElement.style;
@@ -3107,7 +3149,7 @@
       el.style.transform = 'translate(0,0)';
     });
 
-    saveState();
+    if(noSave !== true) saveState();
     fitPreview();
     if(selIdx >= 0) requestAnimationFrame(positionSelBar);
   }
@@ -3179,15 +3221,15 @@
     }, 160);
   }
 
-  var PRT_SKIP_KEY = 'checkPrintTemplate_skipPrintTip';
   var prtModal = document.getElementById('prtModal');
   var prtSizeEl = document.getElementById('prtSize');
+  /* 预览期间独立保存方向、纸型与位置，避免编辑器自动保存把试转的方向写回模板。 */
+  var prtDraft = null;
   document.getElementById('printBtn').addEventListener('click', function(){
-    var skip = false;
-    try{ skip = localStorage.getItem(PRT_SKIP_KEY) === '1'; }catch(e){}
-    if(skip){ printNow(); return; }
     var t = templates[activeTpl];
-    var st = (t || {}).settings || {};
+    if(!t) return;
+    var st = t.settings;
+    prtDraft = {rot:els.rot.value, papW:st.papW || 0, papH:st.papH || 0, pdx:st.pdx || 0, pdy:st.pdy || 0};
     refreshPrtSize();
     prtPaperEl.value = 'auto';
     prtCWrap.style.display = 'none';
@@ -3199,6 +3241,8 @@
     prtDxEl.value = (typeof st.pdx === 'number') ? st.pdx : 0;
     prtDyEl.value = (typeof st.pdy === 'number') ? st.pdy : 0;
     prtModal.style.display = 'flex';
+    prtModal.querySelector('.prtBox').scrollTop = 0;
+    renderPrtPreview();
   });
   var prtPaperEl = document.getElementById('prtPaper');
   var prtCWrap = document.getElementById('prtCWrap');
@@ -3216,53 +3260,111 @@
   function pageDims(){
     var w = parseFloat(els.w.value) || 275;
     var h = parseFloat(els.h.value) || 90;
-    return (els.rot.value === '0') ? {w:w, h:h} : {w:h, h:w};
+    return swapsAxes(prtDraft.rot) ? {w:h, h:w} : {w:w, h:h};
   }
   function refreshPrtSize(){
-    var st = (templates[activeTpl] || {}).settings || {};
+    var st = prtDraft;
     var d = pageDims();
     var pw = (st.papW > 0) ? st.papW : d.w;
     var ph = (st.papH > 0) ? st.papH : d.h;
     prtSizeEl.textContent = pw + ' × ' + ph + ' mm';
-    prtSizeEl.style.color = (st.papW > 0) ? '#2563eb' : '#c0392b';
     var smaller = (pw < d.w - 0.6) || (ph < d.h - 0.6);
+    prtSizeEl.style.color = smaller ? '#c0392b' : '#2563eb';
     prtWarn.style.display = smaller ? '' : 'none';
   }
   function setPaper(){
-    var t = templates[activeTpl];
-    if(!t) return;
+    if(!prtDraft) return;
     var v = prtPaperEl.value;
-    if(v === 'auto'){ t.settings.papW = 0; t.settings.papH = 0; }
-    else if(PAPERS[v]){ t.settings.papW = PAPERS[v][0]; t.settings.papH = PAPERS[v][1]; }
+    if(v === 'auto'){ prtDraft.papW = 0; prtDraft.papH = 0; }
+    else if(PAPERS[v]){ prtDraft.papW = PAPERS[v][0]; prtDraft.papH = PAPERS[v][1]; }
     else {
       prtCWrap.style.display = '';
       var cw = parseFloat(prtPW.value), ch = parseFloat(prtPH.value);
-      if(cw > 0 && ch > 0){ t.settings.papW = cw; t.settings.papH = ch; }
+      if(cw > 0 && ch > 0){ prtDraft.papW = cw; prtDraft.papH = ch; }
     }
     if(v !== 'custom') prtCWrap.style.display = 'none';
-    render();
     refreshPrtSize();
   }
   prtPaperEl.addEventListener('change', setPaper);
   prtPW.addEventListener('input', setPaper);
   prtPH.addEventListener('input', setPaper);
   function setPos(which, val){
-    var t = templates[activeTpl];
-    if(!t || isNaN(val)) return;
-    if(which === 'x') t.settings.pdx = Math.max(-60, Math.min(60, val));
-    if(which === 'y') t.settings.pdy = Math.max(-60, Math.min(60, val));
-    render();
+    if(!prtDraft || isNaN(val)) return;
+    if(which === 'x') prtDraft.pdx = Math.max(-60, Math.min(60, val));
+    if(which === 'y') prtDraft.pdy = Math.max(-60, Math.min(60, val));
   }
   prtDxEl.addEventListener('input', function(){ setPos('x', parseFloat(this.value)); });
   prtDyEl.addEventListener('input', function(){ setPos('y', parseFloat(this.value)); });
-  document.getElementById('prtCancel').addEventListener('click', function(){ prtModal.style.display = 'none'; });
-  document.getElementById('prtGo').addEventListener('click', function(){
-    if(document.getElementById('prtSkip').checked){
-      try{ localStorage.setItem(PRT_SKIP_KEY, '1'); }catch(e){}
-    }
+  function closePrtPreview(){
+    prtPreviewTok++;
+    prtDraft = null;
     prtModal.style.display = 'none';
+  }
+  document.getElementById('prtCancel').addEventListener('click', closePrtPreview);
+  document.getElementById('prtGo').addEventListener('click', function(){
+    if(!prtDraft) return;
+    els.rot.value = prtDraft.rot;
+    Object.assign(templates[activeTpl].settings, prtDraft);
+    render();
+    closePrtPreview();
     setTimeout(printNow, 60);
   });
+
+  /* ---- 只预览当前票面。实际打印和 PDF 仍使用模板的出纸设置。 ---- */
+  var prtPreviewTok = 0;
+  var PRT_DIR_TXT = {'0':'正向（不旋转）', '90cw':'顺时针 90°', '180':'倒置 180°', '90ccw':'逆时针 90°'};
+  function swapsAxes(rot){ return rot === '90cw' || rot === '90ccw'; }
+  var prtImgEl = document.getElementById('prtImg');
+  var prtShotMsg = document.getElementById('prtShotMsg');
+  var prtDirEl = document.getElementById('prtDirName');
+  var prtPagesEl = document.getElementById('prtPages');
+  function setPrtDirLabel(){
+    var rot = prtDraft.rot;
+    prtDirEl.textContent = PRT_DIR_TXT[rot] || rot;
+    var n = pageTotal();
+    prtPagesEl.textContent = n > 1 ? ('预览第 ' + (viewPage + 1) + ' 页，共 ' + n + ' 页，全部打印') : '';
+  }
+  function renderPrtPreview(){
+    var t = templates[activeTpl];
+    if(!t || !prtDraft) return;
+    setPrtDirLabel();
+    var bg = viewPage ? curExtra().bg : t.bg;
+    document.getElementById('prtBgNote').textContent = !bg ? '本页无底图' :
+      (els.printbg.checked ? '底图与内容一起打印' : '底图仅供预览，打印时只输出填写内容');
+    var tok = ++prtPreviewTok;
+    prtImgEl.style.display = 'none';
+    prtShotMsg.style.display = '';
+    prtShotMsg.textContent = '正在生成预览…';
+    syncAllPagesFromRecord();
+    var preview = Object.assign({}, t, {settings:Object.assign({}, t.settings, {
+      rot:prtDraft.rot, papW:0, papH:0, pdx:0, pdy:0
+    })});
+    function failed(){
+      if(tok === prtPreviewTok) prtShotMsg.textContent = '预览生成失败，请检查底图并重试';
+    }
+    renderPageCanvas(preview, viewPage, 150, !!bg).then(function(r){
+      if(tok !== prtPreviewTok) return;
+      if(r.bgFailed) document.getElementById('prtBgNote').textContent = '底图加载失败，当前仅显示填写内容';
+      prtImgEl.onload = function(){
+        if(tok !== prtPreviewTok) return;
+        prtShotMsg.style.display = 'none';
+        prtImgEl.style.display = '';
+      };
+      prtImgEl.onerror = failed;
+      prtImgEl.src = r.url;
+    }).catch(failed);
+  }
+  function rotatePrtDir(step){
+    if(!prtDraft) return;
+    var seq = ['0', '90cw', '180', '90ccw'];
+    var i = seq.indexOf(prtDraft.rot);
+    if(i < 0) i = 0;
+    prtDraft.rot = seq[(i + step + seq.length) % seq.length];
+    refreshPrtSize();
+    renderPrtPreview();
+  }
+  document.getElementById('prtRotL').addEventListener('click', function(){ rotatePrtDir(-1); });
+  document.getElementById('prtRotR').addEventListener('click', function(){ rotatePrtDir(1); });
   /* ==================== 导出打印 PDF ====================
      用 canvas 按 300dpi 把「底图 + 字段」画成整页，再交给 jsPDF 生成页面尺寸=原件尺寸的 PDF。
      整个流程不经过浏览器打印排版，所以不受「缩放/页边距/纸张」设置影响，颜色也原样保留。
@@ -3283,7 +3385,7 @@
   }
 
   function renderPageCanvas(t, pageIdx, dpi, withBg){
-    return new Promise(function(resolve){
+    return new Promise(function(resolve, reject){
       var PX = dpi / 25.4;
       var st = t.settings || {};
       var isMain = (pageIdx === 0);
@@ -3293,8 +3395,8 @@
       var sheetW = us.w;
       var sheetH = us.h;
       var rot = st.rot || '0';
-      var pageW = (rot === '0') ? sheetW : sheetH;
-      var pageH = (rot === '0') ? sheetH : sheetW;
+      var pageW = swapsAxes(rot) ? sheetH : sheetW;
+      var pageH = swapsAxes(rot) ? sheetW : sheetH;
       /* 纸张：可用「纸张与位置」里的纸型覆盖（对所有页生效） */
       var papW = (st.papW > 0) ? st.papW : pageW;
       var papH = (st.papH > 0) ? st.papH : pageH;
@@ -3309,6 +3411,7 @@
       ctx.save();
       if(pdx || pdy) ctx.translate(pdx * PX, pdy * PX);
       if(rot === '90cw'){ ctx.translate(sheetH * PX, 0); ctx.rotate(Math.PI / 2); }
+      else if(rot === '180'){ ctx.translate(sheetW * PX, sheetH * PX); ctx.rotate(Math.PI); }
       else if(rot === '90ccw'){ ctx.translate(0, sheetW * PX); ctx.rotate(-Math.PI / 2); }
       function drawFields(){
         var fs = isMain ? (t.fields || []) : ((ep && ep.fields) || []);
@@ -3340,12 +3443,12 @@
           }
         });
       }
-      function finish(){
+      function finish(bgFailed){
         ctx.restore();
         /* 只有文字时用 PNG 无损：JPEG 压缩会在笔画边缘留灰晕，看起来就是「字变粗变糊」 */
         var fmt = withBg ? 'JPEG' : 'PNG';
         var url = withBg ? c.toDataURL('image/jpeg', 0.95) : c.toDataURL('image/png');
-        resolve({url: url, w: papW, h: papH, fmt: fmt});
+        resolve({url: url, w: papW, h: papH, fmt: fmt, bgFailed:!!bgFailed});
       }
       var bgUrl = withBg ? (isMain ? t.bg : ep.bg) : '';
       if(!bgUrl){ drawFields(); finish(); return; }
@@ -3357,10 +3460,9 @@
         ctx.scale(bt.s || 1, bt.s || 1);
         ctx.drawImage(img, 0, 0, sheetW * PX, sheetH * PX);
         ctx.restore();
-        drawFields();
-        finish();
+        try{ drawFields(); finish(); }catch(err){ reject(err); }
       };
-      img.onerror = function(){ drawFields(); finish(); };
+      img.onerror = function(){ drawFields(); finish(true); };
       img.src = bgUrl;
     });
   }
@@ -3555,7 +3657,7 @@
         addTemplate(t);
         return {index: templates.length - 1, id: templates[templates.length - 1].id};
       },
-      /* 修改模板名称/底图/页面设置 settings{w,h,offx,offy,rot('0'|'90cw'|'90ccw'),showbg,printbg,papW,papH,pdx,pdy} */
+      /* 修改模板名称/底图/页面设置 settings{w,h,offx,offy,rot('0'|'90cw'|'180'|'90ccw'),showbg,printbg,papW,papH,pdx,pdy} */
       update: function(p){
         var i = needTpl(p && p.tpl);
         var t = begin(p && p.tpl);
@@ -3836,7 +3938,7 @@
             help: '本帮助'
           },
           fieldAuto: "auto: 'words'=将金额来源字段的值转中文大写 | 'figs'=转数字 | 'wordsin'=输入数字自动转大写 | null=普通字段。autoSrc=true 标记「金额来源字段」，必须放在金额字段本身上（如 {name:'金额',autoSrc:true}），不要放在派生字段上；派生字段用 auto 引用来源",
-          coords: 'x/y 为毫米(mm)，y 为文字基线位置；size 为字号(mm)。settings.rot 只影响打印/导出（"0"|"90cw"|"90ccw"），不影响屏幕与坐标'
+          coords: 'x/y 为毫米(mm)，y 为文字基线位置；size 为字号(mm)。settings.rot 只影响打印/导出（"0"|"90cw"|"180"|"90ccw"），不影响屏幕与坐标'
         };
       }
     };
@@ -3893,6 +3995,6 @@
   })();
 })();
 </script>
-<script src="jb-bridge.js?v=2.22.0"></script>
+<script src="jb-bridge.js?v=2.22.1"></script>
 </body>
 </html>

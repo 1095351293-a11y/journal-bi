@@ -262,18 +262,24 @@
       toParent({ type:'jb-draft', unsaved:false, dropped:true, name:nm });
     }catch(e){}
   }
-  /* 人点「保存票据」：把内存里这份模板（含刚建的记录）推一次服务端 */
+  /* 人点「保存票据」：把内存里这份模板（含刚建的记录）推一次服务端。
+     注意 TPLAgent.exec 返回的是 [{i,op,ok,result|error}] 包装，真值在 .result 里 */
   function saveNow(){
     if(!window.TPLAgent){ toParent({ type:'jb-saved', ok:false, error:'编辑器还没就绪（TPLAgent 未加载）' }); return; }
     var name = draft.name || '';
     var err = '';
     try{
       var r = window.TPLAgent.exec([{ op:'save' }]);
-      if(!r || !r[0] || r[0].ok === false) err = (r && r[0] && r[0].error) || '编辑器拒绝保存';
-      if(r && r[0] && r[0].name) name = r[0].name;
+      var one = (r && r[0]) || {};
+      if(!one.ok) err = one.error || '编辑器拒绝保存';
+      var rr = one.result || {};
+      if(rr.name) name = rr.name;
     }catch(e){ err = String(e && e.message || e); }
     var t = null;
-    try{ var g = window.TPLAgent.exec([{ op:'get' }]); t = g && g[0]; }catch(e){}
+    try{
+      var g = window.TPLAgent.exec([{ op:'get' }]);
+      t = (g && g[0] && g[0].ok && g[0].result) || null;
+    }catch(e){}
     holdSync = false;
     draft.idx = -1; draft.name = ''; draft.tplId = '';
     markDirty(false);
@@ -282,7 +288,8 @@
       Object.keys(heldIds).forEach(function(id){
         if(t && id === t.id) return;
         var o = window.TPLAgent.exec([{ op:'get', tpl:id }]);
-        if(o && o[0] && o[0].id) pending[o[0].id] = o[0];
+        var ot = (o && o[0] && o[0].ok && o[0].result) || null;
+        if(ot && ot.id) pending[ot.id] = ot;
       });
     }catch(e){}
     heldIds = {};
@@ -331,7 +338,10 @@
         toParent({ type:'jb-error', message:'新建记录失败：' + (one.error || '未知原因') });
         return;
       }
-      draft.idx = one.index; draft.name = one.name; draft.tplId = tpl || (cur0 && cur0.tplId) || '';
+      var nr = one.result || {};
+      draft.idx = (typeof nr.index === 'number' && nr.index >= 0) ? nr.index : -1;
+      draft.name = String(nr.name || nm || '');
+      draft.tplId = tpl || (cur0 && cur0.tplId) || '';
       markDirty(true);
       toParent({ type:'jb-draft', unsaved:true, idx:draft.idx, name:draft.name });
       state();                                       /* 让外层「当前票据」立刻显示新记录名 */

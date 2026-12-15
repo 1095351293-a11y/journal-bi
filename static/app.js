@@ -6385,7 +6385,7 @@ function pQueueSave(now){
 
 function pPageSize(t){
   const st = t.settings, rot = st.rot;
-  return rot === '0' ? {pw:st.w, ph:st.h} : {pw:st.h, ph:st.w};
+  return rot === '0' || rot === '180' ? {pw:st.w, ph:st.h} : {pw:st.h, ph:st.w};
 }
 
 /* ---- 画布 ---- */
@@ -6400,6 +6400,7 @@ function pPaintStage(){
   sheet.style.width = st.w + 'mm';
   sheet.style.height = st.h + 'mm';
   sheet.style.transform = rot === '0' ? 'none'
+    : rot === '180' ? `translate(${st.w}mm,${st.h}mm) rotate(180deg)`
     : rot === '90cw' ? `translate(${st.h}mm,0) rotate(90deg)`
     : `translate(0,${st.w}mm) rotate(-90deg)`;
 
@@ -6871,7 +6872,7 @@ async function renderPrint(){
     </aside>
 
     <div class="jbp-main">
-      <iframe id="jbpFrame" class="jbp-frame" src="/print/editor.html?v=2.25.1" title="票据打印编辑器"></iframe>
+      <iframe id="jbpFrame" class="jbp-frame" src="/print/editor.html?v=2.25.3" title="票据打印编辑器"></iframe>
     </div>
   </div>`;
 
@@ -8238,6 +8239,7 @@ async function renderPrintLegacy(){
         <label style="flex:1">进纸
           <select id="printRot" data-geo="rot">
             <option value="90cw">横放·顺时针 90°</option>
+            <option value="180">旋转 180°</option>
             <option value="90ccw">横放·逆时针 90°</option>
             <option value="0">竖放·不旋转</option>
           </select>
@@ -8420,6 +8422,7 @@ function pPxToMm(dxPx, dyPx){  const k = PRINT.scale || 1;
   const rot = PRINT.tpl ? PRINT.tpl.settings.rot : '0';
   const px = dxPx, py = dyPx;
   if(rot === '0') return {dx:px * mmPerPx, dy:py * mmPerPx};
+  if(rot === '180') return {dx:-px * mmPerPx, dy:-py * mmPerPx};
   if(rot === '90cw') return {dx:py * mmPerPx, dy:-px * mmPerPx};
   return {dx:-py * mmPerPx, dy:px * mmPerPx};
 }

@@ -409,7 +409,7 @@ TOOLS = [
             'fields': {'type': 'array', 'description': '[{name,x,y,size,kind?}]，坐标 mm',
                        'items': {'type': 'object'}},
             'settings': {'type': 'object',
-                         'description': '{w,h,offx,offy,rot:"0"|"90cw"|"90ccw",showbg}'}},
+                         'description': '{w,h,offx,offy,rot:"0"|"90cw"|"180"|"90ccw",showbg}'}},
             'required': ['name']}}},
     {'type': 'function', 'function': {
         'name': 'delete_print_template',
