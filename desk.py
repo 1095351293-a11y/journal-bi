@@ -1,4 +1,5 @@
 """工作台接口。所有账务写入使用主应用的连接、事务和写锁。"""
+import base64
 import contextlib
 import io
 import json
@@ -28,14 +29,24 @@ def plan(db,m,cid,export='',selected=''):
         raise ValueError('未安装本机月度资金计划脚本和模板')
     with tempfile.TemporaryDirectory() as folder:
         tmp=Path(folder)
-        with contextlib.closing(sqlite3.connect(tmp/'journal.db')) as snap:
-            db.backup(snap)
+        if export!='catalog':
+            with contextlib.closing(sqlite3.connect(tmp/'journal.db')) as snap:
+                db.backup(snap)
         r=subprocess.run([sys.executable,'-B','-X','utf8',str(BASE/'desk_plan.py'),folder,
                           str(scripts),m,str(cid),export,selected],capture_output=True,encoding='utf8',timeout=120)
         if r.returncode:
             raise ValueError('制表失败，'+r.stderr.strip().splitlines()[-1][:200])
         data=json.loads((tmp/'result.json').read_text(encoding='utf8'))
-        if not export:
+        if not export or export=='catalog':
+            return data
+        if export=='generate':
+            ready=[co for co in data['companies'] if co.get('workbook')]
+            if len(ready)>1:
+                buf=io.BytesIO()
+                with zipfile.ZipFile(buf,'w',zipfile.ZIP_DEFLATED) as archive:
+                    for co in ready:
+                        archive.writestr(f"{co['name']}_{m}月度资金计划表.xlsx",base64.b64decode(co['workbook']))
+                data['archive']=base64.b64encode(buf.getvalue()).decode('ascii')
             return data
         files=list(tmp.glob('*/完成/*.xlsx'))
         if len(files)!=len(data['companies']):
@@ -132,7 +143,17 @@ def register(api):
             m=d.get('month','')
             cid=int(d.get('company') or 0)
             aid=int(d.get('account') or 0)
+            if action=='plan-options':
+                options=[dict(x) for x in db.execute('select id,name from companies order by id') if x['id'] in PLAN_COMPANIES]
+                data=dict(companies=options,current=date.today().strftime('%Y-%m'))
+                if d.get('codes'):
+                    data.update(plan(db,data['current'],0,'catalog'))
+                return data
             if action=='plan':
+                if post and d.get('generate'):
+                    if not d.get('companies'):
+                        raise ValueError('请勾选出表公司')
+                    return plan(db,m,0,'generate',d['companies'])
                 export=d.get('export','')
                 if export not in ('','plan','actual'):
                     raise ValueError('未知报表')

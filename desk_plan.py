@@ -1,5 +1,7 @@
 """隔离调用本机月度制表流程，不覆盖完成表。"""
 import json
+import base64
+from datetime import date
 import sqlite3
 import sys
 import re
@@ -47,6 +49,18 @@ def generate(tmp, scripts, month, company, export, selected=''):
     sys.path.insert(0,str(scripts))
     import pipeline as p
     c=p.C
+    labels=p.row_labels()
+    category_options=[dict(id=k,name=labels.get(k,''),direction='in' if k in c.IN_ROWS else 'out')
+                      for k in sorted(c.IN_ROWS|c.OUT_ROWS) if k not in c.FORMULAS]
+    if export=='catalog':
+        (tmp/'result.json').write_text(json.dumps(dict(codes=category_options)),encoding='utf8')
+        return
+    # 生成按钮一次性返回预览和已校验的文件，下载时不再读取变化中的账本。
+    manual=export=='generate'
+    historical=month<date.today().strftime('%Y-%m')
+    mode='actual' if historical else 'plan'
+    if manual or export:
+        export=mode
     c.BASE=str(tmp)
     c.DB=(tmp/'journal.db').as_posix()
     db=sqlite3.connect(c.DB)
@@ -69,23 +83,28 @@ def generate(tmp, scripts, month, company, export, selected=''):
             key='rules_in' if r['direction']=='in' else 'rules_out'
             c.COMPANIES[r['company_id']][key].insert(0,(re.escape(r['keyword']),int(r['code'])))
     pm=p.prev_month(month)
-    agg,pend,spec,bal,gaps,detail=p.load(ids,pm)
-    labels=p.row_labels()
-    result=dict(month=month,previous=pm,rates=c.RATE,companies=[],excluded=[name for i,name in companies.items() if i in scope and i not in ids and not company],
-                codes=[dict(id=k,name=labels.get(k,''),direction='in' if k in c.IN_ROWS else 'out')
-                       for k in sorted(c.IN_ROWS|c.OUT_ROWS) if k not in c.FORMULAS])
+    if historical:
+        # 临时代付等仅在预测时剔除，历史月份保留已入账的真实收支。
+        c.EXCL_DEC={}
+    agg,pend,spec,bal,_,detail=p.load(ids,pm)
+    if historical:
+        pending={r[0] for r in db.execute('select id from entries where pending=1 and date>=?',(pm,))}
+        detail=[x for x in detail if x[4] not in pending]
+        pend={}
+    result=dict(month=month,previous=pm,mode=mode,rates=c.RATE,companies=[],codes=category_options,
+                excluded=[name for i,name in companies.items() if i in scope and i not in ids and not company and not selected])
     for i in ids:
         cfg=c.COMPANIES[i]
-        budget={int(k):v/100 for k,v in db.execute('select code,amount from desk_budget where company_id=? and month=?',(i,month))}
+        budget={} if historical else {int(k):v/100 for k,v in db.execute('select code,amount from desk_budget where company_id=? and month=?',(i,month))}
         codes={k for cid,m,k in set(agg)|set(pend) if cid==i and m in (month,pm)}|set(budget)
-        if i in c.DEMAND_FUNDED:
+        if not historical and i in c.DEMAND_FUNDED:
             codes.add(22)
         for k in codes:
             agg.setdefault((i,month,k),0)
-        suggested={k:p.plan_value(agg,pend,spec,i,k,month) for k in codes}
+        suggested={k:round(agg[i,month,k],2) if historical else p.plan_value(agg,pend,spec,i,k,month) for k in codes}
         plan={**suggested,**budget}
         gap=None
-        if i in c.DEMAND_FUNDED:
+        if not historical and i in c.DEMAND_FUNDED:
             gap=round(agg.get((i,pm,22),0)-sum(agg.get((i,pm,k),0) for k in c.OUT_ROWS if k!=139),2)
             need=gap+sum(plan.get(k,0) for k in c.OUT_ROWS if k!=139)
             suggested[22]=round(max(agg[i,month,22]+pend.get((i,month,22),0),need),2)
@@ -102,18 +121,24 @@ def generate(tmp, scripts, month, company, export, selected=''):
         # 预览与工作簿共用模板公式，受限资金第 139 行不计作本期流出。
         preview={'D'+str(k):v for k,v in plan.items()}
         preview['D8']=bal(i,p.month_end(pm))
+        preview['D136']=0
+        if historical:
+            net=sum(plan.get(k,0) for k in c.IN_ROWS)-sum(plan.get(k,0) for k in c.OUT_ROWS)
+            preview['D136']=round(bal(i,p.month_end(month))-preview['D8']-net,2)
         for _ in range(6):
             for k,formula in c.FORMULAS.items():
                 preview['D'+str(k)]=p._ev(formula,preview)
         result['companies'].append(dict(id=i,name=cfg['name'],currency=cfg['cur'],items=items,
             rows=[x for x in rows if x['date'][:7]==month],audit=rows,gap=gap,
             profile=profile.read_text(encoding='utf-8-sig') if profile.is_file() else '',
-            preview={k:preview['D'+str(k)] for k in (60,98,135,137,138,140)},
+            preview={k:preview['D'+str(k)] for k in (60,98,135,136,137,138,140)},
             previousGaps=[dict(id=x[4],date=x[3],text=x[5]) for x in detail
                           if x[0]==i and x[3][:7]==pm and x[12]=='未命中'],
             opening=bal(i,p.month_end(pm)),closing=bal(i,p.month_end(month))))
         if export:
-            if any(x[0]==i and x[1][:7] in (month,pm) for x in gaps):
+            if any(x['kind']=='未命中' for x in rows):
+                if manual:
+                    continue
                 raise ValueError('本月或上月有未分类流水，请补充规则后再出表')
             patch={month:{str(k):v for k,v in plan.items()}}
             if 22 in plan:
@@ -127,7 +152,7 @@ def generate(tmp, scripts, month, company, export, selected=''):
                 raise ValueError('模板勾稽检查未通过')
             if export=='plan' and any(abs(vals.get('D'+str(k),0)-v)>.005 for k,v in plan.items()):
                 raise ValueError('导出金额与核定计划不符')
-            if export=='plan' and any(abs(vals.get(k,0)-v)>.005 for k,v in preview.items()):
+            if any(abs(vals.get(k,0)-v)>.005 for k,v in preview.items()):
                 raise ValueError('计划预览与模板公式不一致')
             if abs(vals.get('D140',0)-vals.get('D138',0)+vals.get('D139',0))>.005:
                 raise ValueError('可用资金勾稽未通过')
@@ -135,6 +160,8 @@ def generate(tmp, scripts, month, company, export, selected=''):
                 raise ValueError('导出上月期末与账本不符')
             if export=='actual' and abs(vals.get('D138',0)-bal(i,p.month_end(month)))>.005:
                 raise ValueError('导出期末与账本不符')
+            if manual:
+                result['companies'][-1]['workbook']=base64.b64encode(Path(path).read_bytes()).decode('ascii')
     (tmp/'result.json').write_text(json.dumps(result,ensure_ascii=False),encoding='utf8')
 
 

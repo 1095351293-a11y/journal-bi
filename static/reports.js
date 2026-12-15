@@ -11,8 +11,14 @@ const Reports={
   async show(v){
     this.month=this.pages[v+'.'+S.company]||S.today.slice(0,7);
     const dated=['bank','check','plan'].includes(v),seq=this.seq=(this.seq||0)+1;
-    $('#content').innerHTML=`<div class="rhead"><div><span>${v==='plan'?'按公司独立出表':esc(compById(S.company)?.name||'全部公司')}</span><h2>${TITLES[v]}</h2></div><div class="dbar">${dated?`<input type="month" class="inp" id="deskMonth" value="${this.month}">`:''}${Desk.btn('刷新','r.refresh')}</div></div><div id="reportBody" class="report">正在读取…</div>`;
-    if(dated)$('#deskMonth').onchange=e=>{if(e.target.value){this.pages[v+'.'+S.company]=e.target.value;this.show(v);Assist.scope()}};
+    $('#content').innerHTML=`<div class="rhead"><div><span>${v==='plan'?'按公司独立出表':esc(compById(S.company)?.name||'全部公司')}</span><h2>${TITLES[v]}</h2></div><div class="dbar">${v==='plan'?'<label for="deskMonth">制表月份</label>':''}${dated?`<input type="month" class="inp" id="deskMonth" value="${this.month}">`:''}${v==='plan'?'':Desk.btn('刷新','r.refresh')}</div></div><div id="reportBody" class="report">正在读取…</div>`;
+    if(dated)$('#deskMonth').onchange=e=>{
+      const m=e.target.value;
+      if(v==='plan'){
+        this.month=this.pages[v+'.'+S.company]=m;
+        Monthly.update();
+      }else if(m){this.pages[v+'.'+S.company]=m;this.show(v);Assist.scope()}
+    };
     try{
       const html=await this[v]();
       if(seq===this.seq&&this.area&&S.view===v){
@@ -166,7 +172,7 @@ const Reports={
     const dlg=Desk.box(c.name+' · '+this.month+' 核定预算',`<select class="inp">${this.codes(k)}</select><input type="number" class="inp" placeholder="留空恢复建议" value="${c.items.find(x=>x.code==k)?.plan??''}"><button class="btn primary">保存</button>`);
     $('select',dlg).onchange=e=>{$('input',dlg).value=c.items.find(x=>x.code==e.target.value)?.plan??''};
     $('.primary',dlg).onclick=async()=>{
-      try{await jpost('/api/desk/budget',{company:+id,month:this.month,code:$('select',dlg).value,amount:$('input',dlg).value});dlg.close();this.refresh()}catch(e){alert(e.message)}
+      try{await jpost('/api/desk/budget',{company:+id,month:this.month,code:$('select',dlg).value,amount:$('input',dlg).value});dlg.close();jfFlash('预算已保存，请重新生成计划表');this.refresh()}catch(e){alert(e.message)}
     };
   },
   codes(k){return (this.plans?.codes||[]).map(x=>`<option data-dir="${x.direction}" value="${x.id}" ${x.id==k?'selected':''}>${x.id} · ${x.direction==='in'?'收':'支'} ${esc(x.name)}</option>`).join('')},
@@ -178,7 +184,7 @@ const Reports={
   async remove(id){if(confirm('移除这条规则？')){await jpost('/api/desk/remove-rule',{id});this.refresh()}},
   async rule(key){
     const [cid,id]=key.split('.');if(!+cid)throw Error('请先在侧栏选择单家公司');
-    if(!this.plans)this.plans=await api('/api/desk/plan?month='+this.month+'&company=0').catch(()=>({codes:[]}));
+    if(S.view==='rules'||!this.plans?.codes)this.plans=await api('/api/desk/plan-options?codes=1');
     const dlg=Desk.box('关键词规则 · '+compById(+cid).name,`<form class="dform">
     <label>摘要或单位包含<input required name="keyword" class="inp"></label>
     <label>方向<select name="direction" class="inp"><option value="out">支出</option><option value="in">收入</option></select></label>
@@ -198,7 +204,7 @@ const Reports={
     }
     (dir.onchange=()=>{for(const o of code.options)o.hidden=!!o.value&&o.dataset.dir!==dir.value;if(code.selectedOptions[0]?.hidden)code.value=''})();
     form.onsubmit=async e=>{
-      e.preventDefault();try{await jpost('/api/desk/rule',{...Object.fromEntries(new FormData(form)),company:+cid,id});dlg.close();this.refresh()}catch(err){alert(err.message)}
+      e.preventDefault();try{await jpost('/api/desk/rule',{...Object.fromEntries(new FormData(form)),company:+cid,id});dlg.close();if(S.view==='plan')jfFlash('规则已保存，请重新生成计划表');this.refresh()}catch(err){alert(err.message)}
     };
   },
   tasks(){return Assist.tasks()},
