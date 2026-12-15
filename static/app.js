@@ -285,6 +285,7 @@ function switchView(v, opt){
     JBP.unsaved = false; JBP.draftName = '';
   }
   Desk.depart(v);
+  if(S.view!==v)window.scrollTo(0,0);
   S.view = v;
   $$('#nav .nav-btn').forEach(b=>b.classList.toggle('active', b.dataset.view===v));
   $('#viewTitle').textContent = TITLES[v]||v;
@@ -695,6 +696,7 @@ function bindStatic(){
   $('#companySelect').addEventListener('change', e=>{
     const v = e.target.value;
     const all = (v === 'all');
+    Desk.depart(S.view);
     S.company = all ? 'all' : (Number(v)||null);
     jrPickOpen = false;
     // 切到具体公司且当前账户不属于它 → 清空，账户在 renderJournal 里按
@@ -3423,6 +3425,7 @@ function renderSettings(){
     <div class="row mt">
       <button class="btn primary" data-action="master-export">📤 导出（Excel / 网页版）</button>
       <a class="btn" href="/api/backup">📦 备份（下载 zip）</a>
+      ${Desk.btn('每日备份与校验','r.backups')}
       <button class="btn" data-action="restore-pick">♻️ 恢复备份</button>
       <input type="file" id="restoreFile" accept=".zip" style="display:none">
     </div>

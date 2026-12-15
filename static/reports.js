@@ -11,17 +11,22 @@ const Reports={
   async show(v){
     this.month=this.pages[v+'.'+S.company]||S.today.slice(0,7);
     const dated=['bank','check','plan'].includes(v),seq=this.seq=(this.seq||0)+1;
-    $('#content').innerHTML=`<div class="rhead"><div><span>${esc(compById(S.company)?.name||'全部公司')}</span><h2>${TITLES[v]}</h2></div><div class="dbar">${dated?`<input type="month" class="inp" id="deskMonth" value="${this.month}">`:''}${Desk.btn('刷新','r.refresh')}</div></div><div id="reportBody" class="report">正在读取…</div>`;
+    $('#content').innerHTML=`<div class="rhead"><div><span>${v==='plan'?'按公司独立出表':esc(compById(S.company)?.name||'全部公司')}</span><h2>${TITLES[v]}</h2></div><div class="dbar">${dated?`<input type="month" class="inp" id="deskMonth" value="${this.month}">`:''}${Desk.btn('刷新','r.refresh')}</div></div><div id="reportBody" class="report">正在读取…</div>`;
     if(dated)$('#deskMonth').onchange=e=>{if(e.target.value){this.pages[v+'.'+S.company]=e.target.value;this.show(v);Assist.scope()}};
     try{
       const html=await this[v]();
-      if(seq===this.seq&&this.area&&S.view===v)this.area.innerHTML=html;
+      if(seq===this.seq&&this.area&&S.view===v){
+        this.area.innerHTML=html;
+        if(v==='bank')Bank.mount();
+        if(v==='plan')Monthly.mount();
+      }
     }catch(e){if(this.area&&seq===this.seq)this.area.textContent=e.message}
   },
   refresh(){return this.show(S.view)},
   async entry(id){const d=await api('/api/agent/entry/'+id);return d},
   peek(id,b){b.closest('dialog')?.close();return agentPeekEntry(+id)},
-  bank(){
+  bank(){return Bank.page()},
+  bankLegacy(){
     const accs=S.accounts.filter(a=>(!this.company||a.company_id===this.company)&&a.kind!=='cash');
     const picked=this.bankPick?.[S.company]||S.jr.accId;
     this.recon=this.matches?.get(picked+'.'+this.month);
@@ -29,11 +34,12 @@ const Reports={
     return `<div class="panel"><h3>核对银行流水</h3><div class="dbar">
       <select class="inp" id="bankAid">${accOptionsByCo(accs,picked)}</select>
       <select class="inp" id="bankSign"><option value="auto">识别收支列或标志</option><option value="signed">单金额列 · 正收负支</option><option value="out">单金额列 · 全部支出</option><option value="in">单金额列 · 全部收入</option></select>
-      ${Assist.attachment?'已引用助手附件，可重新选文件':''}<input type="file" id="bankFile" accept=".xlsx,.xls,.csv,.tsv,.xml,.html,.htm">
-      ${Desk.btn('开始对账','r.compare','',true)}</div><p>核对所选月份的已入账记录。跨日、组合、同额多笔需要复核。请确认账户、币种、月份与文件一致。</p></div>
+      ${Assist.attachment?'已引用助手附件，可重新选文件':''}<input type="file" id="bankFile" accept=".xlsx,.xls,.csv,.tsv,.xml,.html,.htm,.pdf,application/pdf">
+      ${Desk.btn('开始对账','r.compare','',true)}</div><p>支持 Excel、CSV、网银表格和带文字层的 PDF 对账单。扫描件请先做文字识别，加密文件请先解密。</p><p>核对所选月份的已入账记录。跨日、组合、同额多笔需要复核。请确认账户、币种、月份与文件一致。</p></div>
       <section id="bankResult">${reuse?this.bankResult():''}</section>`;
   },
-  changeAccount(){
+  changeAccount(){return Bank.select()},
+  changeAccountLegacy(){
     const aid=+$('#bankAid').value;
     (this.bankPick??={})[S.company]=aid;
     this.recon=this.matches?.get(aid+'.'+this.month);
@@ -42,6 +48,9 @@ const Reports={
   async compare(){
     const f=$('#bankFile').files[0],fid=f?'':Assist.attachment;if(!f&&!fid)throw Error('请选择银行流水文件');
     const aid=+$('#bankAid').value,month=this.month,sign=$('#bankSign').value;
+    if(!aid)throw Error('请先选择银行账户');
+    this.matches?.delete(aid+'.'+month);
+    this.changeAccount();
     return Assist.run('银行对账 · '+accById(aid).name+' '+month,async job=>{
       const form=new FormData();
       for(const [k,v] of Object.entries({...(fid?{fid}:{file:f}),account:aid,month,sign}))form.append(k,v);
@@ -60,9 +69,12 @@ const Reports={
   },
   bankResult(){
     const {result:r,aid,month}=this.recon,b=Desk.btn,a=accById(aid);
-    const cell=(xs,book)=>xs.map(x=>`<div>${book?b('#'+x.id,'r.peek',x.id):'第 '+x.id+' 行'} ${esc(x.date)} ${esc(x.party)} ${esc(x.description)} <strong>${this.num(x.value)}</strong></div>`).join('');
+    const records=r.groups.flatMap(g=>g.bank),pdf=records.some(x=>x.source);
+    const total=k=>this.num(records.reduce((n,x)=>n+x[k],0));
+    const cell=(xs,book)=>xs.map(x=>`<div>${book?b('#'+x.id,'r.peek',x.id):x.source?esc(x.source):'第 '+x.id+' 行'} ${esc(x.date)} ${esc(x.party)} ${esc(x.description)} <strong>${this.num(x.value)}</strong></div>`).join('');
     return `<div class="panel"><h3>${esc(a.name)} · ${month} · ${esc(a.currency)}</h3>
       <div class="kpis">${[['期初',r.opening],['银行净发生',r.banknet],['账本净发生',r.booknet],['净差额',r.banknet-r.booknet],['账本期末',r.closing]].map(([k,v])=>`<span>${k}<b>${this.num(v)}</b></span>`).join('')}</div>
+      ${pdf?`<p>PDF 本月 ${records.length} 笔 · 原单收入 ${total('sourceIn')} · 原单支出 ${total('sourceOut')} · 冲账按原列负数计入，匹配金额按余额变动方向显示。</p>`:''}
       ${r.errors.length?`<details class="red"><summary>${r.errors.length} 行未解析，结果不完整</summary>${r.errors.map(esc).join('<br>')}</details>`:''}
       <p>范围外 ${r.skipped} 行 · 收入为正，支出为负。调节后余额＝网银期末－银行净发生＋账本净发生。</p>
       <div class="dbar"><input id="statementEnd" type="number" step="0.01" class="inp" placeholder="网银期末余额">${b('调节并记录余额','r.adjust')}<b id="adjusted"></b></div>
@@ -84,7 +96,7 @@ const Reports={
     const r=this.recon.result;
     Desk.csv('银行调节表_'+this.recon.month,[[accById(this.recon.aid).name,this.recon.month,accById(this.recon.aid).currency],['账面期末','银行净发生','账本净发生','网银期末','调节后','余差'],
       [r.closing/100,r.banknet/100,r.booknet/100,r.end==null?'':r.end/100,r.adjusted==null?'':r.adjusted/100,r.adjusted==null?'':(r.adjusted-r.closing)/100],
-      ['状态','来源','编号','日期','摘要','对方','发生额'],...r.groups.flatMap(g=>['bank','book'].flatMap(k=>g[k].map(x=>[g.kind,k==='bank'?'银行':'账本',x.id,x.date,x.description,x.party,x.value/100]))),...r.errors.map(x=>['未解析',x])]);
+      ['状态','来源','编号','日期','摘要','对方','发生额'],...r.groups.flatMap(g=>['bank','book'].flatMap(k=>g[k].map(x=>[g.kind,k==='bank'?'银行':'账本',x.source||x.id,x.date,x.description,x.party,x.value/100]))),...r.errors.map(x=>['未解析',x])]);
   },
   async supply(){
     const {aid,month,result}=this.recon;
@@ -115,7 +127,8 @@ const Reports={
     if(!confirm((k==='1'?'保护该公司截至 '+this.month+' 的已入账流水，修改前需解除保护。':'解除该月保护？其他月份的保护仍有效。')))return;
     await jpost('/api/desk/lock',{month:this.month,company:this.company,on:k==='1'});await this.refresh();
   },
-  async plan(){
+  plan(){return Monthly.page()},
+  async planLegacy(){
     const scope=this.scope,data=await api('/api/desk/plan?'+scope);
     if(scope!==this.scope||S.view!=='plan')return '';
     this.plans=data;
@@ -180,6 +193,9 @@ const Reports={
       for(const [k,v] of Object.entries({...x,account:x.account_id,tag:x.tag_id}))if(form.elements[k])form.elements[k].value=v||'';
     }
     const dir=form.elements.direction,code=form.elements.code;
+    if(!this.plans.companies?.some(c=>c.id===+cid)){
+      code.parentElement.hidden=true;code.disabled=true;
+    }
     (dir.onchange=()=>{for(const o of code.options)o.hidden=!!o.value&&o.dataset.dir!==dir.value;if(code.selectedOptions[0]?.hidden)code.value=''})();
     form.onsubmit=async e=>{
       e.preventDefault();try{await jpost('/api/desk/rule',{...Object.fromEntries(new FormData(form)),company:+cid,id});dlg.close();this.refresh()}catch(err){alert(err.message)}

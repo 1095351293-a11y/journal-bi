@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import re
 import sqlite3
 import subprocess
 import sys
@@ -12,13 +13,16 @@ from datetime import date
 from pathlib import Path
 from flask import request, jsonify, send_file, g
 import desk_audit as audit
+from desk_plan import PLAN_COMPANIES
 from desk_bank import cents, ledger, period, read_bank, reconcile
 
 BASE=Path(__file__).resolve().parent
 
 
-def plan(db,m,cid,export=''):
+def plan(db,m,cid,export='',selected=''):
     period(m)
+    if selected and (not re.fullmatch(r'[1-9]\d*(?:,[1-9]\d*)*',selected) or cid):
+        raise ValueError('请核对所选公司')
     scripts=BASE.parent/'.workbuddy/skills/monthly-cashflow-plan/scripts'
     if not (scripts/'pipeline.py').exists():
         raise ValueError('未安装本机月度资金计划脚本和模板')
@@ -27,7 +31,7 @@ def plan(db,m,cid,export=''):
         with contextlib.closing(sqlite3.connect(tmp/'journal.db')) as snap:
             db.backup(snap)
         r=subprocess.run([sys.executable,'-B','-X','utf8',str(BASE/'desk_plan.py'),folder,
-                          str(scripts),m,str(cid),export],capture_output=True,encoding='utf8',timeout=120)
+                          str(scripts),m,str(cid),export,selected],capture_output=True,encoding='utf8',timeout=120)
         if r.returncode:
             raise ValueError('制表失败，'+r.stderr.strip().splitlines()[-1][:200])
         data=json.loads((tmp/'result.json').read_text(encoding='utf8'))
@@ -132,31 +136,51 @@ def register(api):
                 export=d.get('export','')
                 if export not in ('','plan','actual'):
                     raise ValueError('未知报表')
-                return plan(db,m,cid,export)
+                return plan(db,m,cid,export,d.get('companies',''))
             if action=='checks':
                 return checks(db,m,cid)
+            if action=='book':
+                account=db.execute('select * from accounts where id=?',(aid,)).fetchone()
+                if not account:
+                    raise ValueError('请选择账户')
+                return ledger(db,account,m)
             if action=='bank' and post:
                 acc=db.execute('select * from accounts where id=?',(aid,)).fetchone()
                 if not acc:
                     raise ValueError('请选择银行账户')
+                def identify(number,currency):
+                    nonlocal acc
+                    key=re.sub(r'\D','',number)
+                    matches=[x for x in db.execute("select * from accounts where kind!='cash'")
+                             if key and re.sub(r'\D','',x['account_no'] or '')==key
+                             and (not currency or currency==x['currency'])]
+                    if len(matches)==1:
+                        if cid and matches[0]['company_id']!=cid:
+                            raise ValueError('本方账号属于其他公司，请切换公司或选择全部公司再上传')
+                        acc=matches[0]
+                    return acc
+                detect=identify if d.get('detect')=='1' else None
                 f=request.files.get('file')
                 if d.get('fid'):
                     from agent_files import load_meta
                     meta=load_meta(d['fid'])
-                    if not meta or meta['ext'] not in ('xlsx','xls','csv','tsv','html','htm','xml'):
+                    if not meta or meta['ext'] not in ('xlsx','xls','csv','tsv','html','htm','xml','pdf'):
                         raise ValueError('助手附件不可用')
-                    rows,errors=read_bank(Path(meta['path']),acc,m,d.get('sign'))
+                    rows,errors=read_bank(Path(meta['path']),acc,m,d.get('sign'),detect)
                 elif f:
                     ext=Path(f.filename).suffix.lower()
-                    if ext not in ('.csv','.tsv','.xlsx','.xls','.xml','.html','.htm'):
-                        raise ValueError('请选择网银表格')
+                    if ext not in ('.csv','.tsv','.xlsx','.xls','.xml','.html','.htm','.pdf'):
+                        raise ValueError('请选择网银表格或文本 PDF')
                     with tempfile.TemporaryDirectory() as tmp:
                         path=Path(tmp)/('bank'+ext)
                         f.save(path)
-                        rows,errors=read_bank(path,acc,m,d.get('sign'))
+                        rows,errors=read_bank(path,acc,m,d.get('sign'),detect)
                 else:
                     rows,errors=d['rows'],d.get('errors',[])
-                return reconcile(db,acc,m,rows,errors)
+                months=sorted({r['date'][:7] for r in rows})
+                if detect and months and m not in months:
+                    m=months[-1]
+                return dict(reconcile(db,acc,m,rows,errors),account=acc['id'],month=m,months=months)
             if action=='rules':
                 return dict(items=[dict(r) for r in db.execute('select * from desk_rule order by id desc')])
             if action=='jobs':
@@ -219,6 +243,8 @@ def register(api):
                     if not cid:
                         raise ValueError('请选择公司')
                     if code:
+                        if cid not in PLAN_COMPANIES:
+                            raise ValueError('该公司不在月度资金计划范围内')
                         incoming={*range(11,26),*range(62,79),*range(100,116)}-{21,71}
                         outgoing={*range(29,59),*range(80,97),*range(117,134),139}-{39,44,49,80,91}
                         code=str(int(code))

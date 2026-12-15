@@ -6,16 +6,18 @@
 <title>日记账 BI 系统</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css?v=2.27.5">
-<link rel="stylesheet" href="desk.css?v=3.0.0">
+<link rel="stylesheet" href="desk.css?v=3.1.0">
 </head>
 <body>
 <div id="app">
   <aside id="sidebar">
     <div class="logo">📒 日记账<span class="logo-sub">BI 系统</span></div>
     <div class="company-wrap">
-      <label class="side-label">当前公司</label>
+      <label class="side-label" for="companySearch">当前公司</label>
       <div class="company-row">
-        <select id="companySelect" class="inp"></select>
+        <select id="companySelect" class="inp" hidden></select>
+        <input id="companySearch" class="inp" role="combobox" aria-autocomplete="list" aria-controls="companyOptions" aria-expanded="false" autocomplete="off" placeholder="搜索公司">
+        <div id="companyOptions" role="listbox" hidden></div>
         <button class="btn sm primary company-add" data-action="comp-add" title="新建公司">＋</button>
       </div>
     </div>
@@ -101,12 +103,14 @@
   </div>
 </aside>
 
-<script src="desk.js?v=3.0.0"></script>
-<script src="ledger.js?v=3.0.0"></script>
-<script src="reports.js?v=3.0.0"></script>
-<script src="assistant.js?v=3.0.0"></script>
+<script src="desk.js?v=3.1.0"></script>
+<script src="ledger.js?v=3.1.0"></script>
+<script src="bank.js?v=3.1.0"></script>
+<script src="monthly.js?v=3.1.0"></script>
+<script src="reports.js?v=3.1.0"></script>
+<script src="assistant.js?v=3.1.0"></script>
 <script src="ticket.js?v=3.0.0"></script>
-<script src="app.js?v=3.0.0"></script>
+<script src="app.js?v=3.1.0"></script>
 <script>
 /* 深链接：#agent 直接打开助手（方便收藏 / 排查问题） */
 if(/[#&]agent/.test(location.hash)){

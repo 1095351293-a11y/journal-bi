@@ -1,4 +1,5 @@
 Flask>=3.0
 openpyxl>=3.1
+PyMuPDF>=1.24.3
 # 可选：只导入 .xls 格式的盘点表时才需要
 # xlrd>=2.0

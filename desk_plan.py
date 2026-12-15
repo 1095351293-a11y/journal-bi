@@ -6,7 +6,11 @@ import re
 from pathlib import Path
 
 
-def generate(tmp, scripts, month, company, export):
+# BI 资金计划仅覆盖这四家公司。日记账、银行对账仍使用完整公司列表。
+PLAN_COMPANIES = frozenset({2, 10, 11, 12})
+
+
+def generate(tmp, scripts, month, company, export, selected=''):
     sys.path.insert(0,str(scripts))
     import pipeline as p
     c=p.C
@@ -17,9 +21,16 @@ def generate(tmp, scripts, month, company, export):
     c.RATE.update(dict(db.execute('select currency,rate from rates')))
     c.MOP_TO_CNY=round(1/c.RATE['CNY'],4)
     companies=dict(db.execute('select id,name from companies'))
-    ids=[k for k,v in c.COMPANIES.items() if companies.get(k)==v['name'] and (not company or company==k)]
+    scope=PLAN_COMPANIES
+    ids=[k for k,v in c.COMPANIES.items()
+         if k in scope and companies.get(k)==v['name'] and (not company or company==k)]
+    if selected:
+        wanted={int(n) for n in selected.split(',')}
+        if not wanted.issubset(ids):
+            raise ValueError('所选公司不在月度资金计划范围内或缺少模板')
+        ids=[i for i in ids if i in wanted]
     if not ids:
-        raise ValueError('当前公司没有对应资金计划模板')
+        raise ValueError('当前公司不在月度资金计划范围内或缺少模板')
     for r in db.execute("select * from desk_rule where code!='' order by id"):
         if r['company_id'] in ids:
             key='rules_in' if r['direction']=='in' else 'rules_out'
@@ -27,7 +38,7 @@ def generate(tmp, scripts, month, company, export):
     pm=p.prev_month(month)
     agg,pend,spec,bal,gaps,detail=p.load(ids,pm)
     labels=p.row_labels()
-    result=dict(rates=c.RATE,companies=[],excluded=[name for i,name in companies.items() if i not in ids and not company],
+    result=dict(month=month,previous=pm,rates=c.RATE,companies=[],excluded=[name for i,name in companies.items() if i in scope and i not in ids and not company],
                 codes=[dict(id=k,name=labels.get(k,''),direction='in' if k in c.IN_ROWS else 'out')
                        for k in sorted(c.IN_ROWS|c.OUT_ROWS) if k not in c.FORMULAS])
     for i in ids:
@@ -38,15 +49,33 @@ def generate(tmp, scripts, month, company, export):
             codes.add(22)
         for k in codes:
             agg.setdefault((i,month,k),0)
-        plan={k:budget.get(k,p.plan_value(agg,pend,spec,i,k,month)) for k in codes}
-        if i in c.DEMAND_FUNDED and 22 not in budget:
-            gap=agg.get((i,pm,22),0)-sum(agg.get((i,pm,k),0) for k in c.OUT_ROWS)
-            plan[22]=round(max(plan[22],gap+sum(plan.get(k,0) for k in c.OUT_ROWS)),2)
+        suggested={k:p.plan_value(agg,pend,spec,i,k,month) for k in codes}
+        plan={**suggested,**budget}
+        gap=None
+        if i in c.DEMAND_FUNDED:
+            gap=round(agg.get((i,pm,22),0)-sum(agg.get((i,pm,k),0) for k in c.OUT_ROWS if k!=139),2)
+            need=gap+sum(plan.get(k,0) for k in c.OUT_ROWS if k!=139)
+            suggested[22]=round(max(agg[i,month,22]+pend.get((i,month,22),0),need),2)
+            plan[22]=budget.get(22,suggested[22])
         items=[dict(code=k,label=labels.get(k,''),income=k in c.IN_ROWS,plan=plan[k],
+                    previous=round(agg.get((i,pm,k),0),2),once=round(spec.get((i,pm,k),0),2),
+                    pending=round(pend.get((i,month,k),0),2),suggested=suggested[k],
+                    base=round(agg.get((i,pm,k),0)-spec.get((i,pm,k),0),2),
                     actual=round(agg[i,month,k],2),manual=k in budget) for k in sorted(codes)]
         rows=[dict(id=x[4],date=x[3],text=x[5],party=x[6],value=x[7],cur=x[2],
-                   converted=x[8],code=x[10],label=x[11],kind=x[12]) for x in detail if x[0]==i and x[3][:7]==month]
-        result['companies'].append(dict(id=i,name=cfg['name'],currency=cfg['cur'],items=items,rows=rows,
+                   converted=x[8],code=x[10],label=x[11],kind=x[12],note=x[13])
+              for x in detail if x[0]==i and x[3][:7] in (month,pm)]
+        profile=scripts.parent/'references'/'companies'/cfg['profile']
+        # 预览与工作簿共用模板公式，受限资金第 139 行不计作本期流出。
+        preview={'D'+str(k):v for k,v in plan.items()}
+        preview['D8']=bal(i,p.month_end(pm))
+        for _ in range(6):
+            for k,formula in c.FORMULAS.items():
+                preview['D'+str(k)]=p._ev(formula,preview)
+        result['companies'].append(dict(id=i,name=cfg['name'],currency=cfg['cur'],items=items,
+            rows=[x for x in rows if x['date'][:7]==month],audit=rows,gap=gap,
+            profile=profile.read_text(encoding='utf-8-sig') if profile.is_file() else '',
+            preview={k:preview['D'+str(k)] for k in (60,98,135,137,138,140)},
             previousGaps=[dict(id=x[4],date=x[3],text=x[5]) for x in detail
                           if x[0]==i and x[3][:7]==pm and x[12]=='未命中'],
             opening=bal(i,p.month_end(pm)),closing=bal(i,p.month_end(month))))
@@ -64,6 +93,10 @@ def generate(tmp, scripts, month, company, export):
                 raise ValueError('模板勾稽检查未通过')
             if export=='plan' and any(abs(vals.get('D'+str(k),0)-v)>.005 for k,v in plan.items()):
                 raise ValueError('导出金额与核定计划不符')
+            if export=='plan' and any(abs(vals.get(k,0)-v)>.005 for k,v in preview.items()):
+                raise ValueError('计划预览与模板公式不一致')
+            if abs(vals.get('D140',0)-vals.get('D138',0)+vals.get('D139',0))>.005:
+                raise ValueError('可用资金勾稽未通过')
             if abs(vals.get('E138',0)-bal(i,p.month_end(pm)))>.005:
                 raise ValueError('导出上月期末与账本不符')
             if export=='actual' and abs(vals.get('D138',0)-bal(i,p.month_end(month)))>.005:
@@ -72,4 +105,4 @@ def generate(tmp, scripts, month, company, export):
 
 
 if __name__=='__main__':
-    generate(Path(sys.argv[1]),Path(sys.argv[2]),sys.argv[3],int(sys.argv[4]),sys.argv[5])
+    generate(Path(sys.argv[1]),Path(sys.argv[2]),sys.argv[3],int(sys.argv[4]),sys.argv[5],*sys.argv[6:])

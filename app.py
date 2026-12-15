@@ -897,6 +897,14 @@ def add_entries_batch():
     tpl_default = str(data.get('print_tpl') or '')
     with _write_lock:
         try:
+            if data.get('bank_check') is not None:
+                from desk_bank import check_snapshot
+                db.execute('begin immediate')
+                try:
+                    check_snapshot(db,data['bank_check'],prepared)
+                except (ValueError,KeyError,TypeError) as exc:
+                    db.rollback()
+                    return bad(str(exc),409)
             for f, one_row in prepared:
                 cur = db.execute(
                     'INSERT INTO entries(account_id,date,check_no,description,party,'

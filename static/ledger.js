@@ -66,7 +66,7 @@ const Ledger={
   },
   async undo(batch){
     const key=batch||this.last;
-    if(!key)return switchView('history');
+    if(!key)return jfFlash('当前没有可撤销的快速编辑或批量入账',true);
     if(!confirm('撤销该次流水操作？已发生后续变更的记录会停止撤销。'))return;
     await jpost('/api/desk/undo',{batch:key});this.last=null;await refreshAfterWrite();jfFlash('已撤销');
   },

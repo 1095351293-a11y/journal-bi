@@ -14,12 +14,12 @@ const Assist={
     }else if(['plan','bank','check'].includes(S.view)){
       c.month=Reports.month;c.account=+$('#bankAid')?.value||null;
     }
-    c.company=S.company;return c;
+    c.company=S.view==='plan'&&Monthly.company?.id||S.company;return c;
   },
   scope(){
     const x=this.context(),a=accById(+x.account);
     $('#agentScope').innerHTML=`<div>${esc([compById(x.company)?.name||'全部公司',x.view,a?.name,x.template,x.month,[x.from,x.to].filter(Boolean).join(' 至 '),x.q,x.tag&&'标签 '+x.tag,x.status,x.ids?.length?'选中 '+x.ids.length+' 笔':''].filter(Boolean).join(' · '))}</div>
-    <div class="dbar">${x.ids?.length?Desk.btn('合计与查重','a.sum'):''}${Desk.btn('对账','a.bank') }${Desk.btn('任务','a.jobsBox') }${!location.search.includes('agentWindow')?Desk.btn('独立窗口','a.pop'):''}</div>`;
+    <div class="dbar">${x.ids?.length?Desk.btn('合计与查重','a.sum'):''}${Desk.btn('对账','a.bank') }${!location.search.includes('agentWindow')?Desk.btn('独立窗口','a.pop'):''}</div>`;
   },
   pop(){window.open('/?agentWindow=1#agent','jbAssistant','popup,width=720,height=860')},
   init(){
@@ -36,7 +36,7 @@ const Assist={
     }
     document.addEventListener('change',e=>{if(e.target.id==='bankAid'){Reports.changeAccount();this.scope()}});
     document.addEventListener('input',debounce(e=>{if(e.target.closest('#entryForm'))this.hint()},240));
-    for(const j of Desk.read('jobs',[]))this.jobs.push({...j,status:['执行中','暂停中'].includes(j.status)?'中断，需重新选择文件或范围':j.status});
+    if(Desk.views.tasks)for(const j of Desk.read('jobs',[]))this.jobs.push({...j,status:['执行中','暂停中'].includes(j.status)?'中断，需重新选择文件或范围':j.status});
   },
   async hint(){
     const f=$('#entryForm');if(!f||f.dataset.eid)return;
@@ -77,9 +77,9 @@ const Assist={
     if(!atts.length&&this.context().ids?.length&&/^(合计与查重|请核对选中的流水并合计收支|合计选中流水)$/.test(msg)){
       $('#agentInput').value='';try{await this.sum()}catch(e){alert(e.message)}return true;
     }
-    if(atts.length===1&&/对账|核对银行流水/.test(msg)&&/\.(xlsx?|csv|tsv|xml|html?)$/i.test(atts[0].name||'')){
+    if(atts.length===1&&/对[账帐]|對[賬帳]|核对银行流水/.test(msg)&&/\.(xlsx?|csv|tsv|xml|html?|pdf)$/i.test(atts[0].name||'')){
       this.attachment=atts[0].fid;S.agent.atts=[];agentPaintAtts();this.bank();$('#agentInput').value='';
-      jfFlash('已引用助手附件，请选择账户和月份后开始对账');return true;
+      jfFlash('已接收助手附件，正在自动对账');return true;
     }
     return false;
   },
@@ -147,10 +147,12 @@ const Assist={
     if(j?.key)jpost('/api/agent/task/'+j.key+'/cancel',{}).catch(()=>{});
   },
   end(j,m){
+    if(!Desk.views.tasks)this.jobs=this.jobs.filter(x=>x!==j);
     this.current=null;j.status=j.ctrl.signal.aborted?'已取消':m.error?'失败':'已完成';
     j.progress=100;j.stepName=m.error?m.content.slice(0,100):'查看会话和操作记录核实结果';this.sync();
   },
   sync(){
+    if(!Desk.views.tasks)return;
     Desk.save('jobs',this.jobs.slice(0,30).map(({id,title,status,progress,stepName,view,company,month,account,sid})=>({id,title,status,progress,stepName,view,company,month,account,sid})));
     if(S.view==='tasks'&&Reports.area)Reports.area.innerHTML=this.tasks();
     if($('#jobList'))$('#jobList').innerHTML=this.tasks();

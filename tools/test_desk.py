@@ -6,6 +6,50 @@ import sys
 import tempfile
 
 
+def check_pdf(client, aid):
+    import pymupdf
+
+    def pdf(count=4, closing='20.56', encrypted=False, scan=False):
+        with pymupdf.open() as doc:
+            for n, rows in enumerate([
+                [('Date', 'Details', 'Debit', 'Credit', 'Balance'),
+                 ('2025-12-31', 'Deposit', '-', '3.21', '23.36'),
+                 ('2026-01-01', 'Payment', '2.30', '-', '21.06')],
+                [('2026-01-02', 'Fee', '1.00', '-', '20.06'),
+                 ('2026-01-03', 'Reversal', '-0.50', '-', closing)]
+            ]):
+                page = doc.new_page()
+                if scan:
+                    page.draw_rect((5, 5, 100, 100))
+                    continue
+                if n == 0:
+                    page.insert_text((30, 40), '记录数：'+str(count), fontname='china-s')
+                for y, row in enumerate(rows):
+                    for x, value in enumerate(row):
+                        a, b = 30+x*100, 80+y*25
+                        page.draw_rect((a,b,a+100,b+25))
+                        page.insert_text((a+4,b+16), value, fontsize=10)
+            if encrypted:
+                return doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_AES_256, owner_pw='test', user_pw='test')
+            return doc.tobytes()
+
+    def upload(content):
+        return client.post('/api/desk/bank', data=dict(account=aid,month='2026-01',
+                           file=(io.BytesIO(content),'bank.PDF')))
+
+    response = upload(pdf())
+    assert response.status_code == 200, response.data
+    result = response.json
+    assert result['skipped'] == 1 and result['banknet'] == -280
+    assert result['counts'] == {'已匹配': 1, '仅银行': 1, '冲账待核': 1}
+    reversal = next(x for group in result['groups'] for x in group['bank'] if x['sourceOut'] < 0)
+    assert reversal['value'] == 50 and '第 2 页' in reversal['source']
+    for options, msg in [({'count':3},'记录数'), ({'closing':'20.57'},'逐笔余额'),
+                         ({'encrypted':True},'加密'), ({'scan':True},'文字层')]:
+        response = upload(pdf(**options))
+        assert response.status_code == 400 and msg in response.json['error'], response.data
+
+
 def check(tmp):
     os.environ.update(JOURNAL_DATA_DIR=tmp, JOURNAL_PORT='8766', NO_BROWSER='1')
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -36,6 +80,8 @@ def check(tmp):
     data = dict(account=aid, month=month, file=(io.BytesIO(statement.encode('utf-8-sig')), 'test.csv'))
     assert client.post('/api/desk/bank', data=data).json['counts'] == {'已匹配': 1}
 
+    check_pdf(client, aid)
+
     def items(values):
         return [dict(id=i, value=v, date='2026-01-01', party='') for i, v in enumerate(values)]
 
@@ -43,7 +89,10 @@ def check(tmp):
                                ([1, 1], [1], '疑似重复')]:
         assert match(items(left), items(right))[0]['kind'] == kind
 
-    post('desk/rule', company=company, keyword='测试', direction='in', code='25')
+    grouped = dict(id=10, value=6, date='2026-01-31', parts=[1, 2, 2, 1], party='')
+    assert match(items([2, 1, 1, 2]), [grouped])[0]['kind'] == '明细待核'
+
+    post('desk/rule', company=company, keyword='测试', direction='in', code='')
     state = dict(account=aid, ids=[eid])
     context, card = describe(state, company, '测试')
     assert card['result']['sum_out'] == 2.30 and '命中关键词' in context
@@ -57,11 +106,17 @@ def check(tmp):
     post('desk/lock', **lock, on=False)
     batch = post('desk/batch', ids=[eid], account=aid, patch={'credit': 4.50}, was=2.30)['batch']
     assert describe(state, company)[1]['result']['sum_out'] == 4.50
+    stale = client.post('/api/desk/bank', data=dict(account=aid, month=month,
+                        file=(io.BytesIO(statement.encode('utf-8-sig')), 'test.csv'))).json
     post('desk/undo', batch=batch)
+    check = dict(account=aid, month=month, stamp=stale['stamp'])
+    res = client.post('/api/entries/batch', json=dict(bank_check=check, entries=[
+        dict(account_id=aid, date='2026-01-03', description='补录', debit=1)]))
+    assert res.status_code == 409
     assert describe(state, company)[1]['result']['sum_out'] == 2.30
     name = post('desk/backup')['file']
     assert client.get('/api/desk/verify?file='+name).json['count'] == 2
-    print('PASS: balances, matching, scope, rules, period lock, audit undo, backup')
+    print('PASS: balances, PDF, matching, scope, rules, period lock, audit undo, backup')
 
 
 if __name__ == '__main__':
