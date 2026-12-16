@@ -6,7 +6,7 @@
 <title>日记账 BI 系统</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css?v=2.27.5">
-<link rel="stylesheet" href="desk.css?v=3.5.0">
+<link rel="stylesheet" href="desk.css?v=3.6.0">
 </head>
 <body>
 <div id="app">
@@ -53,7 +53,7 @@
 <datalist id="dlParties"></datalist>
 
 <!-- Agent（右侧抽屉，不遮挡主页面） -->
-<button id="agentFab" class="agent-fab" data-action="agent-toggle" title="Agent（Alt+A）">🤖</button>
+<button id="agentFab" class="agent-fab" data-action="agent-toggle" title="账务助手（Alt+A）" aria-label="打开账务助手"><svg class="ag-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3c.6 6 2.5 8 8 9-5.5 1-7.4 3-8 9-.8-6-2.5-8-8-9 5.5-1 7.2-3 8-9zM19 2v6m-3-3h6"/></svg></button>
 <div id="agentMask" class="agent-mask" data-action="agent-toggle"></div>
 <aside id="agentDock" class="agent-dock" aria-hidden="true">
   <div class="agent-grip" id="agentGrip" title="拖动调整宽度"></div>
@@ -68,36 +68,36 @@
     <div class="agent-cap-body" id="capBody"></div>
   </div>
   <div class="agent-head">
-    <div class="agent-head-l">
-      <button class="btn sm" data-action="agent-side" title="历史对话（新建 / 切换 / 删除）">☰</button>
-      <b>🤖 Agent</b>
-      <span class="muted small" id="agentModelHint"></span>
-    </div>
-    <div class="row" style="gap:6px;flex-wrap:nowrap">
-      <span class="agent-size" id="agentSize" title="面板宽度">
-        <button class="btn sm" data-action="agent-size" data-size="narrow" title="窄（380）">窄</button>
-        <button class="btn sm" data-action="agent-size" data-size="wide" title="宽（560）">宽</button>
-        <button class="btn sm" data-action="agent-size" data-size="full" title="整屏对话，看长回答用；Esc 收起">整屏</button>
-      </span>
-      <button class="btn sm" data-action="agent-capabilities" title="技能与 MCP 工具">🧩</button>
-      <select id="agentModeSel" class="agent-mode-sel" title="AI 访问模式">
-        <option value="ask">逐条确认</option>
-      </select>
-      <button class="btn sm" data-action="agent-settings" title="模型设置">⚙️</button>
-      <button class="btn sm" data-action="agent-new" title="新建对话">＋</button>
-      <button class="btn sm" data-action="agent-close" title="收起（Esc）">✕</button>
-    </div>
+    <button type="button" class="ag-action" data-action="agent-side" aria-label="历史对话" title="历史对话" aria-controls="agentSide" aria-expanded="false"><svg class="ag-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5v5h5M3 10a9 9 0 1 1 1.6 7M12 7v5l3 2"/></svg></button>
+    <b>账务助手</b>
+    <span class="agent-size" id="agentSize" role="group" aria-label="面板宽度">
+      <button type="button" class="ag-action" data-action="agent-size" aria-label="窄栏" title="窄栏" data-size="narrow"><svg class="ag-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v16H3zM15 4v16"/></svg></button>
+      <button type="button" class="ag-action" data-action="agent-size" aria-label="宽栏" title="宽栏" data-size="wide"><svg class="ag-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v16H3zM10 4v16"/></svg></button>
+      <button type="button" class="ag-action" data-action="agent-size" aria-label="整屏对话" title="整屏对话" data-size="full"><svg class="ag-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg></button>
+    </span>
+    <button type="button" class="ag-action" data-action="agent-new" aria-label="新建对话" title="新建对话" ><svg class="ag-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+    <button type="button" class="ag-action" data-action="agent-settings" aria-label="模型设置" title="模型设置" ><svg class="ag-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h5m4 0h9M3 17h9m4 0h5M8 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0m4 10a2 2 0 1 0 4 0 2 2 0 1 0-4 0"/></svg></button>
+    <button type="button" class="ag-action" data-action="agent-close" aria-label="收起助手（Esc）" title="收起助手（Esc）" ><svg class="ag-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l14 14M5 19 19 5"/></svg></button>
   </div>
   <div id="agentScope"></div>
   <div class="agent-chat" id="agentChat"></div>
-  <div class="agent-quick" id="agentQuick"></div>
+  <div class="ag-shortcuts">
+    <details id="agentPrompts">
+      <summary><svg class="ag-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3c.6 6 2.5 8 8 9-5.5 1-7.4 3-8 9-.8-6-2.5-8-8-9 5.5-1 7.2-3 8-9zM19 2v6m-3-3h6"/></svg>常用提问</summary>
+      <div class="agent-quick" id="agentQuick"></div>
+    </details>
+    <span class="muted small" id="agentModelHint"></span>
+  </div>
   <div class="agent-atts" id="agentAtts" style="display:none"></div>
   <div class="agent-slash" id="agentSlash" hidden></div>
   <div class="agent-inputbar">
     <input type="file" id="agentFile" multiple accept=".png,.jpg,.jpeg,.webp,.gif,.bmp,.csv,.tsv,.txt,.md,.json,.xlsx,.xls,.pdf,.docx">
-    <button class="ag-icon-btn" data-action="agent-pick" title="上传图片 / Excel / PDF / CSV（也可直接拖进来，或粘贴截图）">📎</button>
-    <button class="ag-icon-btn" data-action="agent-capabilities" title="技能与 MCP（输入 / 也能直接调用技能）">🧩</button>
-    <textarea id="agentInput" rows="1" placeholder="问点什么，或输入 / 调用技能。例如：/fsc-boe-extract 抓共享中心第 5 到 17 行（Enter 发送，Shift+Enter 换行）"></textarea>
+    <textarea id="agentInput" rows="1" aria-label="输入消息" placeholder="输入问题，或按 / 调用技能" title="Enter 发送，Shift+Enter 换行"></textarea>
+    <button type="button" class="ag-action" data-action="agent-pick" aria-label="上传附件，可拖入文件或粘贴截图" title="上传附件，可拖入文件或粘贴截图" ><svg class="ag-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12 11 21A6 6 0 0 1 3 13L13 3a4 4 0 0 1 6 6l-10 10a2 2 0 0 1-3-3l9-9"/></svg></button>
+    <button type="button" class="ag-action" data-action="agent-capabilities" aria-label="技能与 MCP 工具" title="技能与 MCP 工具" ><svg class="ag-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 14h7v7h-7zM3 14h7v7H3zM17.5 2v9M13 6.5h9"/></svg></button>
+    <select id="agentModeSel" class="agent-mode-sel" aria-label="AI 访问模式" title="AI 访问模式">
+      <option value="ask">逐条确认</option>
+    </select>
     <button class="btn primary" id="agentSend" data-action="agent-send">发送</button>
   </div>
   </div>
@@ -109,10 +109,10 @@
 <script src="monthly.js?v=3.4.0"></script>
 <script src="plan_tools.js?v=3.4.0"></script>
 <script src="reports.js?v=3.4.0"></script>
-<script src="assistant.js?v=3.1.0"></script>
+<script src="assistant.js?v=3.6.0"></script>
 <script src="ticket.js?v=3.0.0"></script>
 <script src="entry_editor.js?v=3.5.0"></script>
-<script src="app.js?v=3.5.0"></script>
+<script src="app.js?v=3.6.0"></script>
 <script>
 /* 深链接：#agent 直接打开助手（方便收藏 / 排查问题） */
 if(/[#&]agent/.test(location.hash)){

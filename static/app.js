@@ -211,7 +211,11 @@ document.addEventListener('keydown', e=>{
     if(!overlay.classList.contains('hidden')){ closeModal(); return; }
     if(SL && SL.open){ slashHide(); return; }
     try{ if(agentCapIsOpen()){ agentCapClose(); return; } }catch(_){}
-    if($('#agentDock')?.classList.contains('open')) agentClose();
+    if($('#agentDock')?.classList.contains('open')){
+      if($('#agentDock').classList.contains('history-only')) agentSideToggle(false);
+      else if($('#agentPrompts').open) $('#agentPrompts').open=false;
+      else agentClose();
+    }
   }
 });
 const modalHead = t => `<div class="modal-title">${t}<button class="modal-close" data-action="modal-close">✕</button></div>`;
@@ -1480,8 +1484,8 @@ function jrFitWrap(wrap){
    关掉抽屉回到 11 列宽屏结构。两套结构分开渲染，colspan 才不会错位。 */
 let jrNarState = null;   /* 当前渲染用的是不是窄屏折叠结构，窗口跨过断点时好重绘 */
 function jrNarrow(){
-  /* 抽屉打开且窗口不够宽才折叠；1500 以上 11 列本来就放得下，不必牺牲独立列 */
-  return document.body.classList.contains('agent-open') && window.innerWidth < 1440;
+  /* 按账表实际可用空间折叠，包含两侧栏及拖动后的宽度变化。 */
+  return document.body.classList.contains('agent-open') && $('#main').clientWidth < 1030;
 }
 function jrInlineMeta(e){
   const bits = [];
@@ -4323,7 +4327,7 @@ function agThinkHTML(m, live){
 function agStepsHTML(m){
   const ss = m.steps || [];
   if(!ss.length) return '';
-  return `<div class="ag-tools">${ss.map(s=>{
+  const steps = `<div class="ag-tools">${ss.map(s=>{
     const run = s.state === 'run';
     const cls = run ? 'running' : (s.ok === false ? 'bad' : 'done');
     const ico = run ? '<span class="spin"></span>' : (s.ok === false ? '⚠️' : '✓');
@@ -4332,6 +4336,9 @@ function agStepsHTML(m){
     return `<div class="ag-tool ${cls}"><span class="ag-tool-ico">${ico}</span>
       <span class="ag-tool-n">${esc(s.label || s.name || '工具')}</span>${ms}${sum}</div>`;
   }).join('')}</div>`;
+  if(m.streaming || ss.length<2 || ss.some(s=>s.state==='run')) return steps;
+  const failed=ss.filter(s=>s.ok===false).length;
+  return `<details class="ag-step-log"${failed?' open':''}><summary>执行记录 · ${ss.length} 步${failed?'，'+failed+' 步失败':''}</summary>${steps}</details>`;
 }
 function agAttsHTML(list){
   if(!list || !list.length) return '';
@@ -4608,12 +4615,10 @@ function agentPaint(){
   if(!box) return;
   if(!S.agent.msgs.length){
     box.innerHTML = `<div class="ag-empty">
-      <div class="ag-empty-ico">🤖</div>
-      <div class="ag-empty-t">Agent</div>
-      <div class="muted small" style="max-width:520px;line-height:1.9">
-        直接用大白话问，我会自己去查库：余额、收支、某笔流水、大额支出、未兑现支票、定期到期…
-        查到的记录会变成下方可点击的链接，点一下就能弹出对应的流水或账户。
-      </div></div>`;
+      <div class="ag-empty-ico">${$('#agentFab').innerHTML}</div>
+      <div class="ag-empty-t">想查哪笔账？</div>
+      <div class="muted">查余额、核对收支，或上传银行流水。</div>
+      <div class="ag-examples">${$('#agentQuick').innerHTML}</div></div>`;
   }else{
     box.innerHTML = S.agent.msgs.map((m, i) => m.streaming
       ? `<div class="ag-msg ai" id="agLive">${agentLiveHTML(m)}</div>`
@@ -4655,8 +4660,12 @@ function agentPaintSessions(){
     </div>`).join('') : `<div class="ag-side-empty">还没有历史对话。<br>问一句，它就会出现在这里。</div>`;
   box.innerHTML = `
     <div class="ag-side-head">
-      <button class="btn sm primary" data-action="agent-new">＋ 新建对话</button>
-      <button class="btn sm" data-action="agent-clear-all" title="清空全部历史对话">🧹</button>
+      <b>历史对话</b>
+      <button class="ag-action" data-action="agent-side" title="收起历史对话" aria-label="收起历史对话"><svg class="ag-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg><span>返回对话</span></button>
+    </div>
+    <div class="ag-side-actions">
+      <button class="btn sm" data-action="agent-new">＋ 新建对话</button>
+      <button class="ag-action" data-action="agent-clear-all" title="清空全部历史对话" aria-label="清空全部历史对话"><svg class="ag-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg></button>
     </div>
     <div class="ag-side-list">${items}</div>`;
 }
@@ -4665,6 +4674,9 @@ function agentSideToggle(force){
   if(!dock) return;
   const open = force === undefined ? !dock.classList.contains('side-open') : !!force;
   dock.classList.toggle('side-open', open);
+  $('.agent-head [data-action="agent-side"]').setAttribute('aria-expanded',String(open));
+  agentApplyWidth(agentWidth());
+  if(dock.classList.contains('open')) agentRelayout();
   try{ localStorage.setItem(AG_SIDE_KEY, open ? '1' : '0'); }catch(e){}
   if(open) agentPaintSessions();
 }
@@ -4680,11 +4692,13 @@ function agentNewChat(){
   try{ localStorage.setItem(AG_ACTIVE_KEY, id); }catch(e){}
   agentSaveMsgs(); agentPaint(); agentPaintAtts(); agentPaintSessions();
   const ta = $('#agentInput');
+  if($('#agentDock').classList.contains('history-only')) agentSideToggle(false);
   if(ta && !agentIsNarrow()) ta.focus();
-  if(agentIsNarrow()) agentSideToggle(false);
 }
 function agentSwitchChat(id){
-  if(!id || id === S.agent.sid) { if(agentIsNarrow()) agentSideToggle(false); return; }
+  // 恢复可见区域后再绘制长对话，才能滚到最新回复。
+  if($('#agentDock').classList.contains('history-only')) agentSideToggle(false);
+  if(!id || id === S.agent.sid) return;
   if(S.agent.busy) agentStop();
   agentSaveMsgs();
   S.agent.sid = id;
@@ -4693,7 +4707,6 @@ function agentSwitchChat(id){
   S.agent.atts = [];
   try{ localStorage.setItem(AG_ACTIVE_KEY, id); }catch(e){}
   agentPaint(); agentPaintAtts(); agentPaintSessions();
-  if(agentIsNarrow()) agentSideToggle(false);
 }
 function agentDelChat(id){
   const cur = (S.agent.sessions || []).find(s => s.id === id);
@@ -5123,7 +5136,19 @@ function agentWidth(){
   return Math.max(300, Math.min(base, maxW));
 }
 function agentApplyWidth(w){
-  document.documentElement.style.setProperty('--agent-w', Math.round(w) + 'px');
+  const dock=$('#agentDock'), root=document.documentElement;
+  const vw=root.clientWidth, standalone=agentIsNarrow() || agentSizeMode==='full' || document.body.classList.contains('soloAgent');
+  const history=dock.classList.contains('side-open');
+  const reserved=$('#sidebar').offsetWidth+664;
+  const single=history && vw < (standalone?680:reserved+550);
+  const extra=history&&!single?210:0;
+  // 对话和历史共用同一个总宽度，表格、弹窗也按这个数预留空间。
+  const chat=Math.max(340,Math.min(Math.round(w),vw-reserved-extra));
+  root.style.setProperty('--agent-w', chat+'px');
+  root.style.setProperty('--agent-panel', (standalone?vw:chat+extra)+'px');
+  dock.classList.toggle('history-only',single);
+  $('#agentSide').inert=!history;
+  $('.agent-main',dock).inert=single;
 }
 /* 三档：窄 / 宽 / 整屏。整屏时抽屉盖满窗口，主区不参与挤压 */
 function agentSetSize(mode){
@@ -5131,12 +5156,16 @@ function agentSetSize(mode){
   agentSizeMode = mode;
   try{ if(!location.search.includes('agentWindow'))localStorage.setItem(AGENT_SIZE_KEY, mode); }catch(e){}
   document.body.classList.toggle('agent-full', mode === 'full');
-  if(mode !== 'full') agentApplyWidth(agentWidth());
+  agentApplyWidth(agentWidth());
   agentPaintSize();
   agentRelayout();
 }
 function agentPaintSize(){
-  $$('#agentSize [data-size]').forEach(b => b.classList.toggle('on', b.dataset.size === agentSizeMode));
+  $$('#agentSize [data-size]').forEach(b => {
+    const active=b.dataset.size===agentSizeMode;
+    b.classList.toggle('on',active);
+    b.setAttribute('aria-pressed',String(active));
+  });
 }
 function agentOpen(){
   Assist.scope();
@@ -5145,6 +5174,8 @@ function agentOpen(){
   document.body.classList.toggle('agent-full', agentSizeMode === 'full');
   agentApplyWidth(agentIsNarrow() ? window.innerWidth : agentWidth());
   agentPaintSize();
+  if(dock.classList.contains('history-only')) agentSideToggle(false);
+  dock.inert=false;
   dock.classList.add('open');
   dock.setAttribute('aria-hidden', 'false');
   document.body.classList.add('agent-open');
@@ -5161,11 +5192,11 @@ function agentOpen(){
 function jrRelayoutForAgent(){
   if(S.view !== 'journal') return;
   const w = document.querySelector('.tbl-wrap');
-  const st = w ? w.scrollTop : 0;
+  const st = w ? w.scrollTop : 0, sl = w ? w.scrollLeft : 0;
   try{
     renderJournal().then(()=>{
       const w2 = document.querySelector('.tbl-wrap');
-      if(w2) w2.scrollTop = st;
+      if(w2){ w2.scrollTop = st; w2.scrollLeft = sl; }
     });
   }catch(e){}
 }
@@ -5179,8 +5210,9 @@ function agentClose(){
   try{ agentCapClose(); }catch(e){}
   try{ slashHide(); }catch(e){}
   agentRelayout();
+  dock.inert=true;
   dock.setAttribute('aria-hidden', 'true');
-  document.body.classList.remove('agent-open');
+  document.body.classList.remove('agent-open','agent-full');
   jrRelayoutForAgent();
   $('#navAgent')?.classList.remove('active');
   try{ localStorage.setItem('journal_agent_open', '0'); }catch(e){}
@@ -5510,8 +5542,9 @@ async function initAgentDock(){
     if(it && it.dataset.id) agentRenameChat(it.dataset.id);
   });
   const q = $('#agentQuick');
+  const labels=['本月收支合计','各币种可用余额','未兑现与未到账','最近 10 笔流水','最大的 10 笔支出','即将到期的定存'];
   if(q) q.innerHTML = AGENT_QUICK
-    .map(t=>`<button class="ag-chip" data-action="agent-chip" data-q="${esc(t)}">${esc(t)}</button>`).join('');
+    .map((t,i)=>`<button class="ag-chip" data-action="agent-chip" data-q="${esc(t)}" title="${esc(t)}">${esc(labels[i]||t)}</button>`).join('');
 
   const ta = $('#agentInput');
   if(ta){
@@ -5542,7 +5575,7 @@ async function initAgentDock(){
   try{
     const cfg = await loadAgentCfg();
     const h = $('#agentModelHint');
-    if(h) h.textContent = cfg.model ? `· ${cfg.model}` : '· 未配置模型';
+    if(h) h.textContent = cfg.model || '未配置模型';
   }catch(e){}
 
   // 拖动左边缘调整宽度
@@ -5554,8 +5587,7 @@ async function initAgentDock(){
        改成 pointer 事件 + 在 grip 上 setPointerCapture：手指/鼠标被捕获到 grip，
        跨 iframe、出窗口都还能收到 pointerup / pointercancel。 */
     let dragging = false, startX = 0, startW = 0;
-    const chatW = () => dock.getBoundingClientRect().width
-      - (dock.classList.contains('side-open') ? 210 : 0);
+    const chatW = () => parseFloat(document.documentElement.style.getPropertyValue('--agent-w'));
     const stopDrag = ()=>{
       if(!dragging) return;
       dragging = false;
@@ -5566,6 +5598,7 @@ async function initAgentDock(){
         try{ localStorage.setItem(AGENT_SIZE_KEY, 'custom'); }catch(e){}
         agentPaintSize();
       }
+      agentRelayout();
     };
     grip.addEventListener('pointerdown', ev=>{
       if(agentIsNarrow() || ev.button !== 0) return;
@@ -5587,13 +5620,20 @@ async function initAgentDock(){
     document.addEventListener('visibilitychange', ()=>{ if(document.hidden) stopDrag(); });
   }
 
+  $('.logo button')?.addEventListener('click',()=>{
+    if(document.body.classList.contains('agent-open')){
+      agentApplyWidth(agentWidth());
+      agentRelayout();
+    }
+  });
   window.addEventListener('resize', ()=>{
+    if(document.body.classList.contains('agent-resizing')) return;
     if(agentIsNarrow()) agentApplyWidth(window.innerWidth);
     else if($('#agentDock')?.classList.contains('open')) agentApplyWidth(agentWidth());
     try{
       const w = document.querySelector('.tbl-wrap');
       jrFitWrap(w); jrScrollHint(w);
-      /* 窗口跨过折叠断点（1440）时换结构，否则列会错位 */
+      /* 主区跨过折叠断点时切换列结构。 */
       if(S.view === 'journal' && jrNarState !== null && jrNarState !== jrNarrow()) jrRelayoutForAgent();
     }catch(e){}
   });
@@ -5679,7 +5719,7 @@ document.addEventListener('click', async e=>{
       case 'agent-ask': agentAsk(el.dataset.ctx || ''); break;
       case 'agent-close': agentClose(); break;
       case 'agent-send': await agentSend(); break;
-      case 'agent-chip': await agentSend(el.dataset.q); break;
+      case 'agent-chip': $('#agentPrompts').open=false; await agentSend(el.dataset.q); break;
       case 'agent-stop': agentStop(); break;
       case 'agent-pick': { const f = $('#agentFile'); if(f) f.click(); break; }
       case 'agent-side': agentSideToggle(); break;

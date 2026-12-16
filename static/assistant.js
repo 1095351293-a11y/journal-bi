@@ -18,7 +18,9 @@ const Assist={
   },
   scope(){
     const x=this.context(),a=accById(+x.account);
-    $('#agentScope').innerHTML=`<div>${esc([compById(x.company)?.name||'全部公司',x.view,a?.name,x.template,x.month,[x.from,x.to].filter(Boolean).join(' 至 '),x.q,x.tag&&'标签 '+x.tag,x.status,x.ids?.length?'选中 '+x.ids.length+' 笔':''].filter(Boolean).join(' · '))}</div>
+    const info=[a?.name,x.template,x.month,[x.from,x.to].filter(Boolean).join(' 至 '),x.q,x.tag&&'标签 '+x.tag,x.status,x.ids?.length?'选中 '+x.ids.length+' 笔':''].filter(Boolean);
+    $('#agentScope').innerHTML=`<div class="ag-context"><b>${esc(compById(x.company)?.name||'全部公司')}</b><span>${esc(x.view||'')}</span></div>
+    ${info.length?`<div class="ag-range">${info.map(t=>`<span>${esc(t)}</span>`).join('')}</div>`:''}
     <div class="dbar">${x.ids?.length?Desk.btn('合计与查重','a.sum'):''}${Desk.btn('对账','a.bank') }${!location.search.includes('agentWindow')?Desk.btn('独立窗口','a.pop'):''}</div>`;
   },
   pop(){window.open('/?agentWindow=1#agent','jbAssistant','popup,width=720,height=860')},
