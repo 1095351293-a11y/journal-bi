@@ -25,6 +25,7 @@ const Reports={
         this.area.innerHTML=html;
         if(v==='bank')Bank.mount();
         if(v==='plan')Monthly.mount();
+        if(v==='rules')Learning.mount();
       }
     }catch(e){if(this.area&&seq===this.seq)this.area.textContent=e.message}
   },
@@ -140,7 +141,7 @@ const Reports={
     this.plans=data;
     const b=Desk.btn,actual=data.companies.reduce((n,c)=>n+c.items.reduce((a,x)=>a+x.actual*(x.income?1:-1),0)*data.rates[c.currency],0);
     const planned=data.companies.reduce((n,c)=>n+c.items.reduce((a,x)=>a+x.plan*(x.income?1:-1),0)*data.rates[c.currency],0);
-    return `<div class="panel"><div class="dbar"><h3>${data.companies.length} 家 · 折 MOP</h3>${b('导出计划表','r.export','plan',true)}${b('导出实际表','r.export','actual') }${b('分类与记账规则','r.open','rules')}</div>
+    return `<div class="panel"><div class="dbar"><h3>${data.companies.length} 家 · 折 MOP</h3>${b('导出计划表','r.export','plan',true)}${b('导出实际表','r.export','actual') }${b('学习管理','r.open','rules')}</div>
     <div class="kpis"><span>计划净流入<b>${fmt(planned)}</b></span><span>实际净流入<b>${fmt(actual)}</b></span><span>差异<b>${fmt(actual-planned)}</b></span></div>
     <p>折算汇率 · ${esc(Object.entries(data.rates).map(([k,v])=>k+' '+v).join(' / '))}。建议值沿用原制表规则，点击金额核定预算。${data.excluded.length?'未配置模板：'+esc(data.excluded.join('、')):''}</p></div>
     ${data.companies.map(c=>{
@@ -207,6 +208,9 @@ const Reports={
   },
   codes(k){return (this.plans?.codes||[]).map(x=>`<option data-dir="${x.direction}" value="${x.id}" ${x.id==k?'selected':''}>${x.id} · ${x.direction==='in'?'收':'支'} ${esc(x.name)}</option>`).join('')},
   async rules(){
+    return Learning.page(await this.manualRules());
+  },
+  async manualRules(){
     const items=(await api('/api/desk/rules')).items.filter(r=>!this.company||r.company_id===this.company);
     return `<div class="panel"><div class="dbar">${Desk.btn('新增规则','r.rule',this.company,true)} 同向关键词命中时优先取最新规则。录入时可核对后应用。</div>
       ${this.table('公司|关键词|方向|计划行|标签|建议账户|付款方式|操作',items.map(x=>[esc(compById(x.company_id)?.name),esc(x.keyword),x.direction==='in'?'收入':'支出',esc(x.code),esc(S.tags.find(t=>t.id===x.tag_id)?.name),esc(accById(x.account_id)?.name),({check:'支票',remit:'汇款'})[x.method]||'',Desk.btn('修改','r.rule',x.company_id+'.'+x.id)+Desk.btn('移除','r.remove',x.id)]))}</div>`;

@@ -10,6 +10,7 @@ import re
 import sys
 import desk_audit
 import desk
+import desk_learning
 if __name__ == "__main__":
     sys.modules.setdefault("app", sys.modules[__name__])
 import json
@@ -712,6 +713,7 @@ def add_entry():
         if f['group_in']:
             _sync_group_income(db, eid, want=True)
         set_entry_tags(db, eid, data.get('tag_ids'))
+        desk_learning.remember(db,eid,data)
         if data.get('from_print'):
             # 从票面上传：留一条上传记录，撤回时直接把这一笔删掉
             _log_print_upload(db, eid, 'create', {},
@@ -1642,6 +1644,7 @@ def upd_entry(eid):
             _sync_group_income(db, eid)
         if 'tag_ids' in data:
             set_entry_tags(db, eid, data.get('tag_ids'))
+        desk_learning.remember(db,eid,data,row)
         # 资金调拨：日期始终跟随；两边原本同额时金额也同步（跨币种两边不同额则只同步日期）
         tpeer = row['transfer_peer'] if 'transfer_peer' in row.keys() else 0
         if row['transfer_id'] and tpeer:

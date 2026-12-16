@@ -395,3 +395,21 @@ body.agent-open #jrTable .desc-cell{min-width:136px}
   .agent-inputbar{margin-bottom:6px;padding:6px}
   #agentInput{min-height:30px}
 }
+
+/* 日记账学习提示与分公司偏好 */
+.learnNote{display:flex;flex-wrap:wrap;align-items:center;gap:5px 9px;margin-top:6px;padding:7px 10px;border-radius:8px;background:#f1f6fd;color:#516984;font-size:12px;line-height:1.6;overflow-wrap:anywhere}
+.learnNote b{font-weight:500;color:#2f5e94}
+.learnNote button{border:0;background:transparent;color:#175abc;font:inherit;padding:0;cursor:pointer;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.learnNote button:hover{text-decoration:underline}
+.learnPage [hidden]{display:none!important}
+.learnNav{display:flex;gap:6px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--line);padding:0 0 12px}
+.learnNav button{padding:8px 14px;font:inherit;border:0;border-radius:8px;background:transparent;color:#516577;cursor:pointer}
+.learnNav button.active,.learnNav button:hover{background:#e9f2ff;color:#175abc}
+.learnNav input{margin-left:auto;max-width:100%;width:255px}
+.learnPage small{display:block;color:#68819b;font-size:12px;margin-top:5px;line-height:1.5}
+#learnList p{margin:14px 0;color:#59718c;font-size:13px}
+.learnPage .learnText{max-width:340px;min-width:165px;white-space:normal;overflow-wrap:anywhere;line-height:1.6;font-weight:500}
+#learnList .tbl td{white-space:normal;min-width:95px;overflow-wrap:anywhere;padding-block:12px}
+#learnList .tbl td:last-child{min-width:145px}
+#learnList button{margin:2px}
+#manualRules .panel{padding:12px 0 0;border:0;box-shadow:none}

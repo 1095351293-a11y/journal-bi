@@ -16,6 +16,7 @@ from flask import request, jsonify, send_file, g
 import desk_audit as audit
 import desk_patterns as patterns
 import desk_subjects as subjects
+import desk_learning as learning
 from desk_plan import PLAN_COMPANIES
 from desk_bank import cents, ledger, period, read_bank, reconcile
 
@@ -225,6 +226,11 @@ def register(api):
                     if d.get('id'):
                         return dict(items=patterns.revisions(db,cid,int(d['id'])))
                     return dict(items=patterns.rules(db,cid))
+            if action=='learn-match' and post:
+                return learning.match(db,cid,d)
+            if action=='learning' and not post:
+                rows,codes=learning.groups(db,cid)
+                return dict(items=rows,codes=codes)
             if action=='rules':
                 return dict(items=[dict(r) for r in db.execute('select * from desk_rule order by id desc')])
             if action=='jobs':
@@ -258,7 +264,9 @@ def register(api):
                     return dict(file=audit.backup(db,api.DATA_DIR,True).name)
                 db.execute('begin immediate')
                 result={}
-                if action=='extras':
+                if action=='learning':
+                    learning.manage(db,cid,d)
+                elif action=='extras':
                     subjects.save_extra(db,cid,m,d,cents)
                 elif action=='batch':
                     result=batch(db,d,api)

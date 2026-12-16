@@ -1,6 +1,6 @@
 'use strict';
 const Desk = {
-  views:{bank:'银行对账',plan:'月度资金计划',rules:'记账规则'},
+  views:{bank:'银行对账',plan:'月度资金计划',rules:'学习管理'},
   read(k,d){try{return JSON.parse(localStorage.getItem('desk.'+k))??d}catch{return d}},
   save(k,v){try{localStorage.setItem('desk.'+k,JSON.stringify(v))}catch{jfFlash('本机存储空间不足，请先保存草稿',true)}},
   btn(text,key,id='',primary=false){return `<button type="button" class="btn sm ${primary?'primary':''}" data-desk="${key}" data-key="${esc(id)}">${esc(text)}</button>`},

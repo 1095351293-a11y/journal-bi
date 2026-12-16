@@ -90,6 +90,8 @@ const EntryEditor={
     const select=$('select',controls),ai=$('button',controls);
     let revision=0,timer,latest='',catalog=[],mode=raw.value?'saved':'auto',direction='',cid=0,loading;
     const saved=raw.value;
+    const learner=form.learning=Learning.attach(form,entry,select);
+    form.learningFlags=()=>({...learner.flags(),project:mode==='auto'||mode==='ai'});
     let previousText=fields.description.value.trim(),both=false;
     form.finishProject=async()=>{
       while(form.isConnected&&(timer||loading)){
@@ -127,7 +129,7 @@ const EntryEditor={
       status.textContent=source;
     };
     const refresh=()=>{
-      const text=fields.description.value.trim(),party=fields.party.value.trim();
+      const text=fields.description.value.trim(),party=learner.flags().party?'':fields.party.value.trim();
       const company=accById(+fields.account_id?.value||account.id)?.company_id;
       const noAmount=!+fields.debit.value&&!+fields.credit.value;
       const picked=(mode==='manual'||mode==='ai'&&text===previousText)&&catalog.find(c=>c.id===+select.value);
@@ -141,6 +143,7 @@ const EntryEditor={
         }
         return;
       }
+      learner.clear();
       const switched=cid&&(cid!==company||direction!==dir);
       const changed=!!latest;
       const rebuild=both!==noAmount||switched;
@@ -156,41 +159,52 @@ const EntryEditor={
       else if(switched&&mode==='free'&&!raw.value)mode='auto';
       raw.hidden=available&&mode!=='free';controls.hidden=!available;status.textContent='';
       ai.disabled=!text||!catalog.length;ai.textContent='AI 识别';
-      if(!available)return;
+      if(!available&&!text)return;
       if(!catalog.length||rebuild){
         const current=select.value;
         options();
         if(mode!=='auto')select.value=current;
       }
-      if(mode!=='auto'&&catalog.length&&!switched){status.textContent=mode==='manual'?'手动选择':mode==='saved'?'已保存':mode==='ai'?'AI 识别':'手动填写';return}
+      if(mode!=='auto'&&catalog.length&&!switched)status.textContent=mode==='manual'?'手动选择':mode==='saved'?'已保存':mode==='ai'?'AI 识别':'手动填写';
       if(mode==='auto'){select.value='';status.textContent=text?'匹配中…':''}
       const query=async()=>{
         try{
-          const data=await PlanSubjects.fetch(company,[{text,party,direction:dir}]);
+          const data=await jpost('/api/desk/learn-match',{company,text,party,direction:dir,entry:entry.id||0,fillParty:learner.canFillParty(),preserve:!!entry.id&&text===entry.description});
           if(id!==revision||!form.isConnected)return;
-          catalog=data.codes;options();ai.disabled=!text||ai.textContent==='识别中…';
-          const item=data.items[0];
-          show(text?item.code:null,text?(item.code?'自动匹配':item.reason):'');
+          if(available){
+            const current=select.value;
+            catalog=data.codes;options();ai.disabled=!text||ai.textContent==='识别中…';
+            const item=data.items[0];
+            if(mode==='manual'||mode==='ai')select.value=current;
+            else show(text?item.code:null,text?(item.code?item.reason+' · 自动匹配':item.reason):'');
+          }
+          if(text)learner.apply(data,accById(+fields.account_id?.value||account.id)||account);
         }catch(e){
-          if(id!==revision)return;
+          if(id!==revision||!available||mode==='manual'||mode==='ai')return;
           status.textContent='匹配不可用，可手动填写';
           raw.hidden=false;controls.hidden=true;mode='free';ai.textContent='AI 识别';
         }
       };
       start=()=>{clearTimeout(timer);timer=null;return loading=query()};
-      if(changed&&catalog.length)timer=setTimeout(start,180);else start();
+      if(changed&&(catalog.length||!available))timer=setTimeout(start,200);else start();
     };
+    form.rematch=()=>{latest='';refresh()};
     select.onchange=()=>{
       clearTimeout(timer);timer=null;loading=null;++revision;
       ai.disabled=!fields.description.value.trim();ai.textContent='AI 识别';
       if(!select.value){mode='auto';latest='';refresh();return}
       mode=select.value==='free'?'free':'manual';
       if(mode==='manual'&&both){
-        direction=catalog.find(c=>c.id===+select.value).direction;
-        latest=JSON.stringify([cid,direction,fields.description.value.trim(),fields.party.value.trim()]);
+        const chosen=catalog.find(c=>c.id===+select.value).direction;
+        if(direction!==chosen){
+          direction=chosen;
+          latest='';
+          refresh();
+        }
       }
       if(mode==='free')raw.value=saved&&!saved.startsWith('【计划')?saved:'';
       show(select.value,'手动选择');
+      learner.dismissProject();
       if(mode==='free')raw.focus();
     };
     ai.onclick=async()=>{
@@ -206,7 +220,7 @@ const EntryEditor={
       try{
         const result=await jpost('/api/desk/subject-ai',{company:cid,text,direction});
         if(!form.isConnected||id!==revision)return;
-        mode='ai';show(result.code,'AI 识别');
+        mode='ai';show(result.code,'AI 识别');learner.dismissProject();
       }catch(e){
         if(id===revision)status.textContent=e.message;
       }finally{

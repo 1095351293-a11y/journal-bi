@@ -1991,7 +1991,7 @@ function openEntryModal(entryId, copy){
         /* 收款人名字直接同步到「对方单位」：选档案、或者手打一个新名字都同步 */
         const pf = $('#entryForm [name="party"]');
         const nm = String(inEl.value || '').trim();
-        if(pf && nm) pf.value = nm;
+        if(pf && nm && pf.value!==nm){pf.value=nm;pf.dispatchEvent(new Event('input'))}
       }
       if(!a) return;
       $$('[data-paykind="' + kind + '"]', fieldsBox).forEach(el => {
@@ -2825,6 +2825,7 @@ function openEntryModal(entryId, copy){
       date: form.pending.checked ? (S.today || fd.get('date')) : fd.get('date'), check_no: fd.get('check_no').trim(),
       description: fd.get('description').trim(), party: fd.get('party').trim(),
       project: fd.get('project').trim(), note: (fd.get('note')||'').trim(),
+      learning: form.learningFlags?.(),
       debit, credit, pending: form.pending.checked,
       group_in: $('#grpInChk')?.checked ? 1 : 0,
       pay_method: fd.get('pay_method') || '',

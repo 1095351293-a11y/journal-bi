@@ -41,7 +41,7 @@ const Assist={
     if(Desk.views.tasks)for(const j of Desk.read('jobs',[]))this.jobs.push({...j,status:['执行中','暂停中'].includes(j.status)?'中断，需重新选择文件或范围':j.status});
   },
   async hint(){
-    const f=$('#entryForm');if(!f||f.dataset.eid)return;
+    const f=$('#entryForm');if(!f||f.dataset.eid||f.learning)return;
     const d=Object.fromEntries(new FormData(f)),text=[d.description,d.party].join(' ');
     const dir=+d.debit?'in':'out';
     const aid=+d.account_id||S.jr.accId,cid=accById(aid)?.company_id;
