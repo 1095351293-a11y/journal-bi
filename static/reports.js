@@ -168,6 +168,36 @@ const Reports={
     });
   },
   async budget(key){
+    if(S.view!=='plan')return this.budgetLegacy(key);
+    const [id,k]=key.split('.'),c=this.plans.companies.find(x=>x.id==id);
+    const dlg=Desk.box(c.name+' · '+this.month+' 核定预算',`<form class="dform budgetEditor">
+      <label>计划科目<select class="inp"><option value="">请选择科目</option>${this.codes(k)}</select></label>
+      <label>整月总额（${esc(c.currency)}）<input class="inp" type="number" min="0" step="0.01" placeholder="留空恢复建议"></label>
+      <p>核定金额覆盖该科目的整月建议，包括补充预测。</p>
+      <div class="dbar"><button type="submit" class="btn primary">保存并继续</button><button type="submit" value="done" class="btn">保存并关闭</button><span role="status"></span></div>
+    </form>`);
+    const f=$('form',dlg),select=$('select',f),amount=$('input',f),status=$('[role=status]',f);
+    c.pendingBudgets??={};
+    (select.onchange=()=>{
+      const item=c.items.find(x=>x.code==select.value);
+      amount.value=c.pendingBudgets[select.value]??item?.plan??'';
+    })();
+    f.onsubmit=async e=>{
+      e.preventDefault();
+      if(!select.value){select.focus();status.textContent='请先选择科目';return}
+      const code=select.value,value=amount.value;
+      const controls=[...f.elements];controls.forEach(el=>el.disabled=true);
+      try{
+        await jpost('/api/desk/budget',{company:+id,month:this.month,code,amount:value});
+        c.pendingBudgets[code]=value;
+        Monthly.changed('预算已保存');
+        if(e.submitter?.value==='done')dlg.close();
+        else{status.textContent='第 '+code+' 行已保存';select.value='';amount.value=''}
+      }catch(err){status.textContent=err.message}
+      finally{controls.forEach(el=>el.disabled=false);select.focus()}
+    };
+  },
+  async budgetLegacy(key){
     const [id,k]=key.split('.'),c=this.plans.companies.find(x=>x.id==id);
     const dlg=Desk.box(c.name+' · '+this.month+' 核定预算',`<select class="inp">${this.codes(k)}</select><input type="number" class="inp" placeholder="留空恢复建议" value="${c.items.find(x=>x.code==k)?.plan??''}"><button class="btn primary">保存</button>`);
     $('select',dlg).onchange=e=>{$('input',dlg).value=c.items.find(x=>x.code==e.target.value)?.plan??''};
@@ -204,7 +234,7 @@ const Reports={
     }
     (dir.onchange=()=>{for(const o of code.options)o.hidden=!!o.value&&o.dataset.dir!==dir.value;if(code.selectedOptions[0]?.hidden)code.value=''})();
     form.onsubmit=async e=>{
-      e.preventDefault();try{await jpost('/api/desk/rule',{...Object.fromEntries(new FormData(form)),company:+cid,id});dlg.close();if(S.view==='plan')jfFlash('规则已保存，请重新生成计划表');this.refresh()}catch(err){alert(err.message)}
+      e.preventDefault();try{await jpost('/api/desk/rule',{...Object.fromEntries(new FormData(form)),company:+cid,id});dlg.close();if(S.view==='plan')Monthly.changed('规则已保存');else this.refresh()}catch(err){alert(err.message)}
     };
   },
   tasks(){return Assist.tasks()},

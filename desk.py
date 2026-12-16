@@ -15,6 +15,7 @@ from pathlib import Path
 from flask import request, jsonify, send_file, g
 import desk_audit as audit
 import desk_patterns as patterns
+import desk_subjects as subjects
 from desk_plan import PLAN_COMPANIES
 from desk_bank import cents, ledger, period, read_bank, reconcile
 
@@ -203,6 +204,16 @@ def register(api):
                 if detect and months and m not in months:
                     m=months[-1]
                 return dict(reconcile(db,acc,m,rows,errors),account=acc['id'],month=m,months=months)
+            if action in ('subjects','extras'):
+                if cid not in PLAN_COMPANIES:
+                    raise ValueError('该公司不在资金计划范围内')
+                if action=='subjects':
+                    return subjects.suggest(db,cid,d.get('rows',[]))
+                period(m)
+                if not post:
+                    return dict(items=subjects.extras(db,cid,m))
+                if m<date.today().strftime('%Y-%m'):
+                    raise ValueError('历史月份按实际发生金额填写')
             if action=='patterns':
                 if cid not in PLAN_COMPANIES:
                     raise ValueError('请选择资金计划范围内的公司')
@@ -243,7 +254,9 @@ def register(api):
                     return dict(file=audit.backup(db,api.DATA_DIR,True).name)
                 db.execute('begin immediate')
                 result={}
-                if action=='batch':
+                if action=='extras':
+                    subjects.save_extra(db,cid,m,d,cents)
+                elif action=='batch':
                     result=batch(db,d,api)
                 elif action=='undo':
                     audit.undo(db,d['batch'])

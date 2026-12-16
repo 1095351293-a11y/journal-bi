@@ -1449,6 +1449,7 @@ async function renderJournal(){
   if(wrap){
     wrap.addEventListener('scroll', ()=>jrScrollHint(wrap), { passive:true });
     Ledger.mount();
+    PlanSubjects.ledger(acc).catch(()=>{});
     jrFitWrap(wrap);
     jrScrollHint(wrap);
   }
@@ -1874,6 +1875,7 @@ function openEntryModal(entryId, copy){
     </form>`);
 
   const form = $('#entryForm');
+  PlanSubjects.entry(form,acc);
 
   /* ---------- 集团下拨：勾上只是加个标记，支出照常填；保存时后端补一笔等额收入；该模式不要标签备注 ---------- */
   (function groupIn(){

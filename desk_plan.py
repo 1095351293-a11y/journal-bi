@@ -7,6 +7,7 @@ import sys
 import re
 from pathlib import Path
 
+import desk_subjects as subjects
 from desk_patterns import applicable
 from desk_forecast import forecast, history_start, month_number
 
@@ -90,7 +91,12 @@ def generate(tmp, scripts, month, company, export, selected=''):
         # 临时代付等仅在预测时剔除，历史月份保留已入账的真实收支。
         c.EXCL_DEC={}
     since=pm if historical else history_start(month)
+    original=p.classify
+    def classify(cid,desc,party,amt):
+        return original(cid,desc,party,amt) or subjects.fallback(desc or '', 'in' if amt>=0 else 'out')
+    p.classify=classify
     agg,pend,spec,bal,_,detail=p.load(ids,since)
+    subjects.apply_projects(db,c,labels,agg,pend,spec,detail,since)
     if historical:
         pending={r[0] for r in db.execute('select id from entries where pending=1 and date>=?',(pm,))}
         detail=[x for x in detail if x[4] not in pending]
@@ -109,12 +115,17 @@ def generate(tmp, scripts, month, company, export, selected=''):
                       and x['kind'] in ('计入','一次性')})
         learned=[] if historical else applicable(db,i,month)
         lines={} if historical else forecast(history,month,c.OUT_ROWS,coverage,learned)
+        additions=[] if historical else subjects.extras(db,i,month)
+        subjects.supplement(lines,additions,rows,month)
         codes={k for cid,m,k in set(agg)|set(pend) if cid==i and m in (month,pm)}|set(budget)|set(lines)
         if not historical and i in c.DEMAND_FUNDED:
             codes.add(22)
         for k in codes:
             agg.setdefault((i,month,k),0)
         remaining={k:round(sum(x['estimate'] for x in lines.get(k,())),2) for k in codes}
+        for extra in additions:
+            k=extra['code']
+            remaining[k]=round(remaining[k]+extra['estimate'],2)
         # 原 p.plan_value 保留在制表脚本中。BI 按实际、未兑付和未匹配预测分别计入。
         suggested={k:round(round(agg[i,month,k],2)+round(pend.get((i,month,k),0),2)+remaining[k],2)
                    for k in codes}
@@ -144,7 +155,7 @@ def generate(tmp, scripts, month, company, export, selected=''):
         for _ in range(6):
             for k,formula in c.FORMULAS.items():
                 preview['D'+str(k)]=p._ev(formula,preview)
-        result['companies'].append(dict(id=i,name=cfg['name'],currency=cfg['cur'],items=items,
+        result['companies'].append(dict(id=i,name=cfg['name'],currency=cfg['cur'],items=items,additions=additions,
             rows=[x for x in rows if x['date'][:7]==month],audit=rows,gap=gap,
             profile=profile.read_text(encoding='utf-8-sig') if profile.is_file() else '',
             preview={k:preview['D'+str(k)] for k in (60,98,135,136,137,138,140)},
@@ -177,6 +188,7 @@ def generate(tmp, scripts, month, company, export, selected=''):
             if export=='actual' and abs(vals.get('D138',0)-bal(i,p.month_end(month)))>.005:
                 raise ValueError('导出期末与账本不符')
             if manual:
+                result['companies'][-1]['sheet']=subjects.sheet_data(path)
                 result['companies'][-1]['workbook']=base64.b64encode(Path(path).read_bytes()).decode('ascii')
     (tmp/'result.json').write_text(json.dumps(result,ensure_ascii=False),encoding='utf8')
 
