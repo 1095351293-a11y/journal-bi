@@ -168,6 +168,16 @@ body{font-variant-numeric:tabular-nums}
 .companyPlans b{color:#123d72;font-size:14px;font-variant-numeric:tabular-nums}
 #planSelected{font-size:12px;color:#526b85}
 .planBook .planAlert{padding:8px 12px;background:#fff3ea;color:#963609;border-radius:8px;font-size:13px}
+.patternForm{width:min(520px,78vw);font-size:14px}
+.patternInfo{padding:14px;background:#f3f7fd;color:#193e6d;border-radius:10px;overflow-wrap:anywhere}
+.patternSteps{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:16px 0}
+.patternSteps label{padding:9px 4px;cursor:pointer;border:1px solid #dbe3ee;border-radius:8px;text-align:center}
+.patternSteps label:has(:checked){background:#edf5ff;color:#185cac;border-color:#6aa0e3}
+.patternForm input{accent-color:#2264be;margin-right:5px}
+.patternForm .patternHint{color:#195baf;font-size:13px}
+.patternForm .primary{margin-top:10px;width:100%}
+.patternForm .inp{max-width:53vw}
+.patternList .btn,.planReview .btn{margin-right:4px}
 .planReview{background:#fff9ed;border:1px solid #f3ddba;border-radius:8px;padding:10px 14px;margin:10px 0}
 .planReview summary{color:#895219;cursor:pointer;font-weight:600}
 .planReview .dtwrap{max-height:340px}

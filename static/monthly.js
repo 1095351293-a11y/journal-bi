@@ -81,7 +81,7 @@ const Monthly={
     this.selected=new Set(companies.filter(c=>!this.selected||this.selected.has(c.id)).map(c=>c.id));
     return `<section class="panel planOverview">
       <div class="dline"><div><h3 id="planMode"></h3><p id="planHint"></p></div>
-      <div class="dbar">${b('全选','p.all')}${b('生成计划表','p.generate','',true)}</div></div>
+      <div class="dbar">${b('预测规律','p.patterns')}${b('全选','p.all')}${b('生成计划表','p.generate','',true)}</div></div>
       <div class="planChoices">${companies.map(c=>`<label><input type="checkbox" value="${c.id}" ${this.selected.has(c.id)?'checked':''}>${esc(c.name)}</label>`).join('')}</div>
       <div id="planSelected" role="status"></div>
       <div id="planResults"></div></section><section id="planCompany"></section>`;
@@ -114,7 +114,7 @@ const Monthly={
     if(this.busy||!month||!companies)return;
     this.busy=true;
     this.update();
-    const picker=$('#deskMonth'),all=$('[data-desk="p.all"]'),inputs=[picker,all,...$$('.planChoices input')];
+    const picker=$('#deskMonth'),all=$('[data-desk="p.all"]'),inputs=[picker,all,$('[data-desk="p.patterns"]'),...$$('.planChoices input')];
     inputs.forEach(el=>el.disabled=true);
     btn.textContent='生成并校验中…';
     $('#planSelected').textContent='正在读取所选公司的日记账…';
@@ -184,7 +184,7 @@ const Monthly={
       ${checks.length?`<details class="planReview"><summary>建议核对 ${checks.length} 笔预测</summary>
         <p>疑似一次性项目默认不再预测。本月已有的实际金额照常计入。需要调整时可核定该科目的整月金额。</p>
         ${Reports.table('科目|历史流水|历史金额|判断依据|本月匹配|剩余预测|操作',checks.map(({x,f})=>[
-          b(x.label,'p.details',x.code),this.source(f),value(f.amount),esc(f.reason),f.matched?b('#'+f.matched,'r.peek',f.matched)+' '+fmt(f.replacement):'—',fmt(f.estimate),b('核定科目','r.budget',c.id+'.'+x.code)]))}
+          b(x.label,'p.details',x.code),this.source(f),value(f.amount),esc(f.reason),f.matched?b('#'+f.matched,'r.peek',f.matched)+' '+fmt(f.replacement):'—',fmt(f.estimate),b(f.rule?'编辑规律':'确认规律','p.confirmPattern',[x.code,f.id,f.rule].join('.'))+b('核定科目','r.budget',c.id+'.'+x.code)]))}
       </details>`:''}
       <div class="planRows">${items}</div>
       <details><summary>本月大额支出 · 前十笔</summary>${Reports.detailTable(top)}</details>
@@ -206,6 +206,124 @@ const Monthly={
     f.elements.code.required=true;
     f.insertAdjacentHTML('afterbegin','<p>规则将应用到本公司同方向的所有匹配流水，保存前请核对关键词。</p>');
   },
+  patternLabel(r){
+    return ({0:'一次性',1:'每月',3:'每季度',6:'每半年',12:'每年'})[r.step]||'每 '+r.step+' 个月';
+  },
+  patternAmount(r){
+    return !r.step?'不延续':r.fixed?fmt(r.fixed/100)+' '+r.currency:'随历史更新';
+  },
+  async patterns(key){
+    const companies=this.options.companies;
+    const cid=+key||this.company?.id||companies.find(c=>this.selected.has(c.id))?.id||companies[0]?.id;
+    if(!cid)return;
+    const dlg=Desk.box('预测规律',`<div class="dbar"><select class="inp" aria-label="规律所属公司">${companies.map(c=>`<option value="${c.id}" ${c.id===cid?'selected':''}>${esc(c.name)}</option>`).join('')}</select></div>
+      <p>从「建议核对」或科目明细确认规律。单月设置优先于长期规律，停用后恢复自动预测。</p>
+      <div class="patternList"></div>`);
+    const select=$('select',dlg),list=$('.patternList',dlg);
+    const render=async()=>{
+      const id=+select.value;
+      list.textContent='正在读取…';
+      const {items}=await api('/api/desk/patterns?company='+id);
+      if(+select.value!==id||!dlg.open)return;
+      this.savedPatterns=items;
+      list.innerHTML=items.length?Reports.table('科目及来源|周期|首次到期|预计金额|适用范围|状态|操作',items.map(r=>[
+        `<div class="planSource"><b>${esc(r.label)}</b> · ${esc(r.cur)}<br>${esc(r.party)} ${esc(r.text)}</div>`,
+        this.patternLabel(r),r.step?r.anchor:'—',this.patternAmount(r),r.scope?'仅 '+r.scope:r.start+' 起',
+        r.active?'<span class="green">使用中</span>':'已停用',
+        Desk.btn('编辑','p.editPattern',r.id)+Desk.btn(r.active?'停用':'启用','p.togglePattern',r.id)+
+        Desk.btn('记录','p.patternLog',r.id)+Desk.btn('删除','p.removePattern',r.id)])):'<p>这家公司还没有确认过预测规律。</p>';
+    };
+    this.reloadPatterns=render;
+    select.onchange=()=>render().catch(e=>list.textContent=e.message);
+    await render();
+  },
+  async patternLog(id){
+    const r=this.savedPatterns.find(x=>x.id==id);
+    const {items}=await api('/api/desk/patterns?company='+r.company+'&id='+id);
+    Desk.box('确认记录 · '+r.label,Reports.table('时间|操作|周期|首次到期|预计金额|适用范围|状态',items.map(({at,op,item:x})=>[
+      esc(at),esc(op),this.patternLabel(x),x.step?x.anchor:'—',this.patternAmount(x),x.scope?'仅 '+x.scope:x.start+' 起',x.active?'启用':'停用'])));
+  },
+  togglePattern(id){return this.modifyPattern(id,'toggle')},
+  removePattern(id){return this.modifyPattern(id,'delete')},
+  async modifyPattern(id,op){
+    const r=this.savedPatterns.find(x=>x.id==id);
+    if(op==='delete'&&!confirm('删除「'+r.text+'」的预测规律？原始流水不受影响。'))return;
+    await jpost('/api/desk/patterns',{company:r.company,id:r.id,version:r.version,op});
+    this.update();
+    await this.reloadPatterns();
+    jfFlash('规律已更新，请重新生成计划表');
+  },
+  editPattern(id){
+    this.patternForm(this.savedPatterns.find(x=>x.id==id),true);
+  },
+  async confirmPattern(key){
+    const [code,eid,rule]=key.split('.').map(Number),c=this.company;
+    if(rule){
+      const {items}=await api('/api/desk/patterns?company='+c.id);
+      const r=items.find(x=>x.id===rule);
+      if(!r)throw Error('规律已变化，请重新生成');
+      this.patternForm(r,false);
+      return;
+    }
+    const x=c.items.find(z=>z.code===code);
+    const f=x.forecast.find(z=>z.id===eid);
+    const row=c.audit.find(z=>z.id===eid);
+    this.patternForm({company:c.id,label:x.label,code,entry:eid,date:f?.date||row.date,
+      text:f?.text??row.text,party:f?.name??row.party,currency:c.currency,
+      reference:Math.round(Math.abs(f?.amount??row.converted)*100),start:Reports.month,step:0,
+      reason:f?.reason||'本月已发生，确认以后月份的规律'},false);
+  },
+  patternForm(r,manage){
+    const company=this.options.companies.find(c=>c.id===r.company),steps=[0,1,3,6,12];
+    const dlg=Desk.box(r.id?'编辑预测规律':'确认预测规律',`<form class="patternForm">
+      <div class="patternInfo"><b>${esc(company.name)} · ${esc(r.label)}</b>
+        <p>${esc(r.date)}　${esc(r.party)}　${esc(r.text)}</p>
+        <strong>${fmt(r.reference/100)} ${esc(r.currency)}</strong>　${esc(r.reason||'来源流水 #'+r.entry)}</div>
+      <div class="patternSteps">${[...steps,-1].map(n=>`<label><input type="radio" name="step" value="${n}" ${(steps.includes(r.step)?r.step:-1)===n?'checked':''}>${n<0?'自定义':this.patternLabel({step:n})}</label>`).join('')}</div>
+      <div class="dform">
+        <label>间隔月数<input type="number" class="inp" name="interval" min="1" max="120" value="${r.step||2}" required></label>
+        <label>首次到期<input type="month" class="inp" name="anchor" value="${r.anchor||r.date.slice(0,7)}" required></label>
+        <label>预计金额（${esc(r.currency)}）<input class="inp" name="amount" type="number" min="0.01" step="0.01" placeholder="留空，取最近三次的中位数" value="${r.fixed?r.fixed/100:''}"></label>
+      </div>
+      <label><input type="checkbox" name="remember" ${r.scope?'':'checked'}> 记住本次判断，应用于以后月份</label>
+      <p class="patternHint"></p>
+      <p>按同公司、科目、方向、币种、对方及去除账期的摘要识别，每月对应一笔。已发生及未兑付金额照常计入，核定预算优先。</p>
+      <div role="alert" class="red"></div><button class="btn primary">保存规律</button></form>`);
+    const form=$('form',dlg),el=form.elements;
+    if(r.id&&manage)el.remember.disabled=true;
+    const exception=()=>r.id&&!manage&&!r.scope&&!el.remember.checked;
+    const refresh=()=>{
+      const n=+el.step.value;
+      for(const input of [el.interval,el.anchor,el.amount]){
+        input.disabled=input===el.interval?n!==-1:!n;
+        input.parentElement.hidden=input.disabled;
+      }
+      const step=n===-1?+el.interval.value:n;
+      const index=m=>+m.slice(0,4)*12+Number(m.slice(5,7))-1;
+      const month=manage?r.start:Reports.month;
+      const gap=index(month)-index(el.anchor.value);
+      const due=step&&gap>=0&&gap%step===0;
+      $('.patternHint',dlg).textContent=(el.remember.checked?r.start+' 起生效':exception()?'仅用于 '+month+'，保留长期规律':'仅用于 '+r.start)+'，'+(due?'所选月到期，若已匹配则不再预测。':'所选月不追加预测。')+(r.active===false?' 该规律处于停用状态。':'');
+    };
+    form.oninput=refresh;refresh();
+    form.onsubmit=async e=>{
+      e.preventDefault();
+      const btn=$('.primary',dlg);
+      btn.disabled=true;
+      try{
+        await jpost('/api/desk/patterns',{...r,reference:r.reference/100,month:exception()?Reports.month:r.start,
+          op:exception()?'exception':'save',
+          step:+el.step.value===-1?+el.interval.value:+el.step.value,anchor:el.anchor.value,
+          amount:el.amount.value,remember:el.remember.checked});
+        dlg.close();
+        if(manage)await this.reloadPatterns();
+        else $$('dialog.patternDetails[open]').forEach(d=>d.close());
+        this.update();
+        jfFlash('已保存，请重新生成计划表');
+      }catch(err){$('[role="alert"]',dlg).textContent=err.message}
+      finally{btn.disabled=false}
+    };
+  },
   source(f){
     return `<div class="planSource">${Desk.btn(f.date+' #'+f.id,'r.peek',f.id)} ${esc(f.name)}<br>${esc(f.text)}</div>`;
   },
@@ -216,9 +334,17 @@ const Monthly={
       `<p>本月已发生 ${fmt(x.actual)} + 未兑付 ${fmt(x.pending)} + 剩余预测 ${fmt(x.remaining)} = 建议 ${fmt(x.suggested)} · 核定 ${fmt(x.plan)}</p>`+
       (funded?`<p>按需下拨，按计划流出加上月差额 ${fmt(c.gap)} 计算，至少覆盖本月已发生及未兑付金额。</p>`:
       `<p>在同公司、科目、方向和币种内逐笔匹配。参考近 12 个月，年度及半年规律最多回看 24 个月。金额单位为 ${esc(c.currency)}。</p>`+
-      (x.forecast.length?Reports.table('历史流水|历史金额|判断依据|本月匹配流水|剩余预测',x.forecast.map(f=>[
-        this.source(f),fmt(f.amount),esc(f.reason),f.matched?Desk.btn('#'+f.matched,'r.peek',f.matched)+' '+fmt(f.replacement):'—',fmt(f.estimate)])):''));
-    Desk.box(c.name+' · '+x.label,explanation+'<h4>本月及上月流水</h4>'+Reports.detailTable(c.audit.filter(r=>r.code==k)));
+      (x.forecast.length?Reports.table('历史流水|历史金额|判断依据|本月匹配流水|剩余预测|规律',x.forecast.map(f=>[
+        this.source(f),fmt(f.amount),esc(f.reason),f.matched?Desk.btn('#'+f.matched,'r.peek',f.matched)+' '+fmt(f.replacement):'—',fmt(f.estimate),
+        Desk.btn(f.rule?'编辑规律':'确认规律','p.confirmPattern',[x.code,f.id,f.rule].join('.'))])):''));
+    const rows=c.audit.filter(r=>r.code==k);
+    const dlg=Desk.box(c.name+' · '+x.label,explanation+'<h4>本月及上月流水</h4>'+Reports.detailTable(rows));
+    dlg.classList.add('patternDetails');
+    if(!actual&&!funded)for(const row of rows){
+      const peek=$$('.dtwrap',dlg).at(-1).querySelector('[data-key="'+row.id+'"]');
+      const f=x.forecast.find(z=>z.id===row.id||z.matched===row.id);
+      peek?.insertAdjacentHTML('afterend',Desk.btn(f?.rule?'编辑规律':'确认规律','p.confirmPattern',[x.code,row.id,f?.rule].join('.')));
+    }
   },
   audit(){
     const d=Reports.plans;

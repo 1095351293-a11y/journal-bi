@@ -7,6 +7,7 @@ import sys
 import re
 from pathlib import Path
 
+from desk_patterns import applicable
 from desk_forecast import forecast, history_start, month_number
 
 
@@ -106,7 +107,8 @@ def generate(tmp, scripts, month, company, export, selected=''):
         rows=[x for x in history if x['date'][:7] in (month,pm)]
         coverage=len({x['date'][:7] for x in history if 0<month_index-month_number(x['date'])<=12
                       and x['kind'] in ('计入','一次性')})
-        lines={} if historical else forecast(history,month,c.OUT_ROWS,coverage)
+        learned=[] if historical else applicable(db,i,month)
+        lines={} if historical else forecast(history,month,c.OUT_ROWS,coverage,learned)
         codes={k for cid,m,k in set(agg)|set(pend) if cid==i and m in (month,pm)}|set(budget)|set(lines)
         if not historical and i in c.DEMAND_FUNDED:
             codes.add(22)

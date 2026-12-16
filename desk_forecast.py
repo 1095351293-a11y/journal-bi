@@ -120,10 +120,56 @@ def candidates(history, coverage):
         yield dict(row, estimate=estimate, reason=reason, review=review)
 
 
-def forecast(rows, month, out_rows, coverage):
+def learned(rows, rules, target, out_rows):
+    """每条确认规律对应每月一笔，优先用来源流水，其余同名流水继续独立预测。"""
+    selected = set()
+    predictions = defaultdict(list)
+    for rule in rules:
+        code = rule['code']
+        key = (code, rule['cur'], rule['income'])
+        samples = {}
+        for row in rows:
+            age = target - month_number(row['date'])
+            if not 1 <= age <= 24 or row['kind'] not in ('计入', '一次性'):
+                continue
+            if (row['code'], row['cur'], row['value'] >= 0) != key:
+                continue
+            if clean(row['party']) != clean(rule['party']) or subject(row['text']) != rule['subject']:
+                continue
+            amount = round(row['converted'] * (-100 if code in out_rows else 100))
+            rank = (row['id'] != rule['entry'], abs(amount-rule['reference']), row['id'])
+            if age not in samples or rank < samples[age][0]:
+                samples[age] = (rank, row, amount)
+        selected.update(r['id'] for _, r, _ in samples.values())
+        recent = [samples[a] for a in sorted(samples)[:3]]
+        source = recent[0][1] if recent else dict(id=rule['entry'], date=rule['date'],
+                                                 text=rule['text'], party=rule['party'])
+        amount = recent[0][2] if recent else rule['reference']
+        estimate = rule['fixed'] or (round(median(r[2] for r in recent)) if recent else amount)
+        step = rule['step']
+        elapsed = target - month_number(rule['anchor'])
+        due = step and elapsed >= 0 and elapsed % step == 0
+        reason = '确认一次性' if not step else f'确认每 {step} 个月'
+        if step:
+            reason += ' · 未到期' if not due else (' · 指定金额' if rule['fixed'] else
+                       f' · 近 {len(recent)} 次中位数' if recent else ' · 来源金额')
+        if recent:
+            values = [sample[2]/100 for sample in recent]
+            day = round(median(int(sample[1]['date'][-2:]) for sample in recent))
+            reason += f'（通常 {day} 日，{min(values):,.2f} 至 {max(values):,.2f}）'
+        predictions[key].append(dict(id=source['id'], date=source['date'], text=source['text'],
+            name=source['party'], party=clean(rule['party']), subject=rule['subject'], amount=amount,
+            estimate=estimate if due else 0, reason=reason, review=False, rule=rule['id']))
+    return selected, predictions
+
+
+def forecast(rows, month, out_rows, coverage, rules=()):
     """每家公司单独调用，返回每科目尚未发生的金额及逐笔预测依据。"""
     target = month_number(month)
+    selected, confirmed = learned(rows, rules, target, out_rows)
     groups = defaultdict(lambda: defaultdict(list))
+    for key in confirmed:
+        groups[key] = defaultdict(list)
     current = defaultdict(list)
     result = defaultdict(list)
     for r in rows:
@@ -131,7 +177,7 @@ def forecast(rows, month, out_rows, coverage):
         code = r['code']
         if not isinstance(code, int) or not 0 <= age <= 24:
             continue
-        if age and r['kind'] == '未兑付支票':
+        if r['id'] in selected or age and r['kind'] == '未兑付支票':
             continue
         key = (code, r['cur'], r['value'] >= 0)
         row = dict(id=r['id'], date=r['date'], text=r['text'], name=r['party'],
@@ -147,7 +193,7 @@ def forecast(rows, month, out_rows, coverage):
 
     for key, series in groups.items():
         code = key[0]
-        predictions = []
+        predictions = confirmed[key]
         has_previous = any(age == 1 for entries in series.values() for age, _ in entries)
         for entries in series.values():
             history = defaultdict(list)
@@ -163,6 +209,8 @@ def forecast(rows, month, out_rows, coverage):
         for old in predictions:
             for now in current[key]:
                 score = similarity(old, now)
+                if old.get('rule') and now['party']==old['party'] and now['subject']==old['subject']:
+                    score = 6
                 if score:
                     pairs.append((-score, abs(old['amount'] - now['amount']),
                                   abs(int(old['date'][-2:]) - int(now['date'][-2:])),
@@ -175,6 +223,8 @@ def forecast(rows, month, out_rows, coverage):
                        reason='已匹配本月' if rank != -1 else '同址等额租金，对方变化', review=rank == -1)
             if old['amount'] and abs(now['amount']) >= abs(old['amount']) * 3:
                 old.update(review=True, spike=True, reason='本月为历史金额的 %.2f 倍' % abs(now['amount']/old['amount']))
+            if old.get('rule'):
+                old['reason'] = '人工确认 · ' + old['reason']
             used.add(now['id'])
         if predictions:
             result[code].extend(predictions)

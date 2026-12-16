@@ -14,6 +14,7 @@ from datetime import date
 from pathlib import Path
 from flask import request, jsonify, send_file, g
 import desk_audit as audit
+import desk_patterns as patterns
 from desk_plan import PLAN_COMPANIES
 from desk_bank import cents, ledger, period, read_bank, reconcile
 
@@ -202,6 +203,13 @@ def register(api):
                 if detect and months and m not in months:
                     m=months[-1]
                 return dict(reconcile(db,acc,m,rows,errors),account=acc['id'],month=m,months=months)
+            if action=='patterns':
+                if cid not in PLAN_COMPANIES:
+                    raise ValueError('请选择资金计划范围内的公司')
+                if not post:
+                    if d.get('id'):
+                        return dict(items=patterns.revisions(db,cid,int(d['id'])))
+                    return dict(items=patterns.rules(db,cid))
             if action=='rules':
                 return dict(items=[dict(r) for r in db.execute('select * from desk_rule order by id desc')])
             if action=='jobs':
@@ -259,7 +267,7 @@ def register(api):
                         raise ValueError('该次打印已作废')
                 elif action=='remove-rule':
                     db.execute('delete from desk_rule where id=?',(int(d['id']),))
-                elif action in ('rule','budget'):
+                elif action in ('rule','budget','patterns'):
                     code=str(d.get('code') or '')
                     if not cid:
                         raise ValueError('请选择公司')
@@ -273,7 +281,11 @@ def register(api):
                             raise ValueError('计划行号无效')
                         if action=='rule' and (int(code) in incoming)!=(d.get('direction')=='in'):
                             raise ValueError('科目与收支方向不符')
-                    if action=='budget':
+                    if action=='patterns':
+                        if not code and not d.get('id'):
+                            raise ValueError('请选择计划科目')
+                        result=patterns.change(db,cid,d,g.desk_batch,cents)
+                    elif action=='budget':
                         period(m)
                         if not code:
                             raise ValueError('请选择计划科目')
