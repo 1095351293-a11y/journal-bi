@@ -204,9 +204,13 @@ def register(api):
                 if detect and months and m not in months:
                     m=months[-1]
                 return dict(reconcile(db,acc,m,rows,errors),account=acc['id'],month=m,months=months)
-            if action in ('subjects','extras'):
+            if action in ('subjects','subject-ai','extras'):
                 if cid not in PLAN_COMPANIES:
                     raise ValueError('该公司不在资金计划范围内')
+                if action=='subject-ai':
+                    if not post:
+                        return api.bad('请点击 AI 识别',405)
+                    return subjects.recognize(db,cid,d)
                 if action=='subjects':
                     return subjects.suggest(db,cid,d.get('rows',[]))
                 period(m)

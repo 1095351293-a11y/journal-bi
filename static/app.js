@@ -1875,7 +1875,8 @@ function openEntryModal(entryId, copy){
     </form>`);
 
   const form = $('#entryForm');
-  PlanSubjects.entry(form,acc);
+  if(typeof EntryEditor!=='undefined')EntryEditor.mount(form,acc,e);
+  else PlanSubjects.entry(form,acc);
 
   /* ---------- 集团下拨：勾上只是加个标记，支出照常填；保存时后端补一笔等额收入；该模式不要标签备注 ---------- */
   (function groupIn(){
@@ -2493,7 +2494,7 @@ function openEntryModal(entryId, copy){
           }
         }
       }
-      if(got.length){ ev.preventDefault(); queueFiles(got); }
+      if(got.length){ ev.preventDefault(); const panel=drop.closest('details');if(panel)panel.open=true;queueFiles(got); }
     }
     if(window.__aiPaste) document.removeEventListener('paste', window.__aiPaste);
     window.__aiPaste = onPaste;
@@ -2787,6 +2788,13 @@ function openEntryModal(entryId, copy){
         loadReminders();
       }catch(err){ alert(err.message); }
       return;
+    }
+    if(form.querySelector('.aiProject')?.textContent==='识别中…'){jfFlash('请等待项目识别完成');return}
+    if(form.finishProject){
+      if(form.dataset.matching)return;
+      form.dataset.matching='1';
+      try{await form.finishProject()}finally{delete form.dataset.matching}
+      if(!form.isConnected||entMode!=='normal')return;
     }
     const fd = new FormData(form);
     let debit = parseFloat(fd.get('debit'))||0, credit = parseFloat(fd.get('credit'))||0;

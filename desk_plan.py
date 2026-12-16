@@ -16,6 +16,20 @@ from desk_forecast import forecast, history_start, month_number
 PLAN_COMPANIES = frozenset({2, 10, 11, 12})
 
 
+# 这九个母项原为可直接填入的数值行，上级合计公式只引用母项。
+# 有子项时将本级直接发生数与子项相加，明细和净额仍按原始流水核算一次。
+PARENT_END = {62:64, 65:68, 87:89, 100:103, 104:109, 110:114, 117:122, 123:130, 131:133}
+
+
+def with_parent_totals(values):
+    result = dict(values)
+    for parent, end in PARENT_END.items():
+        children = [values.get(n) or 0 for n in range(parent+1,end+1)]
+        if any(children):
+            result[parent] = round((values.get(parent) or 0)+sum(children),2)
+    return result
+
+
 def format_bi_export(path, month, mode):
     """在写入公式缓存前裁剪临时成表，保留原模板和 D、E 列的公式位置。"""
     import openpyxl
@@ -31,6 +45,11 @@ def format_bi_export(path, month, mode):
                 del ws.column_dimensions[key]
             elif dim.max > 5:
                 dim.max = 5
+        for col in ('D','E'):
+            direct = {n:ws[col+str(n)].value for n in range(62,134)}
+            for parent, total in with_parent_totals(direct).items():
+                if parent in PARENT_END and total != direct[parent]:
+                    ws[col+str(parent)] = total
         ws.merge_cells('B3:E4')
         ws['B3'] = ws['B3'].value.strip()
         ws['D5'] = month[:4] + '年'
@@ -146,7 +165,8 @@ def generate(tmp, scripts, month, company, export, selected=''):
                     actual=round(agg[i,month,k],2),manual=k in budget) for k in sorted(codes)]
         profile=scripts.parent/'references'/'companies'/cfg['profile']
         # 预览与工作簿共用模板公式，受限资金第 139 行不计作本期流出。
-        preview={'D'+str(k):v for k,v in plan.items()}
+        displayed=with_parent_totals(plan)
+        preview={'D'+str(k):v for k,v in displayed.items()}
         preview['D8']=bal(i,p.month_end(pm))
         preview['D136']=0
         if historical:
@@ -177,7 +197,7 @@ def generate(tmp, scripts, month, company, export, selected=''):
             vals=p.inject(path)
             if not p.check(path,vals,bal,i,month):
                 raise ValueError('模板勾稽检查未通过')
-            if export=='plan' and any(abs(vals.get('D'+str(k),0)-v)>.005 for k,v in plan.items()):
+            if export=='plan' and any(abs(vals.get('D'+str(k),0)-v)>.005 for k,v in displayed.items()):
                 raise ValueError('导出金额与核定计划不符')
             if any(abs(vals.get(k,0)-v)>.005 for k,v in preview.items()):
                 raise ValueError('计划预览与模板公式不一致')

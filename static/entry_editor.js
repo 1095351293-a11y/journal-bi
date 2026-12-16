@@ -1,0 +1,221 @@
+'use strict';
+
+// 在原表单中移动现有字段，保留上传、调拨、标签和小明细的事件及保存流程。
+const EntryEditor={
+  mount(form,account,entry){
+    form.classList.add('compactEntry');
+    const grid=$('#nfGroup',form),fields=form.elements;
+    const field=id=>$(id,form).closest('.field');
+    const toggle=(name,title,icon,children,active=false)=>{
+      const part=document.createElement('details');
+      part.className='entryPanel';part.id='entry-'+name;
+      part.innerHTML=`<summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icon}"/></svg>${title}<i></i></summary><div class="form-grid"></div>`;
+      $('.form-grid',part).append(...children);
+      part.classList.toggle('hasValue',active);
+      return part;
+    };
+    const segment=$('#entModeSeg',form);
+    if(segment){
+      $('[data-emode="normal"]',segment).textContent='普通流水';
+      $('[data-emode="transfer"]',segment).textContent='资金调拨';
+      $('#tfGroup',form).prepend($('#entModeTip',form));
+      $('#entModeTip',form).classList.add('full');
+    }
+    const pay=toggle('pay','支付与打印','M5 9V3h14v6M5 17H2V9h20v8h-3M5 14h14v7H5z',
+      [field('#entPayMethod'),field('#entPrintTpl'),$('#entPayBox',form)],!!entry.pay_method||!!entry.print_tpl);
+    const split=toggle('split','小明细','M4 5h16M4 12h16M4 19h16',
+      [field('#itemEditor')],!!entry.items?.length);
+    const notes=toggle('notes','标签与备注','M3 3h9l10 10-9 9L3 12zM8 8h.01',
+      [field('#tagPicker'),$('#entNoteField',form)],!!entry.tags?.length||!!entry.note);
+    const files=toggle('files','电子凭证','M19 12l-8 8a6 6 0 0 1-8-8l9-9a4 4 0 0 1 6 6l-9 9a2 2 0 0 1-3-3l8-8',
+      [field('#attZone')],!!entry.attachments?.length);
+    const extras=document.createElement('div');
+    extras.className='entryPanels full';extras.append(pay,split,notes,files);
+    for(const section of extras.children){
+      section.addEventListener('toggle',()=>{
+        if(section.open)for(const other of extras.children)if(other!==section)other.open=false;
+      });
+    }
+    if($('#aiDrop',form)){
+      const ai=toggle('receipt','AI 识别单据','M4 3h16v18H4zM8 8h8M8 12h8M8 16h4',[field('#aiDrop')]);
+      ai.classList.add('full');
+      grid.prepend(ai);
+      const trigger=document.createElement('button');
+      trigger.type='button';trigger.className='receiptToggle';
+      trigger.innerHTML=$('summary',ai).innerHTML;
+      trigger.setAttribute('aria-controls',ai.id);
+      segment.append(trigger);
+      trigger.onclick=()=>ai.open=!ai.open;
+      ai.ontoggle=()=>trigger.setAttribute('aria-expanded',String(ai.open));
+    }
+    const acc=fields.account_id?.closest('.field')||document.createElement('div');
+    acc.className='field entryAccount';
+    if(!fields.account_id){
+      acc.innerHTML=`<label>账户</label><div class="entryAccountName">${esc(account.name)} · ${esc(account.currency)}</div>`;
+    }else{
+      const label=$('label',acc);
+      label.title=label.textContent;label.textContent='账户';
+    }
+    const flags=document.createElement('div');flags.className='entryFlags full';
+    flags.append(field('#pendChk'),field('#grpInChk'));
+    for(const [label,text] of [[$('#pendChk',flags),'未兑现 / 未到账'],[$('#grpInChk',flags),'集团下拨']]){
+      const wrap=label.parentElement;
+      wrap.title=wrap.textContent.trim();wrap.replaceChildren(label,text);
+    }
+    const project=fields.project.parentElement;
+    project.classList.add('full','entryProject');
+    const amounts=document.createElement('div');
+    amounts.className='entryAmounts full';
+    amounts.append(fields.debit.parentElement,fields.credit.parentElement);
+    grid.append(acc,field('#entDate'),fields.description.parentElement,fields.party.parentElement,
+      fields.check_no.parentElement,amounts,project,flags,extras);
+    const submit=$('[type=submit]',form);
+    if(!entry.id)submit.textContent='保存流水';
+    form.addEventListener('invalid',ev=>{
+      const details=ev.target.closest('details');
+      if(details)details.open=true;
+    },true);
+    if(!entry.transfer_id)this.project(form,account,entry);
+  },
+  project(form,account,entry){
+    const fields=form.elements,raw=fields.project,wrap=raw.parentElement;
+    const label=$('label',wrap);
+    label.htmlFor='entryProjectSelect';
+    label.insertAdjacentHTML('beforeend','<span class="projectStatus" role="status"></span>');
+    const status=$('.projectStatus',wrap);
+    const controls=document.createElement('div');controls.className='projectControls';
+    controls.innerHTML=`<select id="entryProjectSelect" class="inp" aria-label="资金计划项目"></select>
+      <button type="button" class="btn aiProject" title="仅将摘要、收支方向和候选项目发送给已配置的 AI 模型">AI 识别</button>`;
+    raw.before(controls);
+    const select=$('select',controls),ai=$('button',controls);
+    let revision=0,timer,latest='',catalog=[],mode=raw.value?'saved':'auto',direction='',cid=0,loading;
+    const saved=raw.value;
+    let previousText=fields.description.value.trim(),both=false;
+    form.finishProject=async()=>{
+      while(form.isConnected&&(timer||loading)){
+        const pending=timer?start():loading;
+        await pending;
+        if(pending===loading)loading=null;
+      }
+    };
+    let start;
+    const options=()=>{
+      const groups=new Map();
+      for(const c of catalog.filter(c=>(both||c.direction===direction)&&!c.hasChildren)){
+        const title=(both?(c.direction==='in'?'收入 · ':'支出 · '):'')+c.activity+' · '+(c.parent||'其他项目');
+        if(!groups.has(title))groups.set(title,[]);
+        groups.get(title).push(c);
+      }
+      select.innerHTML='<option value="">自动匹配</option>'+
+        [...groups].map(([title,choices])=>`<optgroup label="${esc(title)}">${choices.map(c=>
+          `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</optgroup>`).join('')+
+        '<option value="free">手动填写其他项目…</option>';
+    };
+    const show=(code,source)=>{
+      const choice=catalog.find(c=>c.id===+code&&c.direction===direction&&!c.hasChildren);
+      if(mode==='saved'){
+        const found=raw.value.match(/^【计划(\d+)】/);
+        if(found&&catalog.some(c=>c.id===+found[1]&&c.direction===direction&&!c.hasChildren)){
+          select.value=found[1];raw.hidden=true;status.textContent='已保存';return;
+        }
+        mode='free';
+      }
+      raw.hidden=mode!=='free';
+      if(mode==='free'){select.value='free';status.textContent='手动填写';return}
+      select.value=choice?String(choice.id):'';
+      raw.value=choice?'【计划'+choice.id+'】'+choice.name:'';
+      status.textContent=source;
+    };
+    const refresh=()=>{
+      const text=fields.description.value.trim(),party=fields.party.value.trim();
+      const company=accById(+fields.account_id?.value||account.id)?.company_id;
+      const noAmount=!+fields.debit.value&&!+fields.credit.value;
+      const picked=(mode==='manual'||mode==='ai'&&text===previousText)&&catalog.find(c=>c.id===+select.value);
+      const dir=+fields.debit.value?'in':+fields.credit.value?'out':picked?picked.direction:/^(收(?!费)|入账|存入|退回)|收入$/.test(text)?'in':'out';
+      const sig=JSON.stringify([company,dir,text,party]);
+      if(sig===latest){
+        if(both!==noAmount){
+          both=noAmount;
+          const current=select.value;
+          options();select.value=current;
+        }
+        return;
+      }
+      const switched=cid&&(cid!==company||direction!==dir);
+      const changed=!!latest;
+      const rebuild=both!==noAmount||switched;
+      both=noAmount;
+      latest=sig;cid=company;direction=dir;
+      const id=++revision;
+      clearTimeout(timer);timer=null;loading=null;
+      if((switched&&mode!=='free')||(mode==='ai'&&text!==previousText)||(mode==='saved'&&text!==previousText&&saved.startsWith('【计划')))mode='auto';
+      previousText=text;
+      const available=[2,10,11,12].includes(+company);
+      if(mode==='auto'&&(available||switched))raw.value='';
+      if(!available)mode='free';
+      else if(switched&&mode==='free'&&!raw.value)mode='auto';
+      raw.hidden=available&&mode!=='free';controls.hidden=!available;status.textContent='';
+      ai.disabled=!text||!catalog.length;ai.textContent='AI 识别';
+      if(!available)return;
+      if(!catalog.length||rebuild){
+        const current=select.value;
+        options();
+        if(mode!=='auto')select.value=current;
+      }
+      if(mode!=='auto'&&catalog.length&&!switched){status.textContent=mode==='manual'?'手动选择':mode==='saved'?'已保存':mode==='ai'?'AI 识别':'手动填写';return}
+      if(mode==='auto'){select.value='';status.textContent=text?'匹配中…':''}
+      const query=async()=>{
+        try{
+          const data=await PlanSubjects.fetch(company,[{text,party,direction:dir}]);
+          if(id!==revision||!form.isConnected)return;
+          catalog=data.codes;options();ai.disabled=!text||ai.textContent==='识别中…';
+          const item=data.items[0];
+          show(text?item.code:null,text?(item.code?'自动匹配':item.reason):'');
+        }catch(e){
+          if(id!==revision)return;
+          status.textContent='匹配不可用，可手动填写';
+          raw.hidden=false;controls.hidden=true;mode='free';ai.textContent='AI 识别';
+        }
+      };
+      start=()=>{clearTimeout(timer);timer=null;return loading=query()};
+      if(changed&&catalog.length)timer=setTimeout(start,180);else start();
+    };
+    select.onchange=()=>{
+      clearTimeout(timer);timer=null;loading=null;++revision;
+      ai.disabled=!fields.description.value.trim();ai.textContent='AI 识别';
+      if(!select.value){mode='auto';latest='';refresh();return}
+      mode=select.value==='free'?'free':'manual';
+      if(mode==='manual'&&both){
+        direction=catalog.find(c=>c.id===+select.value).direction;
+        latest=JSON.stringify([cid,direction,fields.description.value.trim(),fields.party.value.trim()]);
+      }
+      if(mode==='free')raw.value=saved&&!saved.startsWith('【计划')?saved:'';
+      show(select.value,'手动选择');
+      if(mode==='free')raw.focus();
+    };
+    ai.onclick=async()=>{
+      const text=fields.description.value.trim();
+      if(!text||form.dataset.matching)return;
+      const before=revision;
+      ai.disabled=true;ai.textContent='识别中…';
+      if(mode==='auto')await form.finishProject();
+      if(before!==revision||!form.isConnected||controls.hidden)return;
+      const id=++revision;
+      ai.disabled=true;
+      status.textContent='正在识别';
+      try{
+        const result=await jpost('/api/desk/subject-ai',{company:cid,text,direction});
+        if(!form.isConnected||id!==revision)return;
+        mode='ai';show(result.code,'AI 识别');
+      }catch(e){
+        if(id===revision)status.textContent=e.message;
+      }finally{
+        if(id===revision){ai.disabled=false;ai.textContent='AI 识别'}
+      }
+    };
+    for(const k of ['account_id','description','party','debit','credit']){
+      fields[k]?.addEventListener(k==='account_id'?'change':'input',refresh);
+    }
+    refresh();
+  }
+};

@@ -36,6 +36,36 @@ class PlanToolsTest(unittest.TestCase):
         self.assertEqual([x['code'] for x in s.suggest(self.db,2,rows)['items']],[40,15,50,50,52,None,None])
         self.assertIsNone(s.explicit('【计划40】 工资','in',s.catalog()[1]))
 
+    def test_recognize_project(self):
+        import print_ai
+        for code in s.catalog()[1].values():
+            code.update(activity='经营活动',parent='测试母项',name='测试子项',hasChildren=code['id']==40)
+        data=dict(text='支付办公费用',direction='out',party='不发送单位',amount=123456)
+        with patch.object(print_ai,'_cfg',return_value=dict(base_url='http://localhost',model='test')), \
+             patch.object(print_ai,'_ask_json',return_value=dict(code=52)) as ask:
+            self.assertEqual(s.recognize(self.db,2,data),dict(code=52))
+            prompt=ask.call_args.args[1]
+            self.assertIn(data['text'],prompt)
+            self.assertNotIn(data['party'],prompt)
+            self.assertNotIn('123456',prompt)
+            for wrong in (15,40,999,None,'abc'):
+                ask.return_value=dict(code=wrong)
+                with self.assertRaises(ValueError):
+                    s.recognize(self.db,2,data)
+            ask.reset_mock()
+            for bad in ('换汇',''):
+                with self.assertRaises(ValueError):
+                    s.recognize(self.db,2,dict(data,text=bad))
+            ask.assert_not_called()
+
+    def test_parent_totals(self):
+        from desk_plan import with_parent_totals
+        raw={62:1.11,63:10,64:2.22,88:3.33,125:4.44,130:5.55,131:7}
+        result=with_parent_totals(raw)
+        self.assertEqual([result[k] for k in (62,87,123,131)],[13.33,3.33,9.99,7])
+        self.assertEqual(raw[62],1.11)
+        self.assertNotIn(87,raw)
+
     def test_extra_scope(self):
         data=dict(text='租金',code=50,direction='out',amount='12.34')
         s.save_extra(self.db,2,'2026-12',data,cents)

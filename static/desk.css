@@ -223,3 +223,62 @@ body{font-variant-numeric:tabular-nums}
 .entrySubject .dbar{padding:8px;background:#eef6ff;border-radius:8px;font-size:12px;color:#24496d}
 .entrySubject .inp,.extraForm select[name=code]{width:auto;max-width:100%;flex:1;min-width:120px}
 @media(max-width:680px){.extraFields{grid-template-columns:1fr 1fr}.extraFields label:first-child{grid-column:1/-1}}
+
+/* 日记账新增和编辑共用紧凑表单 */
+#modalOverlay:has(.compactEntry){align-items:safe center;padding-block:3vh}
+#modalBox:has(.compactEntry){width:690px;max-height:94vh;padding:21px 24px 16px;border-radius:18px}
+#modalBox:has(.compactEntry) .modal-title{font-size:18px;color:#102b49;margin-bottom:14px}
+.compactEntry [hidden]{display:none!important}
+.compactEntry .ent-mode{border:none;padding:0;background:none;gap:0;margin-bottom:16px}
+.compactEntry .ent-mode-btn{border:none;background:#f1f5fa;color:#5a7088;border-radius:0 8px 8px 0;padding:8px 19px}
+.compactEntry .ent-mode-btn:first-child{border-radius:8px 0 0 8px}
+.compactEntry .ent-mode-btn.on{background:#e5efff;color:#185bc9;box-shadow:inset 0 0 0 1px #a9cbfc;border-radius:8px}
+.compactEntry #nfGroup,.compactEntry .entryAmounts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px 16px}
+.compactEntry .field{min-width:0}
+.compactEntry .field>label{font-size:13px;color:#405975;font-weight:500;margin-bottom:5px}
+.compactEntry .field>.inp,.compactEntry .projectControls .inp,.entryAccountName{height:37px;font-size:14px;border-color:#d5dfeb}
+.compactEntry .field>textarea.inp{height:auto;width:100%}
+.entryAccountName{padding:9px 12px;color:#224565;background:#f2f6fb;border-radius:8px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#entAccTip:empty,.compactEntry #entPayMethod+span,#entry-receipt>summary{display:none}
+.compactEntry #entModeTip{line-height:1.6;color:#60758f}
+.compactEntry .entryAmounts{padding:12px 14px;background:#f5f8fc;border-radius:10px}
+.compactEntry .entryAmounts .inp{font-size:16px;font-variant-numeric:tabular-nums}
+.compactEntry .entryAmounts label:before{display:inline-block;content:'';width:7px;height:7px;background:#168967;border-radius:50%;margin-right:6px;vertical-align:2px}
+.compactEntry .entryAmounts .field+ .field label:before{background:#db7854}
+.entryFlags,.projectControls{display:flex;gap:10px;align-items:center}
+.entryFlags{gap:24px}
+.compactEntry .entryFlags label{margin:0;font-weight:400;color:#445c75}
+.compactEntry input[type=checkbox]{accent-color:#2462cc;margin:0}
+.projectStatus{font-size:12px;color:#3266a6;font-weight:400;margin-left:10px}
+.projectControls .inp{flex:1;min-width:0}
+.compactEntry .aiProject,.compactEntry .receiptToggle{color:#195eca;background:#f3f8ff;border:1px solid #cbdffb;border-radius:8px;font-weight:500;font-size:13px;cursor:pointer;padding:8px 13px;white-space:nowrap}
+.compactEntry .aiProject:disabled{color:#8595ae;cursor:default;background:#fafbfd;border-color:#e0e6ef}
+.compactEntry .receiptToggle{margin-left:auto;display:flex;align-items:center;gap:6px}
+.compactEntry:has([data-emode=transfer].on) .receiptToggle{display:none}
+.entryPanels{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;border-top:1px solid #e8edf4;padding-top:13px}
+.entryPanels .entryPanel{display:contents}
+.entryPanels .entryPanel::details-content{grid-column:1/-1;order:2}
+.entryPanels .entryPanel:not([open])::details-content{display:none}
+.entryPanel summary{display:flex;align-items:center;justify-content:center;gap:6px;font-size:13px;padding:9px 0;cursor:pointer;list-style:none;border:1px solid #dae3f0;color:#3b5777;border-radius:8px}
+.entryPanel summary::-webkit-details-marker{display:none}
+.entryPanel summary:after{content:'⌄';margin-left:2px;line-height:10px;transform:translateY(-2px)}
+.entryPanel[open] summary:after{transform:rotate(180deg) translateY(-2px)}
+.entryPanel summary i,.receiptToggle i{display:none}
+.entryPanel.hasValue summary i{display:block;width:5px;height:5px;border-radius:50%;background:#2877df}
+.entryPanel summary:hover,.entryPanel[open] summary,.receiptToggle[aria-expanded=true],.compactEntry .aiProject:enabled:hover{background:#eef5ff;color:#145bbf;border-color:#a9cafa}
+.compactEntry svg{width:16px;height:16px;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;fill:none}
+.entryPanel>.form-grid{grid-column:1/-1;order:2;padding:12px;border-radius:10px;background:#f6f9fd;grid-template-columns:repeat(2,minmax(0,1fr))}
+.entryPanel:not([open])>.form-grid{display:none}
+#modalBox .compactEntry .modal-actions{margin:15px -24px -16px;padding:13px 24px 16px;bottom:-16px}
+.compactEntry .modal-actions .btn{min-width:82px;padding:9px 15px}
+@media(max-width:620px){
+  #modalBox:has(.compactEntry){padding-inline:14px}
+  #modalBox .compactEntry .modal-actions{margin-inline:-14px;padding-inline:14px}
+  .entryPanels{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .compactEntry .ent-mode-btn,.compactEntry .receiptToggle,.compactEntry .aiProject{padding:8px;font-size:12px}
+  .compactEntry #nfGroup,.compactEntry .entryAmounts{gap:10px}
+  .compactEntry .entryAmounts{padding:10px}
+  .entryPanel>.form-grid{grid-template-columns:minmax(0,1fr);overflow:auto}
+  .compactEntry .entryAmounts .field>label{font-size:11px}
+  .compactEntry .modal-actions .btn{min-width:auto;padding-inline:10px}
+}
