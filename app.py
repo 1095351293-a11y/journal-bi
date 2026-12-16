@@ -1680,6 +1680,34 @@ def clear_entry_marks(eid):
     return jsonify({'ok': True})
 
 
+def merge_details(rows, sub):
+    """界面和助手按日期、流水号排序，父记录只贡献摘要，有明细时只累计明细。"""
+    from desk_bank import cents
+    items = []
+    subtotals = {}
+    for r in rows:
+        begin = len(items)
+        its = sub.get(r['id']) or []
+        if its:
+            for it in its:
+                items.append({'description': it['description'], 'party': it['party'],
+                              'amount': it['amount'], 'note': it['note']})
+        else:
+            amt = r['debit'] or r['credit']
+            if amt:
+                items.append({'description': r['description'], 'party': r['party'],
+                              'amount': amt, 'note': r['note']})
+        subtotal = 0
+        for it in items[begin:]:
+            value = abs(cents(it['amount']))
+            it['amount'] = value / 100
+            subtotal += value
+        subtotals[r['id']] = subtotal / 100
+    if len(items) < 2:
+        raise ValueError('这些流水金额都是 0，没有可合并的内容')
+    desc = '；'.join((r['description'] or '').strip() for r in rows if (r['description'] or '').strip())
+    return items, subtotals, sum(cents(it['amount']) for it in items)/100, desc or f'合并 {len(rows)} 笔'
+
 def merge_entries_db(db, ids, date_v='', desc_v=''):
     """把 ids 里的几笔合成一笔（供界面和 AI 共用）。
 
@@ -1708,21 +1736,7 @@ def merge_entries_db(db, ids, date_v='', desc_v=''):
 
     # 明细：原有明细的流水先展开，避免层级被压掉
     sub = entry_items_map(db, ids)
-    items = []
-    for r in rows:
-        its = sub.get(r['id']) or []
-        if len(its) >= 2:
-            for it in its:
-                items.append({'description': it['description'], 'party': it['party'],
-                              'amount': it['amount'], 'note': it['note']})
-        else:
-            amt = r['debit'] or r['credit']
-            if amt:
-                items.append({'description': r['description'], 'party': r['party'],
-                              'amount': amt, 'note': r['note']})
-    if len(items) < 2:
-        raise ValueError('这些流水金额都是 0，没有可合并的内容')
-    total = round(sum(float(it['amount']) for it in items), 2)
+    items, _, total, combined = merge_details(rows, sub)
 
     date_v = (date_v or '').strip()
     if date_v and not DATE_RE.match(date_v):
@@ -1730,7 +1744,7 @@ def merge_entries_db(db, ids, date_v='', desc_v=''):
     date_v = date_v or rows[0]['date']
     pend_v = 1 if all(r['pending'] for r in rows) else 0
     date_v = pend_date(pend_v, date_v)   # 合并后仍是待兑付 ⇒ 日期绑定今天
-    desc_v = (desc_v or '').strip() or rows[0]['description'] or f'合并 {len(rows)} 笔'
+    desc_v = (desc_v or '').strip() or combined
     same = lambda k: rows[0][k] if len({(r[k] or '') for r in rows}) == 1 else ''
     tag_ids = {r['tag_id'] for r in db.execute(
         f'SELECT tag_id FROM entry_tags WHERE entry_id IN ({ph})', ids).fetchall()}

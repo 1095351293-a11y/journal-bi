@@ -6,7 +6,7 @@
 <title>日记账 BI 系统</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css?v=2.27.5">
-<link rel="stylesheet" href="desk.css?v=3.7.0">
+<link rel="stylesheet" href="desk.css?v=3.8.0">
 </head>
 <body>
 <div id="app">
@@ -33,16 +33,17 @@
       <button class="nav-btn" data-action="nav" data-view="orgs">🏢 公司与账户</button>
       <button class="nav-btn" data-action="nav" data-view="settings">⚙️ 设置</button>
     </nav>
-    <div class="side-foot">
-      数据保存在本机<br>data\journal.db 与 data\uploads\<br>设置页可一键备份
-    </div>
+    <div class="side-foot" title="账本和凭证保存在本机的 data 目录"><span>数据保存在本机</span><button data-action="nav" data-view="settings" type="button">备份设置</button></div>
   </aside>
   <main id="main">
     <header id="topbar">
       <div id="viewTitle">总览看板</div>
       <div class="topbar-tools">
-        <input id="globalSearch" class="inp" placeholder="🔍 全局搜索：摘要 / 单据号 / 对方单位 / 项目 …  (回车)">
-        <button class="btn primary" data-action="master-export" title="全量导出：目录 + 每个账户一个工作表 + 定期存款">📤 全量导出</button>
+        <label class="global-query"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.8"/><path d="m16 16 5 5"/></svg>
+          <input id="globalSearch" class="inp" aria-label="全局搜索" placeholder="搜索摘要、单据号、对方单位或项目" title="按回车搜索全部流水"><kbd>↵</kbd>
+        </label>
+        <button class="btn" data-action="master-export" title="全量导出：目录 + 每个账户一个工作表 + 定期存款"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>全量导出</button>
+        <button id="agentFab" class="agent-fab" data-action="agent-toggle" title="账务助手（Alt+A）" aria-label="打开账务助手"><svg class="ag-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3c.6 6 2.5 8 8 9-5.5 1-7.4 3-8 9-.8-6-2.5-8-8-9 5.5-1 7.2-3 8-9zM19 2v6m-3-3h6"/></svg></button>
       </div>
     </header>
     <div id="deskTabs"></div>
@@ -53,7 +54,6 @@
 <datalist id="dlParties"></datalist>
 
 <!-- Agent（右侧抽屉，不遮挡主页面） -->
-<button id="agentFab" class="agent-fab" data-action="agent-toggle" title="账务助手（Alt+A）" aria-label="打开账务助手"><svg class="ag-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3c.6 6 2.5 8 8 9-5.5 1-7.4 3-8 9-.8-6-2.5-8-8-9 5.5-1 7.2-3 8-9zM19 2v6m-3-3h6"/></svg></button>
 <div id="agentMask" class="agent-mask" data-action="agent-toggle"></div>
 <aside id="agentDock" class="agent-dock" aria-hidden="true">
   <div class="agent-grip" id="agentGrip" title="拖动调整宽度"></div>
@@ -113,7 +113,7 @@
 <script src="ticket.js?v=3.0.0"></script>
 <script src="learning.js?v=3.7.0"></script>
 <script src="entry_editor.js?v=3.7.0"></script>
-<script src="app.js?v=3.7.0"></script>
+<script src="app.js?v=3.8.0"></script>
 <script>
 /* 深链接：#agent 直接打开助手（方便收藏 / 排查问题） */
 if(/[#&]agent/.test(location.hash)){

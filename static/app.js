@@ -291,6 +291,7 @@ function switchView(v, opt){
   Desk.depart(v);
   if(S.view!==v)window.scrollTo(0,0);
   S.view = v;
+  $('#content').dataset.view=v;
   $$('#nav .nav-btn').forEach(b=>b.classList.toggle('active', b.dataset.view===v));
   $('#viewTitle').textContent = TITLES[v]||v;
   try{ localStorage.setItem(VIEW_KEY, v); }catch(e){}
@@ -757,7 +758,7 @@ async function renderDashboard(){
     return `
       <div class="card">
         <div class="row spread">
-          <b>${isCash?'💵 ':''}${esc(a.name)}</b><span class="cur-chip">${esc(a.currency)}</span>
+          <b>${esc(a.name)}</b><span class="cur-chip">${esc(a.currency)}</span>
         </div>
         ${a.account_no?`<div class="small muted acct-no" style="margin:3px 0 8px" title="账号">${esc(a.account_no)}</div>`:'<div style="height:8px"></div>'}
         <div style="font-size:21px;font-weight:700" class="num ${isCash?'':'green'}">${fmt(a.bank_bal)}</div>
@@ -798,10 +799,10 @@ async function renderDashboard(){
 
   // 看板只留「账户余额」卡片；顶部 KPI 概览、提醒条与收支柱状图已按要求去掉
   c.innerHTML = `
-  <div class="section-title">🏦 ${esc(isAllCo()?'全部公司':(comp?.name||''))} · 账户余额</div>
+  <div class="section-title">${esc(isAllCo()?'全部公司':(comp?.name||''))} · 账户余额</div>
   ${cardsHTML}
 
-  <div class="section-title">💰 定期存款概览</div>
+  <div class="section-title">定期存款概览</div>
   <div class="card" style="padding:0">
     <table class="tbl"><thead><tr>
       <th>银行</th><th>定单号</th><th>币别</th><th class="num">本金</th><th>存期</th>
@@ -880,10 +881,10 @@ async function renderCash(){
     <span class="sep"></span>
     <button class="btn primary" data-action="cash-add"${allCo?' disabled title="盘点单要归属到某个公司，请先选择具体公司"':''}>＋ 新建盘点</button>
     ${allCo
-      ? `<span class="btn" style="opacity:.45;cursor:not-allowed" title="导出盘点表需要指定公司">📥 导出Excel</span>`
-      : `<button class="btn" data-action="cash-export">📥 导出Excel</button>`}
-    <button class="btn" data-action="cash-goto-journal">📖 现金流水</button>
-    <span class="hint">盘点按面额录入张数，系统自动算实有金额与差异；每行「复制」可照上一张单快速新建</span>
+      ? `<span class="btn" style="opacity:.45;cursor:not-allowed" title="导出盘点表需要指定公司">导出 Excel</span>`
+      : `<button class="btn" data-action="cash-export">导出 Excel</button>`}
+    <button class="btn" data-action="cash-goto-journal">现金流水</button>
+    <span class="hint">按面额录入张数后，自动计算实有金额和差额。</span>
   </div>
 
   ${!cashAccs.length ? `<div class="card empty-hint">${allCo?'':'该公司'}还没有库存现金账户。去「公司与账户」新增账户，类型选<b>现金</b>（建议按币种各建一个）。</div>` : ''}
@@ -900,7 +901,7 @@ async function renderCash(){
       <div class="k-sub">${last?`账面 ${fmtI(last.book_total)}　${last.diff_total>0.005?'盘盈':(last.diff_total<-0.005?'盘亏':'账实相符')}`:'—'}</div></div>
   </div>
 
-  <div class="section-title">💵 现金账户余额（截至 ${esc(cashDate||'—')}）</div>
+  <div class="section-title">现金账户余额（截至 ${esc(cashDate||'—')}）</div>
   ${allCo
     ? (S.companies.map(cp=>{
         const list = books.filter(a=>a.company_id===cp.id);
@@ -917,7 +918,7 @@ async function renderCash(){
       }).join('') || '<div class="card empty-hint">暂无现金账户</div>')
     : `<div class="grid-cards">${books.map(cashCard).join('') || '<div class="card empty-hint">暂无现金账户</div>'}</div>`}
 
-  <div class="section-title">📋 现金盘点记录（${counts.length} 张）</div>
+  <div class="section-title">现金盘点记录（${counts.length} 张）</div>
   <div class="card" style="padding:0">
     <table class="tbl"><thead><tr>
       <th>盘点日期</th><th>币种</th><th class="num">账面应有</th><th class="num">盘点实有</th>
@@ -1265,13 +1266,13 @@ function jrAccBar(a){
   const no = String(a.account_no||'').trim();
   return `
   <div class="jr-acc-bar">
-    <span class="jab-ico">${isCash?'💵':'🏦'}</span>
+    <span class="jab-kind">${isCash?'现金':'银行'}</span>
     ${co?`<span class="jab-co">${esc(co.name)}</span><span class="jab-dot">·</span>`:''}
     <b class="jab-name">${esc(a.name)}</b>
     <span class="cur-chip">${esc(a.currency)}</span>
     ${no
       ? `<span class="jab-lbl">账号</span><span class="jab-no" title="点击复制账号" data-action="copy-acct" data-no="${esc(no)}">${esc(no)}</span>
-         <button class="btn sm jab-copy" data-action="copy-acct" data-no="${esc(no)}" title="复制账号">📋 复制账号</button>`
+         <button class="btn sm jab-copy" data-action="copy-acct" data-no="${esc(no)}" title="复制账号">复制账号</button>`
       : `<span class="jab-lbl">${isCash?'现金账户（无账号）':'未填账号'}</span>
          ${isCash?'':`<button class="btn sm jab-copy" data-action="acc-edit" data-id="${a.id}" title="在「公司与账户」里补充账号">补账号</button>`}`}
     ${a.bank?`<span class="jab-bank">${esc(a.bank)}</span>`:''}
@@ -1369,7 +1370,7 @@ async function renderJournal(){
     : bookedRows.map(e=>journalRow(e,'booked')).join('');
 
   c.innerHTML = `
-  <div class="toolbar">
+  <div class="toolbar journal-filters">
     ${jrPickHTML()}
     <select id="jrPreset" class="inp" data-change="jr-preset" style="width:auto">
       <option value="all" ${S.jr.preset==='all'?'selected':''}>全部日期</option>
@@ -1390,24 +1391,25 @@ async function renderJournal(){
       ${S.tags.map(t=>`<option value="${t.id}" ${+S.jr.tagId===t.id?'selected':''}>${esc(t.name)}</option>`).join('')}
     </select>
     <input id="jrQ" class="inp" style="width:200px" placeholder="筛选：摘要/单据号…" value="${esc(S.jr.q)}">
-    <span class="sep"></span>
-    <a class="btn" href="/api/export/excel?type=journal&account_id=${S.jr.accId}&from=${S.jr.from}&to=${S.jr.to}&tag_id=${S.jr.tagId||''}&q=${encodeURIComponent(S.jr.q)}&group=${jrGroupMonth&&canGroup?1:0}">📥 导出Excel</a>
-    <button class="btn" data-action="planner" data-id="${S.jr.accId}">🧮 资金规划</button>
+    <div class="journal-actions">
+    <a class="btn" href="/api/export/excel?type=journal&account_id=${S.jr.accId}&from=${S.jr.from}&to=${S.jr.to}&tag_id=${S.jr.tagId||''}&q=${encodeURIComponent(S.jr.q)}&group=${jrGroupMonth&&canGroup?1:0}">导出 Excel</a>
+    <button class="btn" data-action="planner" data-id="${S.jr.accId}">资金规划</button>
     ${jrSelectMode
-      ? `<button class="btn primary" data-action="jr-merge"${jrSelected.size<2?' disabled':''}>🔗 合并选中${jrSelected.size?`（${jrSelected.size} 笔）`:''}</button>
+      ? `<button class="btn primary" data-action="jr-merge"${jrSelected.size<2?' disabled':''}>合并选中${jrSelected.size?`（${jrSelected.size} 笔）`:''}</button>
          <button class="btn" data-action="jr-select" data-on="0">取消多选</button>`
       : `<button class="btn" data-action="jr-select" data-on="1" title="勾选几笔合成一笔：合计记一笔，每笔变成小明细">多选操作</button>`}
     <button class="btn primary" data-action="entry-add">＋ 新增流水</button>
+    </div>
   </div>
-  ${jrSelectMode?`<div class="hint mb pick-bar">🔗 <b>多选合并</b>：勾选同一个账户、同一方向（都是收入或都是支出）的几笔，点「合并选中」。合并后账上只留一笔合计金额，每笔原样成为小明细，<b>导出时按小笔逐行展开</b>。已选 <b>${jrSelected.size}</b> 笔${jrSelTip()}</div>`:''}
+  ${jrSelectMode?`<div class="hint mb pick-bar">请选择同一账户的收入或支出。已选 <b>${jrSelected.size}</b> 笔${jrSelTip()}</div>`:''}
   ${jrAccBar(acc)}
-  <div class="hint mb jr-scroll-tip" id="jrScrollTip" hidden>↔ 窗口放不下全部列，表格可以左右拖动：<b>标签 / 备注</b>在最右边，拖底部滚动条或按住 Shift 滚鼠标滚轮就能看到。</div>
+  <div class="hint mb jr-scroll-tip" id="jrScrollTip" hidden>横向滚动查看其余列，可按住 Shift 滚动鼠标滚轮。</div>
   <div class="tbl-wrap">
     <table class="tbl" id="jrTable">
       <thead><tr>
         <th class="chk-cell"></th>
         <th>日期</th>${nar?'':'<th class="jr-no">单据号</th>'}<th>摘要</th>
-        <th class="num"${nar?' title="收入（借方）"':''}>${nar?'收入':'收入（借方）'}</th><th class="num"${nar?' title="支出（贷方）"':''}>${nar?'支出':'支出（贷方）'}</th><th class="num"${nar?' title="实际余额"':''}>${nar?'余额':'实际余额'}</th>${nar?'':'<th class="jr-opt">标签</th><th class="jr-opt">凭证</th><th class="jr-opt">状态</th>'}<th class="jr-ops"></th>
+        <th class="num"${nar?' title="收入（借方）"':''}>${nar?'收入':'收入（借方）'}</th><th class="num"${nar?' title="支出（贷方）"':''}>${nar?'支出':'支出（贷方）'}</th><th class="num"${nar?' title="实际余额"':''}>${nar?'余额':'实际余额'}</th>${nar?'':'<th class="jr-opt">标签</th><th class="jr-opt">凭证</th><th class="jr-opt">状态</th>'}<th class="jr-ops">操作</th>
       </tr></thead>
       <tbody>
       ${openBalBooked!==null?`
@@ -1453,7 +1455,7 @@ async function renderJournal(){
   if(wrap){
     wrap.addEventListener('scroll', ()=>jrScrollHint(wrap), { passive:true });
     Ledger.mount();
-    PlanSubjects.ledger(acc).catch(()=>{});
+    $('#ledgerBar').append($('.journal-actions'));
     jrFitWrap(wrap);
     jrScrollHint(wrap);
   }
@@ -1515,7 +1517,7 @@ function journalRow(e, sec){
       <td class="chk-cell">${chkCell}</td>
       <td style="white-space:nowrap">${esc(e.date)}${outOfRange?'<span class="cur-chip" title="不在上方所选日期范围内">非本期</span>':''}</td>
       ${nar?'':`<td class="jr-no" style="white-space:nowrap">${esc(e.check_no)}</td>`}
-      <td class="desc-cell">${esc(e.description)}${e.transfer_id?`<span class="item-badge tr-badge" title="资金调拨${e.transfer_peer?'，与流水 #'+e.transfer_peer+' 成对记账':'（调出到集团外部）'}">🔄 调拨</span>`:''}${combo?`<span class="item-badge" data-action="entry-items" data-id="${e.id}" title="这笔是多笔合记，点开看小明细">${open?'▾':'▸'} 🧩 ${nItem} 笔</span>`:''}${e.party?`<div class="party">对方：${esc(e.party)}</div>`:''}${e.project?`<div class="party">项目：${esc(e.project)}</div>`:''}${meta?`<div class="jr-inline">${meta}</div>`:''}</td>
+      <td class="desc-cell">${esc(e.description)}${e.transfer_id?`<span class="item-badge tr-badge" title="资金调拨${e.transfer_peer?'，与流水 #'+e.transfer_peer+' 成对记账':'（调出到集团外部）'}">🔄 调拨</span>`:''}${combo?`<span class="item-badge" data-action="entry-items" data-id="${e.id}" title="这笔是多笔合记，点开看小明细">${open?'▾':'▸'} 🧩 ${nItem} 笔</span>`:''}${e.party?`<div class="party">对方：${esc(e.party)}</div>`:''}${meta?`<div class="jr-inline">${meta}</div>`:''}</td>
       <td class="num green">${e.debit?fmt(e.debit):''}</td>
       <td class="num red">${e.credit?fmt(e.credit):''}</td>
       <td class="num">${e.pending?'<span class="muted">—</span>':fmt(e._bbal)}</td>
@@ -1523,8 +1525,8 @@ function journalRow(e, sec){
       <td class="jr-opt">${e.attachments.length?`<button class="attach-btn" data-action="entry-att" data-id="${e.id}">📎${e.attachments.length}</button>`:''}</td>
       <td class="jr-opt">${badge(e)}</td>`}
       <td class="jr-ops" style="white-space:nowrap">
-        <button class="btn sm ghost" data-action="agent-ask" title="让 Agent 看看这一笔"
-                data-ctx="${esc(`看看流水 #${e.id}：${e.date} ${e.description || ''}${e.party ? '，对方 ' + e.party : ''}，${e.debit ? '收入 ' + fmt(e.debit) : '支出 ' + fmt(e.credit)}`)}">🤖</button>
+        <button class="btn sm ghost" data-action="agent-ask" title="将这笔流水带入账务助手"
+                data-ctx="${esc(`看看流水 #${e.id}：${e.date} ${e.description || ''}${e.party ? '，对方 ' + e.party : ''}，${e.debit ? '收入 ' + fmt(e.debit) : '支出 ' + fmt(e.credit)}`)}">问助手</button>
         <button class="btn sm danger" data-action="entry-del" data-id="${e.id}"${e.transfer_id?' data-tr="1"':''}>删除</button></td>
     </tr>` + (open ? itemRows(e, sec) : '');
 }
@@ -1551,14 +1553,44 @@ function itemRows(e, sec){
 function jrSelTip(){
   const sel = (S.jr.entries||[]).filter(e=>jrSelected.has(e.id));
   if(!sel.length) return '';
-  const total = sel.reduce((s,e)=>s+(e.debit||e.credit||0),0);
+  const {total}=jrMergePreview(sel);
   const mixed = new Set(sel.map(e=>(e.debit?'in':'out'))).size > 1;
   return `　合计 <b>${fmt(total)}</b>`
     + (mixed?'　<span class="warn-txt">⚠️ 里面既有收入又有支出，不能合成一笔</span>':'');
 }
 
 /* 合并确认弹窗：合计金额 + 可改的日期/摘要，并列出将要变成明细的每一笔 */
+function jrMergePreview(entries){
+  const rows=[...entries].sort((a,b)=>a.date.localeCompare(b.date)||a.id-b.id);
+  const description=rows.map(e=>(e.description||'').trim()).filter(Boolean).join('；')||'合并 '+rows.length+' 笔';
+  const details=rows.flatMap(e=>(e.items?.length?e.items:[{description:e.description,party:e.party,amount:e.debit||e.credit}])
+    .map(it=>({...it,date:e.date,cents:Math.round(Math.abs(Number(it.amount)||0)*100)}))).filter(it=>it.cents);
+  const total=details.reduce((sum,it)=>sum+it.cents,0)/100;
+  return {rows,description,details,total};
+}
 function openMergeModal(){
+  const {rows,description,details,total}=jrMergePreview(Ledger.selected());
+  if(rows.length<2){alert('请至少选择两笔流水');return}
+  if(new Set(rows.map(e=>!!e.debit)).size>1){alert('请分别合并收入和支出');return}
+  const acc=accById(rows[0].account_id)||S.jr.account;
+  const income=!!rows[0].debit;
+  openModal(modalHead('合并流水')+`
+    <div class="merge-preview">
+      <div class="merge-summary"><div><b>${rows.length} 笔流水合为 1 笔</b><small>${esc(acc.name)} · ${details.length} 条明细</small></div>
+        <div><small>${income?'收入':'支出'}合计 · ${esc(acc.currency)}</small><strong class="num ${income?'green':'red'}">${fmt(total)}</strong></div>
+      </div>
+      <div class="field"><label for="mgDate">记账日期</label><input class="inp" type="date" id="mgDate" value="${rows[0].date}"></div>
+      <div class="field"><label for="mgDesc">合并摘要</label><textarea class="inp" rows="2" id="mgDesc">${esc(description)}</textarea></div>
+      <div class="merge-list">${details.map((it,i)=>`<div class="merge-line">
+        <span class="muted">${i+1}</span><span class="merge-desc">${esc(it.description||'无摘要')}${it.party?`<small>${esc(it.party)}</small>`:''}</span>
+        <span class="muted small">${esc(it.date)}</span><b class="num">${fmt(it.cents/100)}</b></div>`).join('')}</div>
+      <p class="hint">确认后，合并流水将替代原记录。凭证一并保留，导出时按明细逐行列出。</p>
+    </div>
+    <div class="modal-actions"><button class="btn" data-action="modal-close">取消</button>
+      <button class="btn primary" data-action="mg-ok">确认合并</button></div>`);
+}
+
+function openMergeModalLegacy(){
   const sel = (S.jr.entries||[]).filter(e=>jrSelected.has(e.id));
   if(sel.length < 2){ alert('至少要选 2 笔才能合并。'); return; }
   if(new Set(sel.map(e=>(e.debit?'in':'out'))).size > 1){
@@ -2912,7 +2944,7 @@ async function openPlanner(accId){
   const book = S.jr.entries.length ? S.jr.entries[S.jr.entries.length-1]._bal : acc.opening;
   const bank = book + pend.reduce((s,e)=>s+e.credit-e.debit,0);
 
-  openModal(modalHead(`🧮 资金规划 — ${esc(acc.name)}（${esc(acc.currency)}）`)+`
+  openModal(modalHead(`资金规划 — ${esc(acc.name)}（${esc(acc.currency)}）`)+`
     <div class="plan-sum" style="margin:0 0 12px">
       <div class="plan-row"><span>银行余额（扣除未兑现支票前）</span><span class="big green">${fmt(bank)}</span></div>
       <div class="plan-row"><span>账面余额（全部流水已记，即全部兑现后的余额）</span><span class="big">${fmt(book)}</span></div>
@@ -2968,16 +3000,16 @@ async function renderDeposits(){
   const soonN = list.filter(d=>depStatus(d).level===1).length;
   c.innerHTML = `
   <div class="toolbar">
-    <span class="hint">定期到期/转存请在此维护；到期利息＝本金×年利率×天数÷365（到期状态按今天 ${esc(S.today)} 计算）</span>
+    <span class="hint">到期利息 = 本金 × 年利率 × 天数 ÷ 365（截至 ${esc(S.today)} 计算）</span>
     <span class="sep"></span>
     ${withCo
-      ? `<span class="btn" style="opacity:.45;cursor:not-allowed" title="导出定期表需要指定公司">📥 导出Excel</span>`
-      : `<a class="btn" href="/api/export/excel?type=deposits&company_id=${S.company}">📥 导出Excel</a>`}
+      ? `<span class="btn" style="opacity:.45;cursor:not-allowed" title="导出定期表需要指定公司">导出 Excel</span>`
+      : `<a class="btn" href="/api/export/excel?type=deposits&company_id=${S.company}">导出 Excel</a>`}
     <button class="btn primary" data-action="dep-add"${withCo?' disabled title="新增定期要归属到某个公司，请先在左上角选择具体公司"':''}>＋ 新增定期</button>
   </div>
   ${(dueN||soonN)?`<div class="alert-bar">
     <span>⏰ ${dueN?`<b class="red">${dueN} 笔已到期</b>`:''}${dueN&&soonN?'　':''}${soonN?`<b class="amber">${soonN} 笔 30 天内到期</b>`:''}</span>
-    <span class="hint">红/黄底色行即为需关注项，请及时办理转存或支取</span>
+    <span class="hint">请及时办理转存或支取</span>
   </div>`:''}
   <div class="tbl-wrap" style="max-height:calc(100vh - 210px)">
     <table class="tbl"><thead><tr>
@@ -4123,7 +4155,7 @@ async function agentPeekEntry(eid){
         <span><i>公司</i>${esc(e.company_name || '')}</span>
         <span><i>账户</i>${esc(e.account_name || '')}</span>
         ${e.party ? `<span><i>对方</i>${esc(e.party)}</span>` : ''}
-        ${e.project ? `<span><i>项目</i>${esc(e.project)}</span>` : ''}
+        ${e.project && S.view!=='journal' && !/^【计划\d+】/.test(e.project) ? `<span><i>项目</i>${esc(e.project)}</span>` : ''}
         ${e.check_no ? `<span><i>单据号</i>${esc(e.check_no)}</span>` : ''}
         ${e.pending ? `<span><i>状态</i>未兑现 / 未到账</span>` : ''}
       </div>
@@ -4186,7 +4218,7 @@ function agentCfgCardHTML(cfg){
   const ps = S.agent.presets;
   const cur = ps.find(p => p.id === cfg.provider) || ps[ps.length-1] || {};
   return `
-  <b>🤖 Agent 模型</b>
+  <b>助手模型</b>
   <div class="hint" style="margin:4px 0 12px;line-height:1.8">
     支持任何 <b>OpenAI 兼容</b>接口（DeepSeek / OpenAI / 通义 / 智谱 / Kimi / 硅基流动 / Ollama / 自建网关）。
     选一个预设会自动填好地址和模型名，也可手动改。配置只存在本机 <code>data/agent_config.json</code>。
@@ -4260,7 +4292,7 @@ async function mountHabits(){
     const d = await api('/api/agent/habits');
     const items = d.items || [];
     box.innerHTML = `
-    <b>🧠 Agent 记忆</b>
+    <b>助手记忆</b>
     <div class="hint" style="margin:4px 0 12px;line-height:1.8">
       对话里说「以后都……」「默认用……」「别再……」时，Agent 会把这类<b>长期偏好</b>记下来，之后自动照做。
       只记三类：回答与导出格式、常用摘要/对方/标签、记账口径与默认账户；<b>一次性要求不记</b>。
@@ -4510,7 +4542,7 @@ function agPropItemsHTML(p, mi, pi){
   const total = p.kind === 'delete' ? '' : `<div class="ag-prop-sum">
       共 <b>${items.length}</b> 笔 · 收入 <b class="green">${fmt(sumIn)}</b>
       · 支出 <b class="red">${fmt(sumOut)}</b></div>`;
-  return `<div class="ag-prop-tbl"><table>
+  return `${p.kind==='merge'&&p.impact?`<div class="ag-merge-description">${esc(p.impact)}</div>`:''}<div class="ag-prop-tbl"><table>
       <thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table></div>${total}`;
 }
 function agAdminCardHTML(p, mi, pi){
@@ -7048,7 +7080,7 @@ async function jbpLoadList(){
           <span>${esc(acc)}</span>
           ${e.check_no ? `<span>· 票号 ${esc(e.check_no)}</span>` : ''}
           ${e.print_job ? `<span class="jbp-tag" title="${esc(e.print_job.tpl_name)} ${esc(e.print_job.printed_at||'')}">已打过</span>` : ''}
-          <button class="btn sm ghost jbp-ask" data-act="jbp-ask" title="让 Agent 看看这一笔"
+          <button class="btn sm ghost jbp-ask" data-act="jbp-ask" title="将这笔流水带入账务助手"
                   data-ctx="${esc(`看看流水 #${e.id}：${e.date} ${e.party || e.description || ''}，${ccy} ${fmt(amt)}`)}">🤖</button>
         </div>
       </div>`;

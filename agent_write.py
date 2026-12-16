@@ -774,7 +774,7 @@ def w_propose_merge(args):
     raw = args.get('entry_ids') or []
     if not isinstance(raw, list):
         raw = [raw]
-    ids = [x for x in (_opt_int(v) for v in raw) if x]
+    ids = list(dict.fromkeys(x for x in (_opt_int(v) for v in raw) if x))
     if len(ids) < 2:
         return {'error': '至少要 2 个 entry_ids 才能合并。'
                          '先用 query_entries 找到要合并的几笔'}, []
@@ -795,6 +795,16 @@ def w_propose_merge(args):
         return {'error': '这几笔不在同一个账户，不能合并。请先筛同一账户的流水'}, []
     if len({1 if r['debit'] else 0 for r in rows}) > 1:
         return {'error': '里面既有收入又有支出，不能合成一笔，请分两次合并'}, []
+    rows.sort(key=lambda r:(r['date'],r['id']))
+    sub = {}
+    ph = ','.join('?' for _ in rows)
+    for it in _fetch(f'SELECT * FROM entry_items WHERE entry_id IN ({ph}) ORDER BY seq,id',
+                     [r['id'] for r in rows]):
+        sub.setdefault(it['entry_id'],[]).append(it)
+    try:
+        details, subtotals, total, combined = _wdb().merge_details(rows,sub)
+    except ValueError as exc:
+        return {'error':str(exc)}, []
     items = []
     for r in rows:
         items.append({'entry_id': r['id'], 'date': r['date'],
@@ -803,13 +813,13 @@ def w_propose_merge(args):
                       'summary': r['description'] or '',
                       'description': r['description'] or '',
                       'party': r['party'] or '',
-                      'amount': r['debit'] or r['credit'],
+                      'amount': subtotals[r['id']],
                       'direction': 'in' if r['debit'] else 'out'})
-    total = round(sum(float(i['amount'] or 0) for i in items), 2)
     is_in = items[0]['direction'] == 'in'
     date_v = _parse_date(args.get('date')) if args.get('date') else ''
-    desc_v = str(args.get('description') or '').strip()
-    p = add_proposal(sid, 'merge', f'合并 {len(items)} 笔为一笔', items, warns)
+    desc_v = str(args.get('description') or '').strip() or combined
+    p = add_proposal(sid, 'merge', f'合并 {len(items)} 笔 · {len(details)} 条明细', items, warns)
+    p['impact'] = '合并后摘要　' + desc_v
     p['merge'] = {'entry_ids': [i['entry_id'] for i in items],
                   'date': date_v or '', 'description': desc_v,
                   'total': total, 'direction': 'in' if is_in else 'out',
@@ -1764,7 +1774,7 @@ DEFS = [
             'date': {'type': 'string',
                      'description': '合并后记到哪一天 YYYY-MM-DD，不传＝用第一笔的日期'},
             'description': {'type': 'string',
-                            'description': '合并后的摘要，不传＝用第一笔的摘要'},
+                            'description': '仅在用户指定合并摘要时传入，默认按日期拼接各笔摘要'},
             'reason': {'type': 'string', 'description': '为什么合并，会显示在卡片上'},
         }, 'required': ['entry_ids']}}},
     {'type': 'function', 'function': {

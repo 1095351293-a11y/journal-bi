@@ -413,3 +413,138 @@ body.agent-open #jrTable .desc-cell{min-width:136px}
 #learnList .tbl td:last-child{min-width:145px}
 #learnList button{margin:2px}
 #manualRules .panel{padding:12px 0 0;border:0;box-shadow:none}
+
+/* 屏幕界面统一字阶、表格与控件，票面、工作表及打印样式独立。 */
+@media screen{
+  :root{--ui-font:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif;--bg:#f4f7fb;--line:#dce5f0;--txt:#182e48;--muted:#5d718a;--blue:#175ecc;--red:#bd3345;--green:#007e62}
+  body,.deskBox,.deskBox :is(input,button,select,textarea),#app :is(button,input,textarea,select),#modalBox :is(button,input,textarea,select),#agentInput{font-family:var(--ui-font)}
+  body{color:var(--txt);font-size:14px}
+  body :is(input,textarea,select){accent-color:var(--blue)}
+  body :is(.inp,textarea)::placeholder{color:#75869b}
+  #main :is(.btn,.inp),#modalBox .btn,.deskBox .btn{transition:background-color .14s,border-color .14s,box-shadow .14s}
+  #app a.btn{text-decoration:none;display:inline-flex;align-items:center;justify-content:center}
+  #app .btn:disabled{cursor:not-allowed}
+  #app .btn.danger:not(.primary){color:#b53243;border-color:#f0dbe0}
+  #app .btn.danger:not(.primary):hover{color:#aa2335;border-color:#e79ca7}
+  #app .btn.primary,.deskBox .btn.primary{background:#155eca;border-color:#155eca}
+  #app .btn.primary:hover,.deskBox .btn.primary:hover{background:#104ca9;border-color:#104ca9}
+  #sidebar{background:linear-gradient(175deg,#102541,#152f4e 75%,#132b48)}
+  #sidebar .logo{font-size:19px;letter-spacing:.3px;padding-block:17px 13px}
+  #sidebar .logo button{background:#ffffff10;color:#deebff;border:1px solid #ffffff18}
+  #sidebar .logo button:hover{background:#ffffff22}
+  #nav .nav-btn{min-height:38px;font-size:14px;margin-bottom:3px;gap:12px;border-radius:8px;padding-inline:12px;color:#d6e5f6}
+  #nav .nav-btn.active{color:#fff;background:#205cb3;box-shadow:inset 3px 0 #88d7ff}
+  #nav :is([data-view=bank],[data-view=tags]){margin-top:12px}
+  #sidebar .side-foot{font-size:11px;color:#acc1d9;padding:14px;display:flex;gap:6px;align-items:center;justify-content:space-between}
+  #sidebar .side-foot button{cursor:pointer;font-size:11px;color:#b7dbff;background:none;border:none}
+  #sidebar .side-foot button:hover{text-decoration:underline}
+  body.compactSide #sidebar .side-foot{display:none}
+  .company-wrap .side-label{color:#aec4de;font-size:12px}
+  #topbar{padding:12px 22px;gap:12px;border-bottom:0;z-index:12}
+  #topbar #agentFab{position:static;display:inline-flex;align-items:center;justify-content:center;gap:6px;width:auto;height:36px;flex:none;padding:0 13px;border-radius:9px;color:white;box-shadow:none}
+  #topbar #agentFab:after{content:"账务助手";font-size:13px;font-weight:500}
+  #topbar #agentFab .ag-icon{width:18px;height:18px}
+  body.agent-open #topbar #agentFab{display:none}
+  #viewTitle{font-size:20px;font-weight:700;letter-spacing:.4px;white-space:nowrap}
+  .topbar-tools{margin-left:auto;flex-shrink:1;flex-wrap:nowrap;max-width:100%}
+  #topbar svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+  .global-query{display:flex;align-items:center;position:relative;min-width:0;color:var(--muted)}
+  .global-query svg{position:absolute;left:11px;pointer-events:none}
+  #topbar #globalSearch{width:clamp(260px,28vw,440px);min-width:0;max-width:100%;height:36px;padding-inline:36px;background:#f4f7fb;border:1px solid #e2e9f2;border-radius:10px}
+  #topbar #globalSearch:focus{background:white;border-color:#88adeb}
+  .global-query kbd{position:absolute;right:9px;padding:0 5px;font:13px/19px var(--ui-font);background:#fff;border:1px solid var(--line);border-radius:5px;pointer-events:none}
+  #topbar .btn{display:flex;align-items:center;gap:7px;height:36px;border-radius:9px;font-weight:500}
+  #deskTabs{padding-inline:18px;gap:4px;min-height:37px;box-shadow:0 2px 4px #142c4e03}
+  #deskTabs .groupItems{gap:2px}
+  #deskTabs .here{background:#edf4ff;box-shadow:inset 0 -2px var(--blue)}
+  #deskTabs button:not([data-close]){font-size:13px;padding-block:9px}
+  #deskTabs button[data-close]{color:#788da7;font-size:12px}
+  #deskTabs .tabCompany{margin-bottom:4px}
+  #content{padding:18px 22px 30px}
+  #content>.section-title:first-child{margin-top:0}
+  #content .section-title{font-size:16px;letter-spacing:.2px;color:#193451;gap:9px}
+  #content .section-title:before{content:'';width:3px;height:15px;border-radius:3px;background:#3276d4}
+  #content :is(.card,.panel,.kpi,.tbl-wrap){border-color:#dee6f0;box-shadow:0 2px 4px #273d6005}
+  #content .toolbar{gap:9px;margin-bottom:14px;line-height:1.5}
+  #content .toolbar>.btn,#content .toolbar>.inp,.journal-actions>.btn{min-height:34px;line-height:18px;white-space:nowrap}
+  #content .toolbar>.hint{color:#516984;line-height:1.65}
+  #content .toolbar>.btn,#content .toolbar>.inp,#content .toolbar .btn{border-radius:8px}
+  #content .grid-cards{gap:14px;grid-template-columns:repeat(auto-fill,minmax(min(100%,255px),1fr))}
+  #content .grid-cards>.card{display:flex;flex-direction:column;min-width:0;padding:16px 17px;overflow-wrap:anywhere}
+  #content .grid-cards>.card>.row.mt:last-child{margin-top:auto;padding-top:15px}
+  #content .grid-cards .small{line-height:1.75;font-size:12.5px}
+  #content .grid-cards .acct-no{font:12.5px var(--ui-font);letter-spacing:.3px}
+  #content .grid-cards .card>.num:not(.small){letter-spacing:.2px;line-height:1.45}
+  #content .grid-cards .btn.sm{background:#f6f9fd;border-color:#e3ebf5;color:#234d7b;padding:6px 11px}
+  #content .grid-cards .btn.sm:hover{background:#eaf3ff;color:#1556b5}
+  #content .grid-cards .cur-chip,.jr-acc-bar .cur-chip{background:#edf3fa;color:#48617f;border-radius:5px;font-weight:600;font-size:11px;padding:3px 6px}
+  #content[data-view=cash]>.kpis{display:grid;align-items:stretch;grid-template-columns:repeat(auto-fit,minmax(min(100%,208px),1fr));gap:14px;background:none;padding:0}
+  #content[data-view=cash] .kpi .k-sub{line-height:1.5;font-size:12px}
+  #content[data-view=cash] .kpi .k-label{font-size:13px}
+  #content .rhead{margin:0 0 12px;min-height:34px}
+  #content .rhead h2{display:none}
+  #content .rhead>div:first-child span{font-weight:600;font-size:14px;color:#334e70}
+  #content .report .panel h3{font-size:16px}
+  #content .report p,.deskBox p{font-size:13px}
+  #content .tbl{font-size:13.5px;line-height:1.55}
+  #content .tbl th{font-size:13px;background:#f4f7fc;color:#445b75;font-weight:600;padding-block:10px}
+  #content .tbl td{border-bottom-color:#eaf0f6;padding-block:9px}
+  #content .tbl td.num,#content .grid-cards .num,.merge-preview .num{font-family:var(--ui-font);font-variant-numeric:tabular-nums lining-nums}
+  #content .tbl .open-row td{font-style:normal;color:#536983}
+  #content .tbl .sum-row td{font-size:13.5px;font-weight:650}
+  #content .tbl .btn.sm{padding:5px 9px;line-height:16px;font-size:12px}
+  #content .tbl tbody tr:not(.sum-row,.group-row,.open-row):hover{background-color:#f1f7ff}
+  #content .journal-filters{margin:0;gap:8px 9px}
+  .journal-actions{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-left:auto}
+  .journal-actions .btn{padding:6px 12px;line-height:18px;font-size:13px}
+  #ledgerBar .journal-actions{margin-left:auto;min-width:0}
+  #ledgerBar .journal-actions .btn{min-height:31px;white-space:nowrap}
+  .journal-filters .apick{min-width:min(100%,222px)}
+  .journal-filters .apick-btn{min-height:34px;border-radius:8px}
+  .journal-filters #jrQ{flex:1 1 155px;max-width:350px}
+  .jr-acc-bar{margin:12px 0 5px;padding:9px 12px;line-height:1.5}
+  .jr-acc-bar .jab-kind{color:#2163af;font-weight:600;padding-right:9px;border-right:1px solid var(--line)}
+  .jr-acc-bar .jab-no{font:13px var(--ui-font);font-variant-numeric:tabular-nums;letter-spacing:.4px}
+  #ledgerBar{padding:7px 0 10px;gap:7px}
+  #rangeSum{margin-left:4px}
+  #jrTable td.desc-cell{line-height:1.55;overflow-wrap:anywhere}
+  #jrTable .desc-cell .party{font-size:12px;color:#607793;margin-top:3px}
+  #jrTable td.jr-ops .btn{font-size:12px;padding-inline:7px}
+  #jrTable .group-row td{padding-block:7px}
+  #jrTable .jr-ops .ghost{color:#235da8;background:#f3f8ff;border-color:#dfebfa}
+  .merge-preview{display:grid;gap:14px}
+  .merge-summary{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:15px 16px;border-radius:12px;background:#f1f6fd;flex-wrap:wrap}
+  .merge-preview small{display:block;font-size:12px;color:#5e738c;line-height:1.55}
+  .merge-summary>div:last-child{text-align:right}
+  .merge-summary strong{font-size:22px}
+  .merge-preview textarea{width:100%;resize:vertical;font-size:14px;line-height:1.6}
+  .merge-preview .merge-list{padding:4px 12px;gap:0}
+  .merge-preview .merge-line{padding:10px 0;gap:13px}
+  .merge-preview .merge-desc,.ag-merge-description{white-space:normal;overflow-wrap:anywhere;line-height:1.6}
+  .ag-merge-description{margin:6px 9px;font-size:13px}
+  .merge-preview .hint{line-height:1.7}
+  #content[data-view=settings]>.card{line-height:1.6}
+  #content[data-view=settings]>.card>b{font-size:16px}
+  #content[data-view=settings] .hint{line-height:1.75}
+  #content[data-view=print] .jbp-hd b{font-size:14px}
+  .jbp-side .jbp-hd,.jbp-side .jbp-sec{border-color:#e2eaf4}
+  #content[data-view=print]{padding-bottom:10px}
+}
+@media screen and (max-height:830px){
+  #sidebar .side-foot{display:none}
+  #nav .nav-btn{min-height:32px;margin-bottom:2px;padding-block:6px}
+}
+@media screen and (max-width:1260px){
+  #content{padding:14px 15px 24px}
+  #content .tbl{font-size:13px}
+  .journal-actions{margin-left:0}
+  #content .tbl-wrap,#content .card:has(>.tbl){overflow:auto}
+}
+@media screen and (max-width:1050px){
+  #topbar{padding:10px 14px}
+  #topbar #globalSearch{width:220px;padding-right:12px}
+  .global-query kbd,#topbar #agentFab:after{display:none}
+  #topbar #agentFab{padding:0;width:36px}
+  #rangeSum{order:3}
+  #content .grid-cards{grid-template-columns:repeat(auto-fit,minmax(min(100%,225px),1fr))}
+}
