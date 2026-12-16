@@ -164,12 +164,23 @@ def _auto_apply(p, res):
     res['auto'] = True
     res['written'] = payload.get('items') or []
     res['wid'] = payload.get('wid')
+    if p['kind'] == 'update' and any(
+            {'date', 'pending'} & it['after'].keys() for it in p['items']):
+        res['count'] = payload['done']
+        res['fails'] = payload['fails']
+        groups = {}
+        for it in res['written']:
+            label = it['date'] + (' 未兑现/未到账' if it['pending'] else ' 已入账')
+            groups[label] = groups.get(label, 0) + 1
+        res['settlement'] = '；'.join(f'{k} {n} 笔' for k, n in groups.items())
+        res['draft'] = payload['message'] + '。' + res['settlement']
     try:
         from agent_perm import current_mode
         where = {'auto': '自动写入', 'full': '完全访问'}.get(current_mode(), '直写')
     except Exception:
         where = '直写'
-    res['note'] = (f'当前是{where}模式，已直接落库，不需要点确认。'
+    res['note'] = (('以 written 中的实际日期、状态和摘要为准。' if p['kind'] == 'update' else '')
+                   + f'当前是{where}模式，已直接落库，不需要点确认。'
                    '回复时说明写入了哪几笔，并把 wid 一并告诉用户，'
                    '他可随时说「撤销这次」来还原。')
     return res
@@ -554,6 +565,38 @@ _UPD_LABEL = {'description': '摘要', 'party': '对方', 'project': '项目',
               'note': '备注', 'check_no': '单据号'}
 
 
+def _check_settlement(row, args, after):
+    """用本轮用户原话校验修改范围，不能把模型生成的摘要当作授权。"""
+    text = args.get('__user_text') or ''
+    status = re.search(r'(?:改成|改为|变成|标为|标记为|设为|转为|全部|都)\s*[「“"]?'
+                       r'(未兑现|未到账|已兑现|已入账|已到账|兑现|入账|到账)', text)
+    if 'description' in after and not re.search(r'摘要|描述|事由|用途', text):
+        if status or re.fullmatch(r'兑换|已?兑现|未兑现|已?入账|已?到账|未到账', after['description']):
+            raise ValueError('不能用状态覆盖摘要。修改兑现状态请传 pending，保留原摘要。')
+    if status and re.search(r'(摘要|描述|事由|用途|备注|标签|项目)\s*$', text[:status.start()]):
+        status = None
+    if status:
+        if (re.search(r'工资|薪金|薪酬', text)
+                and not re.search(r'工资|薪金|薪酬|薪资|工钱|代发薪', row['description'] or '')
+                and not re.search(r'摘要|描述|标签|项目|备注|对方', text)):
+            raise ValueError('所选流水包含摘要无法核实为工资的记录，请重新核对，勿将其他支出一起入账。')
+        target = status.group(1).startswith('未')
+        if bool(after.get('pending', row['pending'])) != target:
+            raise ValueError('请按要求同时设置 pending 和日期，已兑现用 false，未兑现用 true。')
+        if not re.search(r'摘要|描述|事由|用途|标签|项目|金额|对方|备注|单据号|票号', text):
+            if set(after) - {'pending', 'date'}:
+                raise ValueError('仅可修改状态和日期，不能改动其他字段。')
+        day = re.search(r'日期\s*(?:改成|改为|调整为|设为|变成|为)?\s*'
+                        r'(?:(\d{4})[-/年])?(\d{1,2})[-/月](\d{1,2})(?!\d)', text)
+        if day:
+            year, month, d = day.groups()
+            requested = _date(int(year or row['date'][:4]), int(month), int(d)).isoformat()
+            if after.get('date', row['date']) != requested:
+                raise ValueError('请在同一次修改中传入用户指定的日期 ' + requested + ' 和状态。')
+    if after.get('pending', row['pending']) and 'date' in after and after['date'] != _today():
+        raise ValueError('未兑现流水的日期跟随今天。请先核实是否已兑现，确认后同时更新状态与日期。')
+
+
 def _update_changes(row, args):
     """算出一笔流水要改哪些字段（单笔改、批量改共用）。
 
@@ -572,7 +615,10 @@ def _update_changes(row, args):
                                 'from': row[k] or '', 'to': nv})
                 after[k] = nv
     if args.get('date') is not None:
-        nd = _parse_date(args.get('date'))
+        value = str(args.get('date')).strip()
+        if re.fullmatch(r'\d{1,2}[-/]\d{1,2}', value):
+            value = row['date'][:4] + '-' + value
+        nd = _parse_date(value, int(row['date'][:4]))
         if not nd:
             raise ValueError('日期认不出来：%r' % (args.get('date'),))
         if nd != row['date']:
@@ -581,6 +627,8 @@ def _update_changes(row, args):
             after['date'] = nd
             warns.append('改动日期会影响账面余额的截止计算')
     if args.get('pending') is not None:
+        if not isinstance(args['pending'], (bool, int)) or args['pending'] not in (0, 1):
+            raise ValueError('pending 必须是布尔值，已兑现用 false，未兑现用 true。')
         nv = 1 if args.get('pending') else 0
         if nv != int(row['pending'] or 0):
             changes.append({'field': 'pending', 'label': '状态',
@@ -627,6 +675,7 @@ def _update_changes(row, args):
             tag_state = {'changed': True}
         else:
             tag_state = {'same': cur}
+    _check_settlement(row, args, after)
     return after, changes, warns, tag_state
 
 
@@ -708,6 +757,8 @@ def w_propose_update_bulk(args):
         warns.extend(w2)
         items.append(_update_item(row, changes, after))
 
+    if skipped and (args.get('pending') is not None or args.get('date') is not None):
+        return {'error': '部分流水已不存在，请重新查询后再修改。' + '、'.join(skipped)}, []
     if not items:
         return {'ok': True, 'no_change': True,
                 'message': '这 %d 笔已经是目标值，没有需要改的（%d 笔无变化）'
@@ -1378,6 +1429,9 @@ def apply_proposal(pid, edits=None, ack=False):
                 if err:
                     fails.append('#%s：%s' % (it['entry_id'], err))
                     continue
+                if 'date' in after and A.pend_date(f['pending'], f['date']) != f['date']:
+                    fails.append('#%s 未兑现，日期只能是今天，请核对状态' % it['entry_id'])
+                    continue
                 f['date'] = A.pend_date(f['pending'], f['date'])  # 未兑现 ⇒ 日期绑定今天
                 old_tags = [r['id'] for r in db.execute(
                     'SELECT tag_id AS id FROM entry_tags WHERE entry_id=?',
@@ -1395,6 +1449,7 @@ def apply_proposal(pid, edits=None, ack=False):
                 undo['entries'].append({
                     'id': it['entry_id'], 'before': dict(row), 'tags': old_tags})
                 done.append({'id': it['entry_id'], 'date': f['date'],
+                             'pending': f['pending'], 'description': f['description'],
                              'amount': f['debit'] or f['credit'],
                              'direction': 'in' if f['debit'] else 'out',
                              'account_id': row['account_id']})

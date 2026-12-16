@@ -22,7 +22,7 @@ from datetime import date, datetime
 from flask import Blueprint, Response, jsonify, request, stream_with_context
 
 from agent import (TOOLS, TOOL_IMPL, TOOL_LABEL, WRITE_NAMES, db, load_config,
-                   mask_key, money, one, rows, PRESETS)
+                   mask_key, money, one, rows, PRESETS, open_model, settlement_question)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get('JOURNAL_DATA_DIR') or os.path.join(BASE_DIR, 'data')
@@ -34,7 +34,8 @@ SESS_MAX = 200
 FACTS_IN_PROMPT = 8          # 最多注入 8 条已知事实
 LINK_TOTAL = 6
 # 这些工具只出草稿，真正落库要等用户点确认；没 auto 就不算「账本被改过」
-DRAFT_ONLY = {'propose_entry', 'propose_update_entry', 'propose_delete_entries',
+DRAFT_ONLY = {'propose_entry', 'propose_update_entry', 'propose_update_entries',
+              'propose_delete_entries',
               'propose_merge_entries', 'propose_import', 'import_file'}
 
 
@@ -114,6 +115,9 @@ def route_intent(text, has_facts=False, has_atts=False, has_pending=False):
     t = (text or '').strip()
     if not t:
         return {'mode': 'direct', 'reply': '说说你想了解什么？', 'tools': []}
+    question = settlement_question(t)
+    if question:
+        return {'mode': 'direct', 'reply': question, 'tools': []}
     if has_atts:
         # 带了附件就是要干活：读图 + 核账（可能还要顺手记一笔），工具全开
         return {'mode': 'agent', 'tools': None, 'write': True}
@@ -327,7 +331,7 @@ def llm_stream(cfg, messages, tools=None):
         headers=_headers(cfg), method='POST')
     timeout = max(10, int(cfg.get('timeout') or 90))
     try:
-        resp = urllib.request.urlopen(req, timeout=timeout)
+        resp = open_model(req, timeout)
     except urllib.error.HTTPError as e:
         raise _http_error(e, cfg)
     except urllib.error.URLError as e:
@@ -335,6 +339,7 @@ def llm_stream(cfg, messages, tools=None):
                            f'本地 Ollama 需先启动。')
     except TimeoutError:
         raise RuntimeError(f'模型响应超时（>{timeout}s）。')
+    finished = False
     with resp:
         for raw in resp:
             line = raw.decode('utf-8', 'replace').strip()
@@ -342,6 +347,7 @@ def llm_stream(cfg, messages, tools=None):
                 continue
             body = line[5:].strip()
             if body in ('[DONE]', 'DONE'):
+                finished = True
                 break
             try:
                 j = json.loads(body)
@@ -363,7 +369,10 @@ def llm_stream(cfg, messages, tools=None):
                 for tc in d.get('tool_calls') or []:
                     yield ('tool', tc)
                 if ch.get('finish_reason'):
+                    finished = True
                     yield ('finish', ch['finish_reason'])
+    if not finished:
+        raise RuntimeError('模型响应意外中断，未执行本轮未完成的工具请求。')
 # ---------------------------------------------------------------- 提示词组装
 def load_system_template():
     p = os.path.join(BASE_DIR, 'prompts', 'agent_system.md')
@@ -758,7 +767,7 @@ def digest_of(name, args, result):
     return ''
 
 
-def run_tool(name, args, sid=''):
+def run_tool(name, args, sid='', user_text=''):
     t0 = time.time()
     # 剥离模型传来的内部键（__sid / __approved 之类只能由服务端注入），
     # 否则模型传一句 __approved=true 就能跳过审核卡。
@@ -767,6 +776,8 @@ def run_tool(name, args, sid=''):
     if sid:
         a['__sid'] = sid          # 写入工具靠它把草稿挂到当前会话
 
+    if name in ('propose_update_entry', 'propose_update_entries'):
+        a['__user_text'] = user_text
     if str(name).startswith('mcp__'):
         try:
             from agent_mcp import call as _mcp_call
@@ -855,6 +866,10 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
     t0 = time.time()
     atts = atts or []
     session_atts = session_atts or []
+    user_text = text
+    receipts = []
+    settlements = []
+    wrote = False
     try:
         d = sess_get(sid)
         try:
@@ -924,7 +939,6 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
         reply = ''
         turns = 0
         last_text = ''
-        wrote = False
         wrote_n = 0
 
         for turn in range(rounds):
@@ -984,11 +998,12 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
                        'label': TOOL_LABEL.get(name, name)}
                 ck = name + '|' + json.dumps(cargs, sort_keys=True,
                                              ensure_ascii=False)
-                if ck in turn_cache:      # 同一轮里模型重复发同一个调用，直接复用
+                cached = ck in turn_cache
+                if cached:      # 同一轮里模型重复发同一个调用，直接复用
                     result, links, ms, ui = turn_cache[ck]
                 else:
                     if task: task.checkpoint()
-                    result, links, ms = run_tool(name, cargs, sid)
+                    result, links, ms = run_tool(name, cargs, sid, user_text)
                     # 草稿明细只推前端，不进模型上下文（批量 200 行会把窗口撑爆）
                     ui = None
                     if isinstance(result, dict):
@@ -1019,12 +1034,16 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
                                                   ensure_ascii=False)[:200]
                     sess_add_fact(sid, key, TOOL_LABEL.get(name, name), summary,
                                   json.dumps(result, ensure_ascii=False)[:4000])
-                if ok and name in WRITE_NAMES:
+                if ok and name in WRITE_NAMES and not cached:
                     write_ok = True
                     # 写成功了才刷新/标脏：只出草稿（等用户点确认）的先不算
                     if name not in DRAFT_ONLY or result.get('auto'):
                         wrote = True
-                        wrote_n += 1
+                        wrote_n += len(result.get('written') or []) or 1
+                        if result.get('auto') and result.get('wid'):
+                            receipts.append(summary)
+                            if result.get('settlement'):
+                                settlements.append(result['settlement'])
                         sess_mark_dirty(sid)
                 messages.append({'role': 'tool', 'tool_call_id': cid,
                                  'content': json.dumps(result, ensure_ascii=False)[:16000]})
@@ -1041,6 +1060,9 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
         if not reply:
             reply = '（模型没有返回内容，可以点重新生成或换个模型试试）'
             yield {'t': 'text', 'd': reply}
+        if settlements:
+            yield {'t': 'text', 'd': '\n\n**写入回执**　' + '；'.join(settlements)
+                                     + '。此前的查询卡保留查询时的状态。'}
         if wrote:
             # 直写（auto 权限）时前端没有草稿卡可点，靠这个事件重画账页
             yield {'t': 'refresh', 'scope': 'all'}
@@ -1062,7 +1084,14 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
                'ms': int((time.time() - t0) * 1000), 'turns': turns,
                'usage': usage}
     except Exception as exc:
-        yield {'t': 'error', 'msg': str(exc)}
+        if wrote:
+            yield {'t': 'refresh', 'scope': 'all'}
+        msg = str(exc)
+        if receipts:
+            msg += '\n\n以下操作已写入，请勿重复提交。\n' + '\n'.join(receipts)
+        elif wrote:
+            msg += '\n\n已有操作执行，请先核对执行记录。'
+        yield {'t': 'error', 'msg': msg}
 # ---------------------------------------------------------------- HTTP 端点
 bp = Blueprint('agent_core', __name__)
 

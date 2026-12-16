@@ -945,6 +945,38 @@ def _endpoint(base_url):
     return u + '/chat/completions'
 
 
+def open_model(req, timeout):
+    """只重试尚未收到响应的模型连接，不重跑工具或已开始的输出。"""
+    import ssl
+    import time
+    for attempt in range(3):
+        try:
+            return urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError:
+            raise
+        except OSError as exc:
+            reason = getattr(exc, 'reason', exc) if isinstance(exc, urllib.error.URLError) else exc
+            transient = (isinstance(reason, (ssl.SSLEOFError, ConnectionResetError,
+                                             ConnectionAbortedError, TimeoutError))
+                         or getattr(reason, 'winerror', None) == 10060
+                         or 'UNEXPECTED_EOF_WHILE_READING' in str(reason))
+            if not transient:
+                raise
+            if attempt == 2:
+                raise RuntimeError('模型连接中断或超时，已重试 2 次。请检查网络后再试。') from exc
+            time.sleep(0.5 * (attempt + 1))
+
+
+def settlement_question(text):
+    """状态和换汇容易混淆，先澄清，明确指定摘要或换汇币种的请求照常处理。"""
+    if (re.search(r'(改成|改为|变成|标为|设为|转为)\s*[「“"]?兑换(?!为|成|人民币|港币|美元|澳门币)', text)
+            and re.search(r'工资|薪金|薪酬|支票|流水|状态|日期|未兑现', text)
+            and not re.search(r'摘要|备注|项目|对方|标签|汇率|换汇|兑换外币', text)):
+        return ('你说的“兑换”是指把流水标为“已兑现（已入账）”吗？'
+                '本次没有改账。若要调整状态和日期，请把原指令中的“兑换”改为“已兑现”再发送，原摘要会保留。')
+    return ''
+
+
 def llm_chat(cfg, messages, tools=None):
     payload = {
         'model': cfg['model'],
@@ -964,7 +996,7 @@ def llm_chat(cfg, messages, tools=None):
                                  data=body, headers=headers, method='POST')
     timeout = max(10, int(cfg.get('timeout') or 90))
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with open_model(req, timeout) as resp:
             raw = resp.read().decode('utf-8', 'replace')
     except urllib.error.HTTPError as e:
         detail = ''
@@ -1012,6 +1044,9 @@ def _msg_of(data):
 # ---------------------------------------------------------------- Agent 循环
 def run_agent(cfg, history, user_text):
     """history: [{role, content}]（不含本次），返回 {reply, links, steps, usage}"""
+    question = settlement_question(user_text)
+    if question:
+        return {'reply': question, 'links': [], 'steps': [], 'usage': {}}
     try:
         con = db()
         comp = con.execute('SELECT name FROM companies ORDER BY sort, id LIMIT 1'
@@ -1033,8 +1068,16 @@ def run_agent(cfg, history, user_text):
     usage = {'prompt_tokens': 0, 'completion_tokens': 0, 'total_tokens': 0}
     rounds = max(1, min(int(cfg.get('max_rounds') or 6), 12))
     reply = ''
+    receipts = []
+    settlements = []
     for _ in range(rounds):
-        data = llm_chat(cfg, messages, TOOLS)
+        try:
+            data = llm_chat(cfg, messages, TOOLS)
+        except (RuntimeError, OSError) as exc:
+            if not receipts:
+                raise
+            reply = str(exc) + '\n以下操作已写入，请勿重复提交。\n' + '\n'.join(receipts)
+            break
         u = data.get('usage') or {}
         for k in usage:
             usage[k] += int(u.get(k) or 0)
@@ -1061,7 +1104,11 @@ def run_agent(cfg, history, user_text):
                 result, lk = {'error': f'未知工具 {name}'}, []
             else:
                 try:
-                    result, lk = impl(args if isinstance(args, dict) else {})
+                    if name in ('propose_update_entry', 'propose_update_entries') and isinstance(args, dict):
+                        args = {k: v for k, v in args.items() if not k.startswith('__')}
+                        result, lk = impl(dict(args, __user_text=user_text))
+                    else:
+                        result, lk = impl(args if isinstance(args, dict) else {})
                 except Exception as exc:  # 工具异常不能让整轮崩掉
                     result, lk = {'error': f'{type(exc).__name__}: {exc}'}, []
             # 模型主动推送的链接优先级最高（那才是「和回答对得上」的），
@@ -1075,6 +1122,10 @@ def run_agent(cfg, history, user_text):
                     continue
                 bucket.append({'label': str(l.get('label') or tgt)[:120],
                                'target': tgt})
+            if isinstance(result, dict) and result.get('auto') and result.get('wid'):
+                receipts.append(f"{result.get('draft', '')} · {result['wid']}")
+                if result.get('settlement'):
+                    settlements.append(result['settlement'])
             steps.append({
                 'tool': name, 'args': args,
                 'ms': int((datetime.now() - t0).total_seconds() * 1000),
@@ -1088,6 +1139,8 @@ def run_agent(cfg, history, user_text):
 
     if not reply:
         reply = '（模型没有返回文字内容。可点「重新生成」，或换一个模型试试。）'
+    if settlements and '以下操作已写入' not in reply:
+        reply += '\n\n**写入回执**　' + '；'.join(settlements)
     # 回答正文里已经内联了链接，就不再在底部重复一堆按钮
     inline = bool(re.search(r'\]\(#[A-Za-z]+:', reply))
     shown = [] if inline else (pushed_links or auto_links)
