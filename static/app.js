@@ -273,7 +273,7 @@ function viewStateRestore(){
   }catch(e){}
   try{
     const j = JSON.parse(sessionStorage.getItem(JR_KEY) || 'null');
-    if(j && typeof j === 'object') Object.assign(S.jr, j, {loaded:false});
+    if(j && typeof j === 'object' && (!j.accId || accById(j.accId))) Object.assign(S.jr, j, {loaded:false});
   }catch(e){}
   try{
     const d = sessionStorage.getItem(CASH_KEY);
@@ -289,6 +289,7 @@ function switchView(v, opt){
     JBP.unsaved = false; JBP.draftName = '';
   }
   Desk.depart(v);
+  opt?.prepare?.();
   if(S.view!==v)window.scrollTo(0,0);
   S.view = v;
   $('#content').dataset.view=v;
@@ -350,7 +351,9 @@ async function boot(){
   const hashKey = hash.split('/')[0];
   const last = (()=>{ try{ return localStorage.getItem(VIEW_KEY) || ''; }catch(e){ return ''; } })();
   const init = TITLES[hashKey] ? hashKey : (TITLES[last] ? last : 'dashboard');
+  const restoredTab=Desk.restoreTabs(init);
   await switchView(init);
+  Desk.restoreScroll(restoredTab);
   await loadReminders();
   // 待办提醒只在本次会话第一次打开时自动弹一次；之后按 F5 / 自动刷新都不再弹，
   // 要看就点侧栏的提醒按钮（角标上仍有数量）
@@ -1448,6 +1451,7 @@ async function renderJournal(){
   Object.keys(jrFold).forEach(sec=>{ if(jrFold[sec]) toggleJrSec(sec); });
 
   $('#jrQ').addEventListener('input', debounce(e=>{
+    if(!e.target.isConnected) return;
     S.jr.q = e.target.value; viewStateSave(); renderJournalKeepFocus();
   }, 300));
 
@@ -1695,12 +1699,12 @@ function depStatus(d){
 
 /* ---------- 新增 / 编辑流水 ---------- */
 const tmpTags = new Set();
-function openEntryModal(entryId, copy){
+function openEntryModal(entryId, copy, receiptEntry=null){
   const isNew = !entryId;
   const e = isNew
     ? {id:null, account_id:S.jr.accId, date:S.today, check_no:'', description:'',
        party:'', project:'', debit:'', credit:'', pending:0, note:'', tags:[], attachments:[]}
-    : S.jr.entries.find(x=>x.id===entryId);
+    : receiptEntry || S.jr.entries.find(x=>x.id===entryId);
   if(copy && isNew) Object.assign(e,copy,{id:null,date:S.today,attachments:[],check_no:'',pending:0,group_in:0,group_link:0,transfer_id:'',transfer_peer:0});
   if(!e) return;
   tmpTags.clear(); e.tags.forEach(t=>tmpTags.add(t.id));
@@ -1911,6 +1915,18 @@ function openEntryModal(entryId, copy){
     </form>`);
 
   const form = $('#entryForm');
+  if(receiptEntry){
+    form.dataset.fromReceipt='1';
+    form.refreshReceiptFiles = async ()=>{
+      const {entry} = await agReadReceipt(e.id);
+      if(!form.isConnected)return;
+      e.attachments=entry.attachments;
+      $('#attZone',form).innerHTML=attZoneHTML(e);
+      bindZone();
+      agMarkReceipt(e.id,{edited:true});
+      agScheduleRefresh();
+    };
+  }
   if(typeof EntryEditor!=='undefined')EntryEditor.mount(form,acc,e);
   else PlanSubjects.entry(form,acc);
 
@@ -2762,8 +2778,10 @@ function openEntryModal(entryId, copy){
     });
     paintQueue();
   })();
-  const dz = $('#dropzone');
-  if(dz){
+  bindZone();
+  function bindZone(){
+    const dz = $('#dropzone',form);
+    if(!dz)return;
     dz.addEventListener('click', ()=>$('#attInput').click());
     dz.addEventListener('dragover', ev=>{ev.preventDefault();dz.classList.add('drag');});
     dz.addEventListener('dragleave', ()=>dz.classList.remove('drag'));
@@ -2775,6 +2793,7 @@ function openEntryModal(entryId, copy){
     if(!files.length) return;
     if(e.id){
       await uploadFiles(e.id, files);
+      if(receiptEntry)return form.refreshReceiptFiles();
       const idx = S.jr.entries.findIndex(x=>x.id===e.id);
       if(idx>=0){ S.jr.entries[idx] = (await api('/api/entries?account_id='+e.account_id)).entries.find(x=>x.id===e.id); }
       $('#attZone').innerHTML = attZoneHTML(S.jr.entries[idx]||e);
@@ -2793,7 +2812,6 @@ function openEntryModal(entryId, copy){
     const b = ev.target.closest('[data-stage-del]');
     if(b){ stagedFiles.splice(+b.dataset.stageDel,1); $('#stagedList').innerHTML = stagedListHTML(); }
   });
-  function bindZone(){ /* zone re-rendered, dropzone listeners rebound below */ }
   form.addEventListener('submit', async ev=>{
     ev.preventDefault();
     if(entMode==='transfer'){
@@ -2820,7 +2838,8 @@ function openEntryModal(entryId, copy){
         else if(isNew)       await jpost('/api/transfers', body);
         else                 await jpost(`/api/transfers/convert/${e.id}`, body);   // 普通流水转调拨
         closeModal();
-        await reloadJournal();
+        if(receiptEntry)await agReceiptSaved(e.id);
+        else await reloadJournal();
         loadReminders();
       }catch(err){ alert(err.message); }
       return;
@@ -2879,7 +2898,8 @@ function openEntryModal(entryId, copy){
         if(stagedFiles.length) await uploadFiles(saved.id, stagedFiles);
       }
       closeModal();
-      await reloadJournal(saved && saved.id ? saved.id : (e.id || null));
+      if(receiptEntry)await agReceiptSaved(e.id);
+      else await reloadJournal(saved && saved.id ? saved.id : (e.id || null));
       loadReminders();
     }catch(err){ alert(err.message); }
   });
@@ -3916,9 +3936,9 @@ function agSlimMsgs(msgs){
     links: (m.links || []).slice(0, 20),
     steps: (m.steps || []).slice(0, 10).map(s => ({label:s.label, name:s.name,
       ms:s.ms, summary:(s.summary||'').slice(0,300), ok:s.ok, state:s.state})),
-    thinking: (m.thinking || '').slice(-2000),
+    pushed: !!m.pushed, wrote: !!m.wrote,
     proposals: (m.proposals || []).map(p => ({
-      pid: p.pid, kind: p.kind, title: p.title, status: p.status,
+      pid: p.pid, kind: p.kind, title: p.title, status: p.status, receipt: p.receipt, impact: p.impact,
       danger: p.danger, warnings: (p.warnings || []).slice(0, 6),
       items: (p.items || []).slice(0, 200), result: p.result,
       ack: p.ack, at: p.at, replaced: p.replaced || false,
@@ -4164,7 +4184,7 @@ async function agentPeekEntry(eid){
       ${atts ? `<div class="peek-atts">${atts}</div>` : ''}
     </div>
     <div class="modal-actions">
-      <button class="btn" data-action="peek-journal" data-acc="${e.account_id}">在日记账中打开</button>
+      <button class="btn" data-action="peek-journal" data-acc="${e.account_id}" data-eid="${e.id}" data-date="${esc(e.date)}">在日记账中打开</button>
       <button class="btn primary" data-action="modal-close">关闭</button>
     </div>`);
 }
@@ -4180,7 +4200,7 @@ async function agentPeekAccount(aid){
   }
   const a = d.account || {}, es = d.entries || [], sm = d.summary || {};
   const rows = es.map(x => `<tr>
-      <td class="nowrap">${esc(x.date || '')}</td>
+      <td class="nowrap"><button class="btn sm ghost" data-action="peek-journal" data-acc="${a.id}" data-eid="${x.id}" data-date="${esc(x.date)}" title="在日记账中定位这笔流水">${esc(x.date)}</button></td>
       <td>${esc(x.description || '')}</td>
       <td>${esc(x.party || '')}</td>
       <td class="num in">${x.debit ? fmt(x.debit) : ''}</td>
@@ -4200,9 +4220,9 @@ async function agentPeekAccount(aid){
         <th class="num">收入</th><th class="num">支出</th></tr></thead>
       <tbody>${rows || '<tr><td colspan="5" class="muted">这个账户还没有流水</td></tr>'}</tbody>
     </table></div>
-    <div class="hint" style="margin-top:8px">只列最近 ${es.length} 笔，完整流水点「在日记账中打开」。</div>
+    <div class="hint" style="margin-top:8px">只列最近 ${es.length} 笔。点日期定位单笔，点「在日记账中打开」查看最近流水所在月份。</div>
     <div class="modal-actions">
-      <button class="btn" data-action="peek-journal" data-acc="${a.id}">在日记账中打开</button>
+      <button class="btn" data-action="peek-journal" data-acc="${a.id}" data-date="${esc(es[0]?.date)}">在日记账中打开</button>
       <button class="btn primary" data-action="modal-close">关闭</button>
     </div>`);
 }
@@ -4336,26 +4356,6 @@ const AGENT_QUICK = [
 ];
 
 /* 阶段徽章：告诉用户这次为什么查库 / 为什么没查 */
-function agRouteHTML(m){
-  const r = m.route;
-  if(!r || !r.label) return '';
-  const icon = r.mode === 'agent' ? '🔍' : r.mode === 'direct' ? '💬' : '🧠';
-  const tools = (r.tools || []).length ? ` · ${r.tools.slice(0,3).join('/')}` : '';
-  return `<div class="ag-route ${esc(r.mode)}">${icon} ${esc(r.label)}${esc(tools)}</div>`;
-}
-/* 思考过程：流式中展开，结束后折叠 */
-function agThinkHTML(m, live){
-  const t = (m.thinking || '').trim();
-  if(!t) return '';
-  if(live){
-    return `<div class="ag-think-live">
-      <div class="ag-tl-head"><span class="spin"></span>思考中…</div>
-      <div class="ag-think-body">${esc(t)}<span class="ag-cursor"></span></div></div>`;
-  }
-  const secs = m.ms ? Math.max(1, Math.round((m.thinkMs || m.ms) / 1000)) : 0;
-  return `<details class="ag-think"><summary>💭 思考过程${secs?` · ${secs}s`:''}</summary>
-    <div class="ag-think-body">${esc(t)}</div></details>`;
-}
 /* 工具调用卡片 */
 function agStepsHTML(m){
   const ss = m.steps || [];
@@ -4369,9 +4369,7 @@ function agStepsHTML(m){
     return `<div class="ag-tool ${cls}"><span class="ag-tool-ico">${ico}</span>
       <span class="ag-tool-n">${esc(s.label || s.name || '工具')}</span>${ms}${sum}</div>`;
   }).join('')}</div>`;
-  if(m.streaming || ss.length<2 || ss.some(s=>s.state==='run')) return steps;
-  const failed=ss.filter(s=>s.ok===false).length;
-  return `<details class="ag-step-log"${failed?' open':''}><summary>执行记录 · ${ss.length} 步${failed?'，'+failed+' 步失败':''}</summary>${steps}</details>`;
+  return steps;
 }
 function agAttsHTML(list){
   if(!list || !list.length) return '';
@@ -4390,32 +4388,42 @@ function agentMsgHTML(m, idx){
       ? `<div class="ag-atts" style="padding:6px 0 0">${agAttsHTML(m.atts)}</div>` : '';
     return `<div class="ag-msg user"><div class="ag-bubble">${esc(m.content).replace(/\n/g,'<br>')}${atts}</div></div>`;
   }
-  const err = m.error;
-  const body = err ? `<div class="ag-err">⚠️ ${esc(m.content)}</div>`
-                   : (m.content ? mdToHtml(m.content) : '');
+  const text = m.content || '', ps = m.proposals || [];
+  const request = S.agent.msgs[idx-1]?.content || '';
+  const detailed = /详细|解释|逐笔|全部列|列出|明细|展开|表格|分析|清单|列表|原因/.test(request);
+  const failed = (m.steps||[]).filter(s=>s.ok===false).length;
+  const important = m.error || failed || /失败|异常|注意|未完成|无法|未写入|警告|⚠/.test(text);
+  let body = m.error ? `<div class="ag-err">${esc(text)}</div>` : mdToHtml(text);
+  if(!detailed && !important && (text.length>200 || text.split('\n').filter(Boolean).length>6)){
+    const lead = text.split(/\n|(?<=。)/)[0].replace(/^[#\s]+/,'').replace(/\*\*/g,'').trim();
+    const preview = lead.slice(0,100) + (lead.length>100?'…':'');
+    body = `<details class="ag-long"><summary><span>${esc(preview)}</span></summary>${body}</details>`;
+  }
+  if(ps.length && ps.every(p=>p.receipt) && /^已(?:记账|修改|写入|合并|导入) \d+ 笔。?$/.test(text))body='';
   const links = agentLinksHTML(m);
-  const meta = [];
-  if(m.turns) meta.push(`${m.turns} 轮`);
-  if(m.ms) meta.push(`${(m.ms/1000).toFixed(1)}s`);
+  const showLinks = m.pushed || (m.links||[]).some(x=>/^url:|^print:/.test(x.target));
+  const proof = Assist.cards(m,idx) + (showLinks?'':links) + agStepsHTML(m);
+  const label = m.evidence?.length?'查看依据':'执行记录';
+  const meta = [m.turns && m.model, m.ms && (m.ms/1000).toFixed(1)+' 秒'].filter(Boolean).join(' · ');
+  const retry = idx===S.agent.msgs.length-1 && !ps.length && !m.wrote && !S.agent.msgs[idx-1]?.atts?.length;
   return `<div class="ag-msg ai"><div class="ag-bubble">
-      ${agRouteHTML(m)}${agThinkHTML(m, false)}${agStepsHTML(m)}${body}
-      ${Assist.cards(m,idx)}
-      ${agPropsHTML(m, idx)}
-      ${links}
+      ${body}${agPropsHTML(m,idx)}${showLinks?links:''}
+      ${proof?`<details class="ag-audit"><summary>${label}${failed?` · ${failed} 步失败`:''}</summary>
+        ${proof}<span class="muted small">${esc(meta)}</span></details>`:''}
       <div class="ag-ops">
         <button class="ag-op" data-action="agent-copy" data-idx="${idx}">复制</button>
-        <button class="ag-op" data-action="agent-retry" data-idx="${idx}">重新生成</button>
-        ${m.model?`<span class="muted small">${esc(m.model)}${meta.length?' · '+esc(meta.join(' · ')):''}</span>`:''}
+        ${retry?`<button class="ag-op" data-action="agent-retry" data-idx="${idx}">重新生成</button>`:''}
       </div></div></div>`;
 }
 /* ---- 写入草稿卡片 ---- */
 const AG_PROP_KIND = {create:'新增流水', import:'批量导入', update:'修改流水',
                       delete:'删除流水', merge:'合并流水', admin:'待确认操作'};
 function agPropDir(it){
-  return (it.debit || it.direction === 'in') ? 'in' : 'out';
+  if(it.debit || it.credit)return it.debit?'in':'out';
+  return it.direction==='in'?'in':'out';
 }
 function agPropMoney(it){
-  return it.debit || it.credit || it.amount || 0;
+  return it.debit || it.credit || (it._dirty ? 0 : it.amount) || 0;
 }
 function agPropItemsHTML(p, mi, pi){
   const items = p.items || [];
@@ -4475,6 +4483,12 @@ function agPropItemsHTML(p, mi, pi){
       const amt = it.amount || 0;
       it.debit = it.direction === 'in' ? amt : 0;
       it.credit = it.direction === 'in' ? 0 : amt;
+    }
+    if(ed && it.after && !it._dirty){
+      for(const k of ['date','description','party','debit','credit']){
+        if(k in it.after) it[k]=it.after[k];
+      }
+      it.direction=agPropDir(it);
     }
     const dir = agPropDir(it);
     if(ed){
@@ -4576,7 +4590,72 @@ function agAdminCardHTML(p, mi, pi){
       <span class="muted small">确认前不会改动数据</span>
     </div></div>`;
 }
+function agReadReceipt(id){
+  return api('/api/agent/peek/entry/'+Number(id)+'?edit=1');
+}
+// 完整编辑器使用独立加载的流水，保留助手会话和用户原有的日记账筛选。
+function agMarkReceipt(id, changes){
+  let changed=false;
+  for(const m of S.agent.msgs){
+    for(const p of m.proposals||[]){
+      if(!p.receipt || p.status!=='done')continue;
+      const item=p.items.find(it=>it.id===id);
+      if(!item)continue;
+      Object.assign(item,changes);
+      changed=true;
+    }
+  }
+  if(changed){agentSaveMsgs();agentPaint()}
+}
+async function agReceiptSaved(id){
+  try{
+    const {item}=await agReadReceipt(id);
+    agMarkReceipt(id,{...item,edited:true});
+  }catch{
+    agMarkReceipt(id,{edited:true,stale:true});
+    jfFlash('已保存，卡片未能更新，请查看日记账。',true);
+  }
+  await agRefreshJournal();
+}
+function agReceiptHTML(p, mi, pi){
+  const rows=p.items||[], r=p.result||{}, undone=p.status==='undone';
+  const title=({create:'已记账',import:'已导入',update:'已修改',merge:'已合并'})[p.kind]||'已写入';
+  const totals=new Map();
+  const items=rows.map(it=>{
+    if(it.deleted)return `<div class="ag-receipt-item">#${esc(it.id)} 已删除 · ${esc(it.description||'流水')}</div>`;
+    const income=it.direction==='in', cur=it.currency||'';
+    const sum=totals.get(cur)||[0,0];
+    sum[income?0:1]+=Math.round(it.amount*100);
+    totals.set(cur,sum);
+    const account=[it.company,it.account_name,it.account_tail&&'尾号 '+it.account_tail].filter(Boolean).join(' · ');
+    const detail=[it.description,it.party,it.check_no&&'单据 '+it.check_no].filter(Boolean).join(' · ')||'未填摘要';
+    const status=it.pending?(income?'未到账':'未兑现'):'已入账';
+    return `<div class="ag-receipt-item">
+      <div class="ag-receipt-info">${esc(account)}${it.stale?' · 待刷新':it.edited?' · 已编辑':''}</div>
+      <div class="ag-receipt-line"><strong>${esc(detail)}</strong>
+        <b class="${income?'green':'red'}">${income?'收入':'支出'} ${esc(cur)} ${fmt(it.amount)}</b></div>
+      <div class="ag-receipt-line"><span>${esc(it.date)} · <span class="${it.pending?'ag-unsettled':''}">${status}</span> · #${esc(it.id)}</span>
+      </div>
+      ${undone?'':`<div class="ag-receipt-ops">
+        <button type="button" data-action="receipt-open" data-id="${Number(it.id)}">查看日记账 →</button>
+        <button type="button" data-action="receipt-edit" data-id="${Number(it.id)}">编辑流水</button>
+      </div>`}
+    </div>`;
+  }).join('');
+  const changed=rows.some(it=>it.edited||it.deleted);
+  const subtotal=rows.length>1&&!rows.some(it=>it.stale)?[...totals].map(([cur,[inc,out]])=>
+    `<div class="ag-receipt-total">${esc(cur)} · 收入 ${fmt(inc/100)} · 支出 ${fmt(out/100)}</div>`).join(''):'';
+  return `<section class="ag-receipt${undone?' undone':''}">
+    <header><b>${undone?'已撤销':changed?'流水记录':title} · ${rows.filter(it=>!it.deleted).length} 笔</b><span>${esc(p.at)}</span></header>
+    ${undone?'<div class="ag-receipt-total">以下为撤销前的写入记录</div>':''}
+    <div class="ag-receipt-list">${items}</div>${subtotal}
+    ${!undone&&p.warnings?.length?`<div class="ag-prop-warn">${esc(p.warnings.join('；'))}</div>`:''}
+    ${r.failed?`<div class="ag-prop-warn">${r.failed} 笔未写入 · ${esc((r.fails||[]).join('；'))}</div>`:''}
+    ${!undone&&!changed&&r.wid?`<footer><button type="button" data-action="prop-undo" data-mi="${mi}" data-pi="${pi}">撤销这次写入</button></footer>`:''}
+  </section>`;
+}
 function agProposalHTML(p, mi, pi){
+  if(p.receipt)return agReceiptHTML(p,mi,pi);
   if(p.kind === 'admin') return agAdminCardHTML(p, mi, pi);
   const st = p.status || 'pending';
   const stTxt = (p.replaced && st === 'cancelled') ? '已作废'
@@ -4635,13 +4714,9 @@ function agPropsHTML(m, idx){
 }
 /* 流式中的那条消息：局部刷新，不走全量重绘 */
 function agentLiveHTML(m){
-  const phase = m.phase ? `<div class="ag-route">⏳ ${esc(m.phase)}</div>` : '';
-  const body = m.content ? mdToHtml(m.content) : '';
-  return `<div class="ag-bubble">${agRouteHTML(m)}${phase}
-    ${agThinkHTML(m, true)}${agStepsHTML(m)}
-    <div class="ag-body-live">${body}${m.content ? '<span class="ag-cursor"></span>' : ''}</div>
-    ${agPropsHTML(m, S.agent.msgs.indexOf(m))}
-    ${agentLinksHTML(m)}</div>`;
+  const phase = m.steps?.find(s=>s.state==='run')?.label || m.phase || '处理中';
+  const body = m.content ? mdToHtml(m.content) : `<div class="ag-progress"><span class="spin"></span>${esc(phase)}…</div>`;
+  return `<div class="ag-bubble">${body}${agPropsHTML(m, S.agent.msgs.indexOf(m))}</div>`;
 }
 function agentPaint(){
   const box = $('#agentChat');
@@ -4793,12 +4868,17 @@ function agSchedulePaint(m){
 }
 /* 账本被 AI 改过：稍等一下再重画当前页（一轮里可能连改多笔，别每笔都重画） */
 let agRefreshTimer = 0;
+async function agRefreshJournal(){
+  const host = Assist.parent() || window;
+  try{ await host.refreshAfterWrite(); }
+  catch{ jfFlash('操作已完成，账页暂未刷新',true); }
+}
 function agScheduleRefresh(){
   clearTimeout(agRefreshTimer);
   agRefreshTimer = setTimeout(()=>{
     agRefreshTimer = 0;
     if(!S.agent.msgs) return;
-    try{ refreshAfterWrite(); }catch(e){}
+    agRefreshJournal();
   }, 500);
 }
 function agentOnEvent(m, ev){
@@ -4808,28 +4888,32 @@ function agentOnEvent(m, ev){
       m.route = {mode: ev.mode, label: ev.label, tools: ev.tools || []};
       m.phase = ''; break;
     case 'phase': m.phase = ev.name || ''; break;
-    case 'think': m.thinking = (m.thinking || '') + (ev.d || ''); break;
     case 'text': m.content = (m.content || '') + (ev.d || ''); break;
-    case 'flush_think':
-      if((m.content || '').trim()){
-        m.thinking = (m.thinking || '') + (m.thinking ? '\n\n' : '') + m.content.trim();
-      }
-      m.content = ''; break;
+    case 'flush_think': m.content = ''; break;
     case 'tool': {
       const id = ev.id || ev.name;
       if(ev.state === 'start'){
         m.steps.push({id, name: ev.name, label: ev.label, state: 'run'});
       }else{
-        let s = m.steps.find(x => x.id === id);
+        let s = m.steps.find(x => x.id === id && x.state==='run');
         if(!s){ s = {id, name: ev.name, label: ev.label}; m.steps.push(s); }
         s.state = 'end'; s.ms = ev.ms; s.summary = ev.summary; s.ok = ev.ok;
       }
       break;
     }
     case 'evidence': (m.evidence ||= []).push(ev.card); break;
-    case 'links': m.links = ev.links || []; break;
+    case 'links': m.links = ev.links || []; m.pushed = !!ev.pushed; break;
+    case 'undone':
+      for(const msg of S.agent.msgs)for(const p of msg.proposals||[]){
+        if(ev.wid&&p.result?.wid===ev.wid)p.status='undone';
+      }
+      agentSaveMsgs();
+      break;
+    case 'receipt':
     case 'proposal':
+      if(ev.t==='receipt')ev={...ev,proposal:ev.card};
       if(ev.proposal){
+        if(m.proposals?.some(p=>p.pid===ev.proposal.pid))break;
         // 新草稿替代了旧的（同一笔再改一次）：把旧卡片标成已作废，免得点错
         const sup = ev.proposal.superseded || [];
         if(sup.length){
@@ -4841,11 +4925,12 @@ function agentOnEvent(m, ev){
         }
         (m.proposals = m.proposals || []).push(
           Object.assign({status:'pending'}, ev.proposal));
+        if(ev.t==='receipt')agentSaveMsgs();
       }
       break;
     case 'usage': m.usage = ev.usage || null; break;
     case 'refresh':
-      // 直写权限下没有草稿卡可点，后端写完发这个事件让我们重画账页
+      m.wrote = true;
       agScheduleRefresh();
       break;
     case 'done':
@@ -4866,9 +4951,10 @@ function agPropEdits(p){
   if(p.kind === 'update'){
     const it = (p.items || [])[0];
     if(!it || !it._dirty) return {};
-    return {0: {date: it.date, amount: agPropMoney(it),
-                direction: agPropDir(it), description: it.description || '',
-                party: it.party || ''}};
+    const values={date:it.date,amount:agPropMoney(it),direction:agPropDir(it),
+                  description:it.description||'',party:it.party||''};
+    const fields=it._fields||Object.keys(values);
+    return {0:Object.fromEntries(fields.map(k=>[k,values[k]]))};
   }
   if(p.kind !== 'create' && p.kind !== 'import') return {};
   const out = {};
@@ -4883,7 +4969,8 @@ function agPropEdits(p){
 async function agPropConfirm(mi, pi){
   const p = agProp(mi, pi);
   if(!p || p.status !== 'pending' || p.busy) return;
-  if(p.danger && !p.ack){ alert('删除操作需要先勾选「我已核对」'); return; }
+  const m=S.agent.msgs[mi];
+  if(p.danger && !p.ack){ alert('请先勾选「我已核对」'); return; }
   p.busy = true; agentPaint();
   try{
     const r = await jpost(`/api/agent/proposal/${p.pid}/confirm`,
@@ -4891,21 +4978,25 @@ async function agPropConfirm(mi, pi){
     p.status = r.done ? 'done' : 'failed';
     p.result = {done: r.done, failed: r.failed, fails: r.fails, wid: r.wid,
                 message: r.message};
-    p.editing = false;
-    if(r.done){
-      await refreshAfterWrite();
+    if(r.receipt)Object.assign(p,r.receipt);
+    if(m.content==='请核对下方草稿后确认。' && !m.proposals.some(x=>x.status==='pending')){
+      m.content=r.message;
     }
+    p.editing = false;
   }catch(err){
     alert('写入失败：' + err.message);
   }
   p.busy = false;
   agentSaveMsgs(); agentPaint();
+  if(p.status==='done')await agRefreshJournal();
 }
 async function agPropCancel(mi, pi){
   const p = agProp(mi, pi);
   if(!p || p.status !== 'pending') return;
-  try{ await jpost(`/api/agent/proposal/${p.pid}/cancel`, {}); }catch(e){}
+  try{ await jpost(`/api/agent/proposal/${p.pid}/cancel`, {}); }catch(e){alert(e.message);return}
   p.status = 'cancelled';
+  const m=S.agent.msgs[mi];
+  if(m.content==='请核对下方草稿后确认。' && !m.proposals.some(x=>x.status==='pending'))m.content='已取消。';
   agentSaveMsgs(); agentPaint();
 }
 async function agPropUndo(mi, pi){
@@ -4915,7 +5006,7 @@ async function agPropUndo(mi, pi){
   try{
     await jpost(`/api/agent/undo/${p.result.wid}`, {});
     p.status = 'undone';
-    await refreshAfterWrite();
+    await agRefreshJournal();
   }catch(err){
     alert('撤销失败：' + err.message);
   }
@@ -4931,16 +5022,22 @@ document.addEventListener('input', e=>{
   const k = el.dataset.k;
   if(k === 'amount'){
     const amt = Math.abs(parseFloat(String(el.value).replace(/,/g, '')) || 0);
-    if(agPropDir(it) === 'in'){ it.debit = amt; it.credit = 0; }
+    it.direction=agPropDir(it);
+    if(it.direction === 'in'){ it.debit = amt; it.credit = 0; }
     else { it.debit = 0; it.credit = amt; }
   }else if(k === 'direction'){
     const amt = agPropMoney(it);
+    it.direction=el.value;
     if(el.value === 'in'){ it.debit = amt; it.credit = 0; }
     else { it.debit = 0; it.credit = amt; }
   }else{
     it[k] = el.value;
   }
   it._dirty = true;
+  const fields=it._fields ||= [];
+  for(const field of (k==='direction'||k==='amount'?['direction','amount']:[k])){
+    if(!fields.includes(field))fields.push(field);
+  }
 });
 document.addEventListener('change', e=>{
   const el = e.target.closest && e.target.closest('.ag-ack');
@@ -4957,6 +5054,17 @@ function agentStop(){
     try{ S.agent.abort.abort(); }catch(e){}
   }
 }
+function agHistoryText(m){
+  if(m.role!=='assistant')return m.content;
+  const cards=(m.proposals||[]).filter(p=>p.receipt);
+  if(!cards.length)return m.content;
+  const records=cards.slice(-10).map(p=>({
+    status:p.status, count:p.items.length, wid:p.result?.wid,
+    entries:p.items.slice(-12).map(({id,account_id,date,direction,amount,currency,description,pending,edited,deleted,stale})=>
+      ({id,account_id,date,direction,amount,currency,description,pending,edited,deleted,stale}))
+  }));
+  return (m.error?'':m.content)+'\n历史回执（仅作定位，修改前必须重新核实）'+JSON.stringify(records);
+}
 async function agentSend(text){
   if(S.agent.busy){ agentStop(); return; }
   const input = $('#agentInput');
@@ -4968,8 +5076,8 @@ async function agentSend(text){
   slashHide();
   S.agent.atts = []; agentPaintAtts();
   const history = S.agent.msgs
-    .filter(m => !m.streaming && !m.error && (m.role === 'user' || (m.role === 'assistant' && m.content)))
-    .slice(-12).map(m => ({role: m.role, content: m.content}));
+    .filter(m => !m.streaming && ((!m.error && m.content) || m.proposals?.some(p=>p.receipt)))
+    .slice(-20).map(m => ({role: m.role, content: agHistoryText(m)}));
   // 本会话传过的附件汇总：历史消息里只有文字，附件正文不会跟着 history 走，
   // 不单独送的话服务端下一轮就不知道有这些文件（用户反馈的「过几轮就忘了附件」）。
   const sessFids = [];
@@ -4980,7 +5088,7 @@ async function agentSend(text){
   const sessionAtts = Array.from(new Set(sessFids)).slice(-20);
   S.agent.msgs.push({role:'user', content: msg || '（见附件）',
                      atts: atts.length ? atts : undefined, ts: Date.now()});
-  const live = {role:'assistant', content:'', thinking:'', steps:[], route:null,
+  const live = {role:'assistant', content:'', steps:[], route:null,
                 proposals:[], phase:'正在理解问题…', streaming:true, ts: Date.now()};
   S.agent.msgs.push(live);
   const curSess = (S.agent.sessions || []).find(s => s.id === S.agent.sid);
@@ -5732,19 +5840,9 @@ document.addEventListener('click', async e=>{
       case 'goto': switchView(el.dataset.view); break;
       case 'modal-close': closeModal(); break;
       case 'peek-journal': {
-        // 从预览弹窗跳到日记账：关弹窗、切页面，Agent 不关
-        const aid = +el.dataset.acc;
+        const {acc,eid,date}=el.dataset;
         closeModal();
-        const a = accById(aid);
-        if(!a){ alert('找不到该账户，可能已被删除'); break; }
-        if(a.company_id !== S.company){
-          S.company = a.company_id;
-          await refreshBootstrap();
-          const sc = $('#companySelect'); if(sc) sc.value = S.company;
-        }
-        S.jr = { accId: aid, account:null, entries:[], loaded:false,
-                 from:'', to:'', preset:'all', q:'', status:'', tagId:'' };
-        switchView('journal');
+        await Assist.openJournal({account_id:+acc,id:+eid||null,date});
         break;
       }
       case 'agent-toggle': agentToggle(); break;
@@ -5833,6 +5931,22 @@ document.addEventListener('click', async e=>{
         if(box) box.scrollTop = nearBottom ? box.scrollHeight : prevTop;
         break;
       }
+      case 'receipt-edit': {
+        const {entry}=await agReadReceipt(el.dataset.id);
+        if(!accById(entry.account_id))await refreshBootstrap();
+        openEntryModal(entry.id,null,entry);
+        break;
+      }
+      case 'receipt-open': {
+        if(agRefreshTimer){
+          clearTimeout(agRefreshTimer);
+          agRefreshTimer=0;
+          await agRefreshJournal();
+        }
+        const {entry}=await api('/api/agent/peek/entry/'+Number(el.dataset.id));
+        await Assist.openJournal(entry);
+        break;
+      }
       case 'prop-confirm': await agPropConfirm(el.dataset.mi, el.dataset.pi); break;
       case 'prop-cancel': await agPropCancel(el.dataset.mi, el.dataset.pi); break;
       case 'prop-undo': await agPropUndo(el.dataset.mi, el.dataset.pi); break;
@@ -5857,7 +5971,8 @@ document.addEventListener('click', async e=>{
           if(S.agent.msgs[i]?.role === 'user'){ q = S.agent.msgs[i].content; break; }
         }
         if(!q) break;
-        S.agent.msgs = S.agent.msgs.slice(0, idx);
+        if(idx!==S.agent.msgs.length-1 || S.agent.busy || S.agent.msgs[idx].wrote || S.agent.msgs[idx].proposals?.length)break;
+        S.agent.msgs = S.agent.msgs.slice(0, idx-1);
         agentSaveMsgs(); agentPaint();
         await agentSend(q);
         break;
@@ -6164,7 +6279,13 @@ document.addEventListener('click', async e=>{
           : '确定删除这笔流水？其附件也会一并删除。';
         if(!confirm(msg)) break;
         await jdel('/api/entries/'+el.dataset.id);
-        closeModal(); await reloadJournal(); loadReminders();
+        const fromReceipt = !!$('#entryForm')?.refreshReceiptFiles;
+        closeModal();
+        if(fromReceipt){
+          agMarkReceipt(+el.dataset.id,{deleted:true});
+          await agRefreshJournal();
+        }else await reloadJournal();
+        loadReminders();
         break;
       }
       case 'tag-toggle': {
@@ -6177,6 +6298,10 @@ document.addEventListener('click', async e=>{
       case 'att-del': {
         if(!confirm('删除该附件？')) break;
         await jdel('/api/attachments/'+el.dataset.id);
+        if($('#entryForm')?.refreshReceiptFiles){
+          await $('#entryForm').refreshReceiptFiles();
+          break;
+        }
         const eid = Number($('#entryForm')?.dataset.eid);
         const idx = S.jr.entries.findIndex(x=>x.id===eid);
         if(idx>=0){

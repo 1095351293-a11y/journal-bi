@@ -28,7 +28,8 @@ const Assist={
     window.deskScope=()=>this.context();
     window.deskAction=async(action,data)=>{
       window.focus();
-      if(action==='entry')return Desk.journal(data.account_id,data.id);
+      if(action==='entry')return this.openJournal(data,true);
+      if(action==='journal')return this.openJournal(data);
       if(action==='tickets')return Ticket.start(data);
       if(action==='bank'){this.attachment=data;return this.bank()}
     };
@@ -98,7 +99,7 @@ const Assist={
   },
   cards(m,i){
     return (m.evidence||[]).map((x,j)=>{
-      const r=x.result||{},rows=r.entries||[],key=i+'.'+j,b=Desk.btn;
+      const r=x.result||{},rows=Array.isArray(r.entries)?r.entries:[],key=i+'.'+j,b=Desk.btn;
       const totals=new Map();
       for(const y of rows){
         const cur=y.currency||'未标币种',v=totals.get(cur)||[0,0];
@@ -106,8 +107,8 @@ const Assist={
       }
       const subtotal=[...totals].map(([cur,[inc,out]])=>esc(cur)+' 收入 '+fmt(inc/100)+' · 支出 '+fmt(out/100)+' · 净额 '+fmt((inc-out)/100)).join('<br>');
       const labels={account_balance:'余额',company_summary:'公司汇总',query_entries:'流水查询',aggregate_entries:'分类统计',compare_periods:'期间对比',data_overview:'账本概况'};
-      const detail=Object.fromEntries(Object.entries(r).filter(([k])=>k!=='entries'));
-      return `<details class="evidence" ${rows.length?'open':''}><summary>${esc(labels[x.name]||x.name)} · 数据依据 ${rows.length?' · '+rows.length+' / '+r.total+' 笔':''}</summary>
+      const detail=Object.fromEntries(Object.entries(r).filter(([k])=>k!=='entries'||!Array.isArray(r.entries)));
+      return `<details class="evidence" ${m.evidence.length===1?'open':''}><summary>${esc(labels[x.name]||x.name)} · 数据依据 ${rows.length?' · '+rows.length+' / '+r.total+' 笔':''}</summary>
       <p>${esc(x.at)} · 净额＝收入－支出。实际余额剔除未兑现，合计以查询范围为准。</p>
       ${subtotal?'<p>卡片所列流水小计（含所列未兑现）<br>'+subtotal+'</p>':''}
       ${r.date_filter_ignored?'<b class="red">原日期无结果，已扩展日期范围</b>':''}
@@ -127,10 +128,19 @@ const Assist={
     const e=r.entries.find(x=>x.id===row.entry_id);if(!e)throw Error('该笔已变更，请重新查询');return e;
   },
   parent(){return location.search.includes('agentWindow')&&window.opener&&!window.opener.closed?window.opener:null},
+  openJournal({account_id,id,date},edit=false){
+    const parent=this.parent();
+    if(parent)return parent.deskAction(edit?'entry':'journal',{account_id,id,date});
+    if(document.body.classList.contains('soloAgent')){
+      document.body.classList.remove('soloAgent');
+      history.replaceState(null,'',location.pathname);
+    }
+    if(document.body.classList.contains('agent-open')&&(edit||agentIsNarrow()||agentSizeMode==='full'))agentClose();
+    return Desk.journal(account_id,{id,date,edit});
+  },
   async edit(k){
     const [i,j,id]=k.split('.'),row=S.agent.msgs[i].evidence[j].result.entries.find(x=>x.entry_id==id),e=await this.full(row);
-    if(this.parent())return this.parent().deskAction('entry',e);
-    agentClose();await Desk.journal(e.account_id,e.id);
+    return this.openJournal(e,true);
   },
   async tickets(k,b){const rows=this.picked(k,b);if(!rows.length||!$('[data-pick]:checked',b.closest('.evidence')))throw Error('请先勾选制票流水');const entries=await Promise.all(rows.map(r=>this.full(r)));if(this.parent())return this.parent().deskAction('tickets',entries);agentClose();return Ticket.start(entries)},
   export(k,b){Desk.csv('助手流水',[['编号','日期','公司','账户','币种','摘要','对方单位','收入','支出','状态'],...this.picked(k,b).map(x=>[x.entry_id,x.date,x.company,x.account||x.account_id,x.currency,x.description,x.party,x.debit_in,x.credit_out,x.pending?'待兑付':'已入账'])])},

@@ -1,18 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Agent 写入层 —— 只产草稿，用户点确认才落库
-
-设计约束
---------
-1. 暴露给模型的工具全部以 ``propose_`` / ``import_`` 开头，函数体内
-   **绝不写库**，只把「打算怎么改」放进 PROPOSALS 队列，回一个摘要。
-2. 真正的 INSERT/UPDATE/DELETE 只发生在 HTTP 确认端点里，复用
-   app.py 的 ``_write_lock`` 与 ``validate_entry_payload``，校验口径与
-   手工录入完全一致。
-3. 每次写入记一行 ``agent_writes.jsonl``，可按 wid 撤销；新增的撤销是
-   删掉、删除的撤销是按原 id 插回、修改的撤销是写回旧值。
-4. 删除属高危：草稿带 ``danger`` 标记，前端强制勾选「我确认」才能执行。
+"""助手写入层。先生成草稿，再按权限自动提交或等用户确认。
+流水提交与撤销使用应用写锁，写入记录保存在数据目录。
 """
 import csv
+import hashlib
 import io
 import json
 import os
@@ -39,6 +30,7 @@ BIG_AMOUNT = 1000000      # 超过这个金额提醒核对
 PROP_TTL = 6 * 3600       # 草稿 6 小时后作废
 
 _lock = threading.Lock()
+_admin_lock = threading.Lock()  # 管理工具内部各自持有数据库写锁
 PROPOSALS = {}
 _loaded = False
 
@@ -161,9 +153,13 @@ def _auto_apply(p, res):
         res['note'] = '自动写入失败，草稿已留在界面上，请用户核对后手工确认。'
         return res
     res.pop('__ui', None)
+    if payload.get('receipt'):
+        res['__ui'] = {'receipt': payload['receipt']}
     res['auto'] = True
     res['written'] = payload.get('items') or []
     res['wid'] = payload.get('wid')
+    if payload.get('failed'):
+        res.update(count=payload['done'], fails=payload['fails'], draft=payload['message'])
     if p['kind'] == 'update' and any(
             {'date', 'pending'} & it['after'].keys() for it in p['items']):
         res['count'] = payload['done']
@@ -174,15 +170,8 @@ def _auto_apply(p, res):
             groups[label] = groups.get(label, 0) + 1
         res['settlement'] = '；'.join(f'{k} {n} 笔' for k, n in groups.items())
         res['draft'] = payload['message'] + '。' + res['settlement']
-    try:
-        from agent_perm import current_mode
-        where = {'auto': '自动写入', 'full': '完全访问'}.get(current_mode(), '直写')
-    except Exception:
-        where = '直写'
-    res['note'] = (('以 written 中的实际日期、状态和摘要为准。' if p['kind'] == 'update' else '')
-                   + f'当前是{where}模式，已直接落库，不需要点确认。'
-                   '回复时说明写入了哪几笔，并把 wid 一并告诉用户，'
-                   '他可随时说「撤销这次」来还原。')
+    res['note'] = ('已写入。以 written 的实际结果为准，明细与撤销入口由界面展示。'
+                   '只简短报告结果，遗漏、失败或警告要明确说明。')
     return res
 
 
@@ -292,24 +281,27 @@ def resolve_account(args):
     if not accs:
         return None, '账本里还没有账户，请先到「公司与账户」建一个'
     aid = _opt_int(args.get('account_id'))
-    if aid:
-        for a in accs:
-            if a['id'] == aid:
-                return a, None
-        return None, f'账户 id={aid} 不存在'
-    kw = str(args.get('account') or '').strip()
-    comp = str(args.get('company') or '').strip()
+    if args.get('account_id') is not None and not aid:
+        return None, '账户编号无效，请重新查询'
+    kw = str(args.get('account') or args.get('account_name') or '').strip()
+    comp = str(args.get('company') or args.get('company_id') or '').strip()
     cand = accs
     if comp:
-        cs = [c for c in _companies()
-              if comp in (c['name'] or '') or (c['name'] or '') in comp
-              or str(c['id']) == comp]
-        if cs:
-            cid = cs[0]['id']
-            cand = [a for a in accs if a['company_id'] == cid]
-        else:
-            return None, (f'找不到公司「{comp}」。可选：'
-                          + '、'.join(c['name'] for c in _companies()[:8]))
+        companies = _companies()
+        exact = [c for c in companies if comp in (str(c['id']), c['name'])]
+        cs = exact or [c for c in companies if comp in c['name'] or c['name'] in comp]
+        if not cs:
+            return None, f'找不到公司「{comp}」'
+        if len(cs) > 1:
+            return None, '公司名称不唯一，请指定哪一家：' + '、'.join(c['name'] for c in cs[:8])
+        cand = [a for a in accs if a['company_id'] == cs[0]['id']]
+    if aid:
+        for a in cand:
+            if a['id'] == aid:
+                if kw and kw not in a['name'] and kw not in (a['account_no'] or ''):
+                    return None, '账户编号与账户名称或账号不一致，请重新核对'
+                return a, None
+        return None, f'账户 id={aid} 不存在或不属于指定公司'
     if not kw:
         if len(cand) == 1:
             return cand[0], None
@@ -425,18 +417,24 @@ def _build_item(args, idx=0, default_year=None, force_account=None):
     debit = abs(_num(args.get('debit')))
     credit = abs(_num(args.get('credit')))
     direction = str(args.get('direction') or '').strip().lower()
+    if args.get('pending') and d != _today():
+        warns.append(f'第 {idx + 1} 行未兑现或未到账，记账日期随今天更新')
+        d = _today()
+    if args.get('pending') not in (None, True, False, 0, 1):
+        return None, warns, 'pending 必须为布尔值'
     if amount:
-        if direction in ('in', '收入', '收', 'income', 'credit', '借', 'debit'):
+        if direction in ('in', '收入', '收', 'income', '借', 'debit'):
             debit, credit = amount, 0.0
-        elif direction in ('out', '支出', '付', 'expense', 'debit_', '贷'):
+        elif direction in ('out', '支出', '付', 'expense', 'credit', '贷'):
             debit, credit = 0.0, amount
         else:
-            credit = amount
-            warns.append('没说明收支方向，按「支出」处理——如果其实是收入，说一声我改')
+            return None, warns, '收支方向缺失或无效，请确认是收入（in）还是支出（out）'
     if debit and credit:
         return None, warns, f'第 {idx + 1} 行收入与支出只能填一项'
     if not (debit or credit):
         return None, warns, f'第 {idx + 1} 行金额为 0 或没填金额'
+    if len(subs) >= 2 and round(sum(x['amount'] for x in subs), 2) != round(debit or credit, 2):
+        return None, warns, '总金额与明细合计不一致，请核对后再记账'
     if debit > BIG_AMOUNT or credit > BIG_AMOUNT:
         warns.append(f'第 {idx + 1} 行金额较大（{debit or credit:,.2f}），请重点核对')
     if d > _today():
@@ -523,12 +521,16 @@ def _locate_entry(args):
     eid = _opt_int(args.get('entry_id') or args.get('id') or args.get('entryId'))
     if eid:
         row = _entry_row(eid)
+        if row and args.get('account_id') and row['account_id'] != _opt_int(args['account_id']):
+            return None, '流水与指定账户不符，请重新核对'
         if row:
             return row, None
         return None, (f'流水 id={eid} 不存在（可能已被删除）。'
                       f'先用 query_entries 重新确认 id')
     kw = str(args.get('keyword') or args.get('match') or '').strip()
     dt = _parse_date(args.get('match_date')) if args.get('match_date') else ''
+    if args.get('match_date') and not dt:
+        return None, '原日期无法识别，请提供 YYYY-MM-DD'
     party = str(args.get('match_party') or '').strip()
     cond, p = [], []
     if kw:
@@ -563,6 +565,23 @@ def _locate_entry(args):
 _UPD_TEXT = ('description', 'party', 'project', 'note', 'check_no')
 _UPD_LABEL = {'description': '摘要', 'party': '对方', 'project': '项目',
               'note': '备注', 'check_no': '单据号'}
+
+
+def _check_linked(row, changes=None, db=None):
+    """通用改账工具只持有一笔快照，不能单边破坏调拨、下拨或拆分明细。"""
+    linked = row['transfer_id'] or row['group_link'] or row['group_in']
+    if changes is None:
+        if linked:
+            raise ValueError('含调拨或集团下拨关联流水，不能单边删除或合并，请在日记账中核对关联记录')
+        return
+    changed = {k for k in ('date','debit','credit','pending') if k in changes and changes[k] != row[k]}
+    if linked and changed:
+        raise ValueError('该笔有关联流水，不能只改一边的金额、日期或状态，请在资金调拨或原流水中联动修改')
+    if changed & {'debit','credit'}:
+        sql = 'SELECT 1 FROM entry_items WHERE entry_id=? LIMIT 1'
+        params = (row['id'],)
+        if (db.execute(sql, params).fetchone() if db is not None else _fetch(sql, params)):
+            raise ValueError('这笔有拆分明细，请在日记账中修改各项明细，合计将自动更新')
 
 
 def _check_settlement(row, args, after):
@@ -638,6 +657,8 @@ def _update_changes(row, args):
     if args.get('amount') is not None:
         amt = abs(_num(args.get('amount')))
         direction = str(args.get('direction') or '').strip().lower()
+        if not amt or direction not in ('', 'in', '收入', '收', 'out', '支出', '付'):
+            raise ValueError('金额或收支方向无效，未修改流水')
         old_amt = row['debit'] or row['credit']
         direction = direction or ('in' if row['debit'] else 'out')
         nd_debit, nd_credit = ((amt, 0.0) if direction in ('in', '收入', '收')
@@ -676,6 +697,7 @@ def _update_changes(row, args):
         else:
             tag_state = {'same': cur}
     _check_settlement(row, args, after)
+    _check_linked(row, after)
     return after, changes, warns, tag_state
 
 
@@ -757,7 +779,7 @@ def w_propose_update_bulk(args):
         warns.extend(w2)
         items.append(_update_item(row, changes, after))
 
-    if skipped and (args.get('pending') is not None or args.get('date') is not None):
+    if skipped:
         return {'error': '部分流水已不存在，请重新查询后再修改。' + '、'.join(skipped)}, []
     if not items:
         return {'ok': True, 'no_change': True,
@@ -796,8 +818,11 @@ def w_propose_delete(args):
             'SELECT e.*, a.name AS account_name, a.currency FROM entries e '
             'JOIN accounts a ON a.id=e.account_id WHERE e.id=?', (eid,))), None)
         if not row:
-            warns.append(f'#{eid} 不存在，跳过')
-            continue
+            return {'error': f'#{eid} 不存在，未删除任何流水，请重新核对'}, []
+        try:
+            _check_linked(row)
+        except ValueError as exc:
+            return {'error': str(exc)}, []
         items.append({'entry_id': eid, 'date': row['date'],
                       'account_name': row['account_name'],
                       'currency': row['currency'],
@@ -837,9 +862,14 @@ def w_propose_merge(args):
             'SELECT e.*, a.name AS account_name, a.currency FROM entries e '
             'JOIN accounts a ON a.id=e.account_id WHERE e.id=?', (eid,))), None)
         if not row:
-            warns.append(f'#{eid} 不存在，跳过')
-            continue
+            return {'error': f'#{eid} 不存在，未合并任何流水，请重新核对'}, []
+        try:
+            _check_linked(row)
+        except ValueError as exc:
+            return {'error': str(exc)}, []
         rows.append(row)
+    if len({r['pending'] for r in rows}) > 1:
+        return {'error': '已入账和未兑现流水不能混合合并，请按状态分开处理'}, []
     if len(rows) < 2:
         return {'error': '有效流水不足 2 笔，无法合并'}, []
     if len({r['account_id'] for r in rows}) > 1:
@@ -868,6 +898,8 @@ def w_propose_merge(args):
                       'direction': 'in' if r['debit'] else 'out'})
     is_in = items[0]['direction'] == 'in'
     date_v = _parse_date(args.get('date')) if args.get('date') else ''
+    if args.get('date') and not date_v:
+        return {'error': '合并日期无法识别，请提供 YYYY-MM-DD'}, []
     desc_v = str(args.get('description') or '').strip() or combined
     p = add_proposal(sid, 'merge', f'合并 {len(items)} 笔 · {len(details)} 条明细', items, warns)
     p['impact'] = '合并后摘要　' + desc_v
@@ -1095,6 +1127,9 @@ def w_import_file(args):
             if recv_col is None and ('收方账号' in t or '收款人账号' in t or '收款账号' in t):
                 recv_col = i
     acc_no = re.sub(r'\D', '', str(acc.get('account_no') or ''))
+    amount_col = header.get('amount')
+    signed = (not has_pair and 'flag' not in header and pay_col is None and recv_col is None and
+              any(amount_col < len(row) and _num(row[amount_col]) < 0 for row in rows_in[hrow+1:]))
     for ri, r in enumerate(rows_in[hrow + 1:], start=hrow + 2):
         if not any(str(c or '').strip() for c in r):
             continue
@@ -1116,60 +1151,36 @@ def w_import_file(args):
             if any(str(c or '').strip() for c in r):
                 bad.append(f'第 {ri} 行日期没认出：{cell("date")!r}')
             continue
-        debit = credit = 0.0
-        if has_pair:
-            debit = abs(_num(cell('income')))
-            credit = abs(_num(cell('expense')))
-            flag = str(cell('flag') or '').strip()
-            if debit and credit:
-                warns.append(f'第 {ri} 行收入支出同时有值，只取金额大的那个')
-                if debit >= credit:
-                    credit = 0.0
-                else:
-                    debit = 0.0
-            if not (debit or credit) and 'amount' in header:
-                raw_amt = _num(cell('amount'))
-                if raw_amt:
-                    if '贷' in flag or '收' in flag or 'in' in flag.lower():
-                        debit = abs(raw_amt)
-                    else:
-                        credit = abs(raw_amt)
-        else:
+        debit = abs(_num(cell('income'))) if has_pair else 0.0
+        credit = abs(_num(cell('expense'))) if has_pair else 0.0
+        if debit and credit:
+            bad.append(f'第 {ri} 行收入和支出都有金额，未导入，请核对')
+            continue
+        if not (debit or credit):
             raw_amt = _num(cell('amount'))
             flag = str(cell('flag') or '').strip().lower()
-            if raw_amt == 0:
-                bad.append(f'第 {ri} 行金额为 0')
+            if not raw_amt:
+                bad.append(f'第 {ri} 行金额为空或为 0')
                 continue
-            if sign == 'in':
-                debit, credit = abs(raw_amt), 0.0
-            elif sign == 'out':
-                debit, credit = 0.0, abs(raw_amt)
-            elif raw_amt < 0:
-                debit, credit = 0.0, abs(raw_amt)
-            elif any(x in flag for x in ('支', '付', '出', 'd', 'c')):
-                debit, credit = 0.0, abs(raw_amt)
-            elif any(x in flag for x in ('收', '入', '进')):
-                debit, credit = abs(raw_amt), 0.0
-            elif acc_no and (pay_col is not None or recv_col is not None):
-                # 电子回单：付方账号是本账户 → 支出；收方账号是本账户 → 收入
-                def _hit(s):
-                    d = re.sub(r'\D', '', s or '')
-                    return bool(d) and (acc_no in d or
-                                        (len(d) >= 8 and d[:8] == acc_no[:8]))
-                if _hit(raw(pay_col)):
-                    debit, credit = 0.0, abs(raw_amt)
-                    warns.append(f'第 {ri} 行没有收付标志，按付方账号判为支出')
-                elif _hit(raw(recv_col)):
-                    debit, credit = abs(raw_amt), 0.0
-                    warns.append(f'第 {ri} 行没有收付标志，按收方账号判为收入')
-                else:
-                    debit, credit = abs(raw_amt), 0.0
-                    warns.append(f'第 {ri} 行看不出收支方向，先按收入处理')
+            # 银行对账单按银行视角识别借贷，日记账内借方记收入、贷方记支出。
+            incoming = flag in ('c','cr','credit','in','income','deposit','+') or bool(re.search('收|入|进|贷',flag))
+            outgoing = flag in ('d','dr','debit','out','expense','withdraw','withdrawal','-') or bool(re.search('支|付|出|借',flag))
+            if incoming != outgoing:
+                way = 'in' if incoming else 'out'
+            elif not flag and sign in ('in','out'):
+                way = sign
+            elif not flag and acc_no and (pay_col is not None or recv_col is not None):
+                pay = re.sub(r'\D','',raw(pay_col)) == acc_no
+                recv = re.sub(r'\D','',raw(recv_col)) == acc_no
+                way = ('out' if pay else 'in') if pay != recv else None
+            elif not flag and (signed or raw_amt < 0):
+                way = 'out' if raw_amt < 0 else 'in'
             else:
-                debit, credit = abs(raw_amt), 0.0
-                warns.append(f'第 {ri} 行看不出收支方向，先按收入处理')
-        if not (debit or credit):
-            continue
+                way = None
+            if not way:
+                bad.append(f'第 {ri} 行无法确定收支方向，未导入，请核对')
+                continue
+            debit, credit = (abs(raw_amt),0.0) if way=='in' else (0.0,abs(raw_amt))
         it, w, e = _build_item({
             'date': d, 'debit': debit, 'credit': credit,
             'description': str(cell('description') or '').strip()[:120],
@@ -1320,6 +1331,35 @@ def _apply_admin(p):
             'wid': None, 'items': [], 'message': msg}, (200 if ok else 400)
 
 
+def _receipt_items(db, ids):
+    """从本次事务的最终流水取值。账号仅显示末四位。"""
+    marks = ','.join('?' for _ in ids)
+    records = db.execute(f"""
+        SELECT e.id,e.account_id,e.date,e.description,e.party,e.pending,e.check_no,
+               a.name account_name,a.currency,substr(a.account_no,-4) account_tail,
+               c.name company,e.debit,e.credit
+        FROM entries e JOIN accounts a ON a.id=e.account_id
+        JOIN companies c ON c.id=a.company_id WHERE e.id IN ({marks})
+    """, ids)
+    actual = {}
+    for record in records:
+        item = dict(record)
+        debit, credit = item.pop('debit'), item.pop('credit')
+        item.update(amount=debit or credit, direction='in' if debit else 'out')
+        actual[item['id']] = item
+    return [actual[i] for i in ids]
+
+
+def _entry_version(db, eid):
+    """用于撤销前核对，不允许覆盖用户后续的手工修改。"""
+    state = []
+    for table, key, order in [('entries','id','id'), ('entry_items','entry_id','id'),
+                              ('entry_tags','entry_id','tag_id'), ('attachments','entry_id','id')]:
+        records = db.execute(f'SELECT * FROM {table} WHERE {key}=? ORDER BY {order}', (eid,))
+        state.append([dict(record) for record in records])
+    return hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+
+
 def apply_proposal(pid, edits=None, ack=False):
     """真正落库。返回 (payload, http_status)。"""
     p = get_proposal(pid)
@@ -1327,6 +1367,14 @@ def apply_proposal(pid, edits=None, ack=False):
         return {'error': '这张草稿已过期或不存在，请让 AI 重新生成'}, 404
     if p['status'] != 'pending':
         return {'error': f"这张草稿已经{'执行过' if p['status'] == 'done' else '取消了'}"}, 409
+    if edits:
+        if not isinstance(edits, dict):
+            return {'error':'卡片修改格式无效'}, 400
+        for ed in edits.values():
+            if (not isinstance(ed, dict) or ('date' in ed and not _parse_date(ed['date']))
+                    or ('amount' in ed and not _num(ed['amount']))
+                    or ('direction' in ed and ed['direction'] not in ('in','out'))):
+                return {'error':'请核对卡片中的日期、金额和收支方向'}, 400
     if p['danger'] and not ack:
         return {'error': '这是删除操作，需要先勾选「我已核对，确认删除」'}, 400
 
@@ -1338,10 +1386,13 @@ def apply_proposal(pid, edits=None, ack=False):
             return {'error': '当前是只读模式，不会改动任何数据。'
                              '要执行请先在助手右上角把模式切到「逐条确认」以上'}, 403
     except Exception:
-        pass
+        return {'error': '无法核对当前访问模式，未写入'}, 503
 
     if p['kind'] == 'admin':
-        return _apply_admin(p)
+        with _admin_lock:
+            if p['status'] != 'pending':
+                return {'error': '草稿已处理，请勿重复提交'}, 409
+            return _apply_admin(p)
 
     A = _wdb()
     db = A.get_db()
@@ -1351,9 +1402,39 @@ def apply_proposal(pid, edits=None, ack=False):
     undo = {'type': p['kind'], 'entries': [], 'tags': []}
 
     with A._write_lock:
+        if p['status'] != 'pending':
+            return {'error': '草稿已处理，请勿重复提交'}, 409
+        # 草稿可能在改动之前生成，确认时以当前账本和卡片上的编辑值重新核对。
+        if p['kind'] in ('delete', 'merge', 'update'):
+            statuses = set()
+            for i, it in enumerate(p['items']):
+                row = db.execute('SELECT * FROM entries WHERE id=?', (it['entry_id'],)).fetchone()
+                if not row:
+                    return {'error': '有流水已不存在，请重新查询'}, 409
+                statuses.add(row['pending'])
+                changes = None
+                if p['kind'] == 'update':
+                    changes = dict(it['after'])
+                    ed = edits.get(str(i)) or edits.get(i) or {}
+                    changes.update(ed)
+                    if 'amount' in ed or 'direction' in ed:
+                        amount = abs(_num(ed.get('amount', it['amount'])))
+                        if not amount or ed.get('direction', it['direction']) not in ('in','out'):
+                            return {'error': '请核对金额和收支方向'}, 400
+                        income = ed.get('direction', it['direction']) == 'in'
+                        changes.update(debit=amount if income else 0, credit=0 if income else amount)
+                try:
+                    _check_linked(row, changes, db)
+                except ValueError as exc:
+                    return {'error': str(exc)}, 400
+            if p['kind'] == 'merge' and len(statuses) > 1:
+                return {'error': '已入账和未兑现流水不能混合合并'}, 400
         if p['kind'] in ('create', 'import'):
             for i, it0 in enumerate(p['items']):
                 it = _apply_edit(it0, edits.get(str(i)) or edits.get(i) or {})
+                if it.get('items') and round(sum(x['amount'] for x in it['items']), 2) != round(it['debit'] or it['credit'], 2):
+                    fails.append(f'第 {i+1} 行金额与明细合计不一致')
+                    continue
                 err, f = A.validate_entry_payload(_entry_payload(it))
                 if err:
                     fails.append(f'第 {i + 1} 行：{err}')
@@ -1491,9 +1572,15 @@ def apply_proposal(pid, edits=None, ack=False):
                          'amount': mg.get('total') or 0,
                          'direction': mg.get('direction') or 'out',
                          'account_id': first.get('account_id')})
+        if done:
+            ids = [it['id'] for it in done]
+            if p['kind'] != 'delete':
+                done = _receipt_items(db, ids)
+            if p['kind'] == 'merge':
+                ids.extend(s['row']['id'] for s in undo['entries'])
+            undo['versions'] = {str(eid): _entry_version(db, eid) for eid in ids}
         db.commit()
-
-    p['status'] = 'done' if done else 'failed'
+        p['status'] = 'done' if done else 'failed'
     p['wid'] = wid if done else None
     p['result'] = {'done': len(done), 'fails': fails[:10]}
     with _lock:
@@ -1502,7 +1589,13 @@ def apply_proposal(pid, edits=None, ack=False):
         _log({'wid': wid, 'ts': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
               'pid': pid, 'kind': p['kind'], 'sid': p.get('sid'),
               'count': len(done), 'items': done, 'undo': undo})
-    return {'ok': bool(done), 'done': len(done), 'failed': len(fails),
+    receipt = None
+    if done and p['kind'] != 'delete':
+        receipt = {'pid': pid, 'kind': p['kind'], 'status': 'done', 'receipt': True,
+                   'items': done, 'warnings': p.get('warnings', [])[:12], 'at': datetime.now().strftime('%H:%M'),
+                   'result': dict(p['result'], failed=len(fails), wid=wid),
+                   'superseded': p.get('_superseded') or []}
+    return {'ok': bool(done), 'done': len(done), 'failed': len(fails), 'receipt': receipt,
             'fails': fails[:10], 'wid': wid if done else None,
             'items': done, 'kind': p['kind'],
             'message': (f"已写入 {len(done)} 笔" if done else '没有写入任何记录')
@@ -1510,6 +1603,9 @@ def apply_proposal(pid, edits=None, ack=False):
 
 
 def undo_write(wid):
+    from agent_perm import allow_write_tools
+    if not allow_write_tools():
+        return {'error': '只读模式下不能撤销写入'}, 403
     rec = None
     try:
         with open(WRITE_LOG, encoding='utf-8') as f:
@@ -1532,6 +1628,9 @@ def undo_write(wid):
     undo = rec.get('undo') or {}
     n = 0
     with A._write_lock:
+        for eid, version in undo.get('versions', {}).items():
+            if _entry_version(db, int(eid)) != version:
+                return {'error': f'流水 #{eid} 在这次写入后又有变动，未撤销。请先核对当前记录。'}, 409
         if undo.get('type') in ('create', 'import'):
             for e in undo.get('entries') or []:
                 db.execute('DELETE FROM entry_tags WHERE entry_id=?', (e['id'],))
@@ -1678,9 +1777,9 @@ def last_wid(sid=''):
                     r = json.loads(line)
                 except ValueError:
                     continue
-                if r.get('undone'):
+                if r.get('undone') or not r.get('wid') or not r.get('undo'):
                     continue
-                if sid and r.get('sid') and r.get('sid') != sid:
+                if sid and r.get('sid') != sid:
                     continue
                 best = r
     except OSError:

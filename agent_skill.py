@@ -288,6 +288,7 @@ def run(sk, params, sid=''):
                 'skill': sk.get('id'), 'params': declared}, []
 
     steps, links = sk.get('steps') or [], []
+    ui_events = []
     if not steps:
         return {'error': '这个技能没有步骤'}, []
     out = []
@@ -311,6 +312,10 @@ def run(sk, params, sid=''):
             out.append({'step': i, 'tool': tool,
                         'error': f'{type(e).__name__}: {e}'})
             continue
+        if isinstance(res, dict):
+            ui = res.pop('__ui', None)
+            if ui:
+                ui_events.append(ui)
         ctx[alias] = res
         for l in (ls or [])[:3]:
             if l not in links and len(links) < 5:
@@ -320,7 +325,8 @@ def run(sk, params, sid=''):
                     'ok': not (isinstance(res, dict) and res.get('error')),
                     'result': _digest(res)})
     return {'ok': True, 'skill': sk.get('id'), 'name': sk.get('name'),
-            'steps': out, 'note': '按步骤汇报结果；哪一步出错就单独说，别把整段说成成功'}, links
+            '__ui': {'events': ui_events}, 'steps': out,
+            'note': '简短报告结果，指出任何失败或未执行的步骤。'}, links
 
 
 # ---------------------------------------------------------------- 工具

@@ -44,8 +44,18 @@ _RE_GREET = re.compile(
     r'^(你好|您好|hi|hello|嗨|哈喽|在吗|在不在|谢谢|多谢|感谢|好的|好|ok|嗯+|收到|'
     r'明白|拜拜|再见|早|晚上好|下午好)[\s!！。,.，~？?]*$', re.I)
 _RE_CAP = re.compile(
-    r'(你|您).{0,4}(能|会|可以|支持).{0,10}(做什么|干什么|什么用|哪些|什么功能|怎么用|'
-    r'能否|吗)|^(帮助|help|使用说明|怎么用)[\s!！。?]*$', re.I)
+    r'^(?:(?:请问|请介绍一下)?(?:你|您)(?:都|到底|现在)?(?:能|会|可以|支持|有)'
+    r'(?:帮我|为我)?(?:做什么|干什么|做些什么|做哪些事|什么功能|哪些功能|哪些操作|什么用)'
+    r'|帮助|help|使用说明|怎么用|你是谁)[\s!！。?？]*$', re.I)
+# 查询优先识别具体业务问题。“你能告诉我余额吗”不能被能力问答拦截。
+_RE_QUERY = re.compile(
+    r'查询|查一下|帮我查|看看|找出|列出|多少|几笔|有没有|是否|哪些|哪几|哪家|'
+    r'最大|最小|最高|最低|最多|最少|排名|余额|合计|汇总|统计|趋势|对比|同比|环比|明细|最近')
+_RE_ACTION = re.compile(
+    r'修改|改为|改成|更新|调整|新增|新建|删除|删掉|作废|合并|导入|补记|记账|记一笔|'
+    r'帮我记|记入|录入|登记|入账[吧！]|设为|标为|标记|标上|加上|加标签|打标签|去掉|'
+    r'撤销|撤回|恢复|备份|打印|制票|开票|模板|技能|脚本|执行|换成|重做|重记|重来|'
+    r'兑现一下|帮我兑现|变成|转为|清空|改一下|写入|填入|填写|调拨|创建|生成|MCP', re.I)
 _RE_REFER = re.compile(
     r'(刚才|刚刚|上面|上一条|上一轮|前面|之前|这个结果|这条|这笔|这些|那份|它|'
     r'其中|继续|接着|展开|详细说|整理成|做成|转成|换成|改成|翻译|总结一下|'
@@ -115,12 +125,22 @@ def route_intent(text, has_facts=False, has_atts=False, has_pending=False):
     t = (text or '').strip()
     if not t:
         return {'mode': 'direct', 'reply': '说说你想了解什么？', 'tools': []}
+    if re.search(r'只查|只看|不要改|别改|不要写入|不要动账|只读|不要记账|别记账', t):
+        return {'mode': 'agent', 'tools': None, 'read_only': True, 'label': '只读查询'}
     question = settlement_question(t)
     if question:
         return {'mode': 'direct', 'reply': question, 'tools': []}
     if has_atts:
         # 带了附件就是要干活：读图 + 核账（可能还要顺手记一笔），工具全开
         return {'mode': 'agent', 'tools': None, 'write': True}
+    if _RE_CAP.match(t):
+        return {'mode': 'direct', 'tools': [],
+                'reply': '我可以查余额、收支和流水，做排名、期间对比和对账，也能按权限记账或改账。'
+                         '例如「查这个账户本月已入账支出最多的五笔」。'}
+    if (_RE_QUERY.search(t) and not _RE_ACTION.search(t)
+            and not _RE_HABIT.search(t) and not has_pending
+            and not (_RE_WRITE.search(t) and '入账' not in t)):
+        return {'mode': 'agent', 'tools': None, 'read_only': True, 'label': '查询账本'}
     if _RE_WRITE.search(t) and not _RE_NO_WRITE.search(t):
         # 写入意图：先让它查清账户/流水，再起草，工具全开
         return {'mode': 'agent', 'tools': None, 'write': True}
@@ -148,22 +168,13 @@ def route_intent(text, has_facts=False, has_atts=False, has_pending=False):
         return {'mode': 'agent', 'tools': None, 'write': True}
     if _RE_GREET.match(t):
         return {'mode': 'direct', 'tools': [],
-                'reply': '在。账上的事直接问我——余额、某笔流水、月度收支、大额支出、'
-                         '未兑现支票、定期到期，或者把银行回单截图/对账单丢给我看。'}
-    if _RE_CAP.search(t):
-        return {'mode': 'direct', 'tools': [],
-                'reply': '我能自己动手查这套账，不用你翻页面：\n'
-                         '- **查数据**：余额、流水明细、月度收支、趋势排名、大额支出、'
-                         '未兑现/未到账、定期到期、现金盘点、标签待办\n'
-                         '- **算账**：两期对比（环比/同比）、按对方/项目/账户分组占比\n'
-                         '- **看文件**：上传银行回单截图、Excel/CSV 对账单、PDF 月结单，'
-                         '我能读出来核对\n'
-                         '- **干活**：查到的记录直接给我链接，点一下跳到对应流水\n\n'
-                         '直接说人话就行，比如「上个月 MOP 支票户支出最多的五笔」。'}
+                'reply': '不客气。' if re.search('谢', t) else '在，请说。'}
     need_data = bool(_RE_DATA.search(t) or _RE_AGG.search(t))
     scope = bool(_RE_SCOPE.search(t))
     refer = bool(_RE_REFER.search(t))
 
+    if _RE_ACTION.search(t):
+        return {'mode': 'agent', 'tools': None}
     if refer and not scope and not need_data:
         # 「把刚才那个做成表格」——纯加工，手上的结果够用，别再打库
         return {'mode': 'context', 'tools': []}
@@ -196,7 +207,7 @@ def pick_tools(names, allow_write=False):
         if not allow_write_tools():
             allow_write = False
     except Exception:
-        pass
+        allow_write = False
     base = TOOLS
     if allow_write:
         try:
@@ -223,23 +234,40 @@ def pick_tools(names, allow_write=False):
 _lock = threading.Lock()
 
 
+def _db_version():
+    # 兼顾用户在页面手工改账、其他会话写入以及从备份恢复。
+    from agent import DB_PATH
+    def stamp(path):
+        try:
+            st = os.stat(path)
+            return st.st_mtime_ns, st.st_size
+        except OSError:
+            return None
+    return stamp(DB_PATH), stamp(DB_PATH + '-wal')
+
+
 def sess_get(sid):
     now = time.time()
+    version = _db_version()
     with _lock:
         d = SESS.get(sid)
         if d and now - d.get('ts', 0) < SESS_TTL:
+            if d.get('version') != version:
+                d['facts'].clear()
+                d.update(version=version, dirty=now)
             d['ts'] = now
             return d
         if len(SESS) > SESS_MAX:          # 简单清理，别无限长
             for k in sorted(SESS, key=lambda k: SESS[k].get('ts', 0))[:50]:
                 SESS.pop(k, None)
-        d = {'facts': {}, 'ts': now}
+        d = {'facts': {}, 'ts': now, 'version': version}
         SESS[sid] = d
         return d
 
 
 def sess_add_fact(sid, key, label, digest, payload=None):
     d = sess_get(sid)
+    d['facts'].pop(key, None)
     d['facts'][key] = {'label': label, 'digest': digest,
                        'payload': (payload or '')[:6000],
                        'abs': time.time(),
@@ -252,6 +280,7 @@ def sess_add_fact(sid, key, label, digest, payload=None):
 def sess_mark_dirty(sid):
     """账本被改过：之前查到的数据可能过期，提示模型需要时重查。"""
     d = sess_get(sid)
+    d['facts'].clear()
     d['dirty'] = time.time()
 # ---------------------------------------------------------------- 模型能力
 _VISION_HINT = re.compile(
@@ -351,8 +380,8 @@ def llm_stream(cfg, messages, tools=None):
                 break
             try:
                 j = json.loads(body)
-            except ValueError:
-                continue
+            except ValueError as exc:
+                raise RuntimeError('模型响应片段不完整，已停止本轮工具操作。') from exc
             if isinstance(j, dict) and j.get('error'):
                 err = j['error']
                 raise RuntimeError(str(err.get('message') if isinstance(err, dict)
@@ -369,6 +398,8 @@ def llm_stream(cfg, messages, tools=None):
                 for tc in d.get('tool_calls') or []:
                     yield ('tool', tc)
                 if ch.get('finish_reason'):
+                    if ch['finish_reason'] in ('length', 'content_filter'):
+                        raise RuntimeError('模型输出未完成，未执行本轮工具请求。')
                     finished = True
                     yield ('finish', ch['finish_reason'])
     if not finished:
@@ -387,21 +418,14 @@ def load_system_template():
 def facts_block(sid):
     d = sess_get(sid)
     facts = list(d['facts'].items())[-FACTS_IN_PROMPT:]
-    if not facts:
-        return ''
-    lines = ['', '## 本次会话已查到的数据（可以直接引用，别重复查）']
-    for _k, f in facts:
-        lines.append(f"- [{f['ts']}] {f['digest']}")
-    lines.append('上面这些是本次对话已经查过的结果。问题能答就直接答，'
-                 '并注明「依据 xx:xx 的查询」；确实缺数据时再调工具，'
-                 '同条件不要重复查。')
-    dirty = d.get('dirty') or 0
-    stale = dirty and dirty > max((f.get('abs') or 0) for _k, f in facts)
-    if stale:
-        lines.append('')
-        lines.append('⚠️ 注意：上面这些查询之后账本又被改写过（新增/修改/删除/合并不等），'
-                     '涉及具体流水、标签、金额时以重新查询为准，不要拿旧清单断言'
-                     '「没有这笔」「余额是 X」。')
+    lines = []
+    if d.get('dirty'):
+        lines.append('\n账本或页面范围已经变化。此前对话中的金额和笔数不可沿用，缺少最新依据时重新查询。')
+    if facts:
+        lines.append('\n## 本次会话的查询摘要（范围完全一致才可引用）')
+        for _k, f in facts:
+            lines.append(f"- [{f['ts']}] {f['digest']}")
+        lines.append('这是摘要，不是完整清单。缺少流水编号、换公司、换期间或状态时必须重查。')
     return '\n'.join(lines)
 
 
@@ -427,6 +451,8 @@ def pending_block(sid):
             lines.append(f"- 待确认新增：{it.get('date')} {it.get('description') or ''} "
                          f"{it.get('debit') or it.get('credit') or 0:,.2f} "
                          f"{it.get('currency') or ''}")
+        elif p.get('kind') in ('admin', 'merge'):
+            lines.append(f"- 待确认：{p.get('title')} {p.get('impact') or ''}")
         elif p.get('kind') == 'delete':
             lines.append(f"- 待确认删除：{len(items)} 笔")
         else:
@@ -690,25 +716,13 @@ def digest_of(name, args, result):
     if not isinstance(result, dict) or result.get('error'):
         return ''
     try:
-        if name == 'query_entries':
-            head = (f"流水查询：共 {result.get('total')} 笔，收 {_fmt(result.get('sum_in'))}"
-                    f" / 支 {_fmt(result.get('sum_out'))}，区间 "
-                    f"{result.get('date_min')}~{result.get('date_max')}")
-            items = result.get('entries') or []
-            if items:
-                sample = '；'.join(
-                    f"{e.get('date')} {(e.get('description') or '')[:18]}"
-                    f" {(e.get('debit_in') or e.get('credit_out')):,.2f}"
-                    for e in items[:5])
-                head += f"。前 {len(items[:5])} 笔：{sample}"
-            return head
-        if name == 'aggregate_entries':
-            rs = result.get('rows') or []
-            top = '；'.join(f"{r['key']} 支 {_fmt(r['out'])}（{r['share_out']}%）"
-                            for r in rs[:6])
-            return (f"聚合 {result.get('group_by')}：共 {result.get('total', {}).get('count')} 笔，"
-                    f"收 {_fmt(result.get('total', {}).get('in'))} / "
-                    f"支 {_fmt(result.get('total', {}).get('out'))}。TOP：{top}")
+        if name in ('query_entries', 'aggregate_entries'):
+            totals = '；'.join(
+                f"{cur} 收 {_fmt(v['in'])} / 支 {_fmt(v['out'])}"
+                for cur, v in (result.get('by_currency') or {}).items())
+            where = ' '.join(f'{k}={v}' for k, v in args.items() if not k.startswith('__'))
+            count = result['total'] if name == 'query_entries' else result['total']['count']
+            return f"{TOOL_LABEL[name]}（{where[:240]}）：共 {count} 笔 {totals}"
         if name == 'compare_periods':
             seg = '；'.join(
                 f"{c['currency']} 收入变动 {_fmt(c['delta_in'])}、支出变动 "
@@ -729,11 +743,11 @@ def digest_of(name, args, result):
                     f"定期 {result.get('deposit_count')} 笔")
         if name == 'list_accounts':
             accs = result.get('accounts') or []
-            seg = '；'.join(f"{a['name']}({a['currency']}) {_fmt(a.get('actual_balance'))}"
+            seg = '；'.join(f"{a['company']}·{a['name']} #{a['account_id']} ({a['currency']}) {_fmt(a.get('actual_balance'))}"
                             for a in accs[:8])
             return f"账户 {len(accs)} 个，实际余额：{seg}"
         if name == 'company_summary':
-            return f"公司汇总 {len(result.get('summaries') or [])} 家"
+            return f"公司汇总 {len(result.get('summaries') or [])} 家（仅记录查询次数，金额需重新获取）"
         if name == 'list_deposits':
             ds = result.get('deposits') or []
             seg = '；'.join(f"{d['company']} {_fmt(d['principal'])} {d['currency']} "
@@ -767,6 +781,39 @@ def digest_of(name, args, result):
     return ''
 
 
+def model_result(result, limit=16000):
+    # 证据卡保留原始结果。给模型的长清单只在行边界分页，不能把 JSON 截断。
+    def encode(obj):
+        return json.dumps(obj, ensure_ascii=False, separators=(',', ':'))
+
+    raw = encode(result)
+    if len(raw) <= limit:
+        return raw
+    if isinstance(result, dict):
+        for key in ('entries', 'rows', 'accounts', 'written', 'summaries', 'deposits'):
+            items = result.get(key)
+            if not isinstance(items, list) or not items:
+                continue
+            data = dict(result, truncated=True)
+            data[key] = []
+            data['hint'] = '仅展示部分结果，不能当作完整清单。请缩小范围或使用 next_offset 续查。'
+            budget = limit - len(encode(data)) - 100
+            for row in items:
+                budget -= len(encode(row)) + 1
+                if budget < 0:
+                    break
+                data[key].append(row)
+            n = len(data[key])
+            data['returned'] = n
+            if key == 'entries' and 'offset' in result and n and n < len(items):
+                data['next_offset'] = result['offset'] + n
+            if n and len(encode(data)) <= limit:
+                return encode(data)
+    # 工具返回的大段文件正文等非表格数据，显式标注为节选。
+    return encode({'truncated': True, 'hint': '结果过长，仅为节选，请分段读取。',
+                   'excerpt': raw[:limit//2-150]})
+
+
 def run_tool(name, args, sid='', user_text=''):
     t0 = time.time()
     # 剥离模型传来的内部键（__sid / __approved 之类只能由服务端注入），
@@ -778,6 +825,10 @@ def run_tool(name, args, sid='', user_text=''):
 
     if name in ('propose_update_entry', 'propose_update_entries'):
         a['__user_text'] = user_text
+    if name in WRITE_NAMES or str(name).startswith('mcp__'):
+        from agent_perm import allow_write_tools
+        if not allow_write_tools():
+            return {'error': '当前为只读模式，未执行写入。'}, [], 0
     if str(name).startswith('mcp__'):
         try:
             from agent_mcp import call as _mcp_call
@@ -842,9 +893,9 @@ def _company_block(company_id=None):
     for i, c in enumerate(cs, 1):
         lines.append(f'{i}. {c["name"]}（company_id={c["id"]}，{c["n"]} 个账户）')
     lines.append('跨公司规则（重要）：')
-    lines.append('- 查询：`company_id` 省略＝全部公司。用户点名别家公司就直接查那家，'
+    lines.append('- 查询默认当前公司；日记账页未指定时按当前账户。查整家公司传 scope=company，跨公司传 scope=all。用户点名别家公司就直接查那家，'
                  '不需要用户先切换界面，也不要说「请先切换到某公司」。')
-    lines.append('- 跨公司比较/汇总：用 data_overview 或 aggregate_entries（不传 company_id）'
+    lines.append('- 跨公司比较/汇总：用 data_overview 或 aggregate_entries（scope=all，不传 company_id 和 account_id）'
                  '一次算完，不要拆成多次单公司查询再加总。')
     lines.append('- 写入（记一笔、改流水、建定期、盘点、改账户）：必须落到具体账户。'
                  '用户没说公司时按当前公司；当前是「全部公司」、或同名账户在多家公司都有时，'
@@ -861,7 +912,7 @@ def _typewriter(s):
 
 
 def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
-                     force_agent=False, session_atts=None, page=None, task=None):
+                     force_agent=False, session_atts=None, page=None, task=None, model_call=None):
     """yield 事件 dict；由 SSE 层序列化。"""
     t0 = time.time()
     atts = atts or []
@@ -872,6 +923,10 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
     wrote = False
     try:
         d = sess_get(sid)
+        scope = json.dumps([company_id, page], sort_keys=True, ensure_ascii=False)
+        if 'scope' in d and d['scope'] != scope:
+            sess_mark_dirty(sid)
+        d['scope'] = scope
         try:
             from agent_write import has_pending as _has_pending
             pending = _has_pending(sid)
@@ -884,7 +939,7 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
         route = route_intent(text, has_ctx, bool(atts), pending)
         # 斜杠调用技能时直接用 agent 模式：要跑脚本、要读说明，
         # 被意图正则判成「基于已有结果」就只剩几个只读工具，等于没调起来。
-        if force_agent:
+        if force_agent and route.get('label') != '只读查询':
             route = {'mode': 'agent', 'tools': [], 'slash': True}
         yield {'t': 'route', 'mode': route['mode'],
                'label': (route.get('label') or
@@ -902,14 +957,25 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
                    'usage': {'total_tokens': 0}}
             return
 
-        # 全权限：进入 agent 模式就挂上全部工具（查询 + 写入 + 系统维护），
-        # 由模型按用户意图自选，不再按关键词裁剪工具面。
-        # context 模式（「把刚才那个整理成表格」这类）以前不给任何工具，
-        # 结果模型想补查一笔时无从下手、只能反问 —— 现在给只读工具兜底。
-        # 先算工具面再拼提示词：这一轮到底有没有写工具，得让模型知道，
-        # 否则它会把自己「这一轮没工具」说成「我永远没有写入通道」。
-        tools = (pick_tools(None, True) if route['mode'] == 'agent'
-                 else pick_tools(route.get('tools') or None, False))
+        import desk_context
+        if task:
+            task.checkpoint()
+        quick = None if atts or force_agent else desk_context.quick_read(user_text, page, company_id)
+        if quick:
+            name, args, result, answer = quick
+            key = name + '|' + json.dumps(args, sort_keys=True)
+            sess_add_fact(sid, key, TOOL_LABEL[name], digest_of(name, args, result) or answer,
+                          model_result(result, limit=4000))
+            yield {'t': 'evidence', 'card': desk_context.evidence(name, args, result)}
+            yield {'t': 'text', 'd': answer}
+            yield {'t': 'done', 'ms': int((time.time() - t0) * 1000), 'turns': 0,
+                   'usage': {'total_tokens': 0}}
+            return
+
+        # 明确查询只下发查询工具，执行时再按本轮清单核对。
+        can_write = route['mode'] == 'agent' and not route.get('read_only')
+        tools = pick_tools(None, can_write)
+        allowed = {t['function']['name'] for t in tools}
         has_write = any(t['function']['name'] in WRITE_NAMES for t in tools)
 
         # 历史 + 本轮输入
@@ -919,7 +985,6 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
                                              has_write=has_write)}]
         for h in compact_history(history):
             messages.append({'role': h['role'], 'content': h['content']})
-        import desk_context
         context, card = desk_context.describe(page, company_id, text)
         if card:
             yield {'t':'evidence','card':card}
@@ -938,8 +1003,14 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
         rounds = max(1, min(int(cfg.get('max_rounds') or 8), 14))
         reply = ''
         turns = 0
-        last_text = ''
+        had_issue = False
+        write_error = ''
+        receipt_count = 0
+        actions = set()
+        failed = 0
         wrote_n = 0
+        # 同一次用户请求内，模型下一轮重发同一笔写入时复用第一次的结果。
+        write_cache = {}
 
         for turn in range(rounds):
             if task: task.checkpoint()
@@ -948,13 +1019,11 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
             yield {'t': 'phase', 'name': '思考中' if turn == 0 else '继续分析'}
             calls = {}
             turn_text = ''
-            for kind, val in llm_stream(cfg, messages, tools):
+            for kind, val in (model_call or llm_stream)(cfg, messages, tools):
                 if task: task.checkpoint()
-                if kind == 'think':
-                    yield {'t': 'think', 'd': val}
-                elif kind == 'text':
+                # 只向前端发送最终答复，避免把工具调用前的承诺显示成结果。
+                if kind == 'text':
                     turn_text += val
-                    yield {'t': 'text', 'd': val}
                 elif kind == 'tool':
                     i = val.get('index', 0)
                     slot = calls.setdefault(i, {'id': '', 'name': '', 'args': ''})
@@ -972,54 +1041,85 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
                         except (TypeError, ValueError, AttributeError):
                             pass
             if not calls:
-                last_text = turn_text
-                reply = turn_text
+                reply = turn_text.strip()
                 yield {'t': 'phase', 'name': ''}
                 break
-            # 模型在调工具前说的过渡话，归入思考区，不当作正式回答
-            if turn_text.strip():
-                yield {'t': 'flush_think'}
             ordered = [calls[k] for k in sorted(calls)]
+            for i, call in enumerate(ordered):
+                call['id'] = call['id'] or f'call_{turn}_{i}'
             messages.append({
                 'role': 'assistant', 'content': turn_text or '',
-                'tool_calls': [{'id': c['id'] or f'call_{i}', 'type': 'function',
+                'tool_calls': [{'id': c['id'], 'type': 'function',
                                 'function': {'name': c['name'], 'arguments': c['args'] or '{}'}}
                                for i, c in enumerate(ordered)]})
             for i, c in enumerate(ordered):
                 name = c['name']
+                invalid = ''
+                cargs = {}
                 try:
-                    cargs = json.loads(c['args'] or '{}')
-                except ValueError:
-                    cargs = {}
-                if not isinstance(cargs, dict):
-                    cargs = {}
-                cid = c['id'] or f'call_{turn}_{i}'
+                    parsed = json.loads(c['args'] or '{}')
+                    if not isinstance(parsed, dict):
+                        raise ValueError('参数必须是 JSON 对象')
+                    if name not in allowed:
+                        raise ValueError('本轮未开放此工具，请按用户要求使用本轮允许的工具')
+                    cargs = desk_context.bind_scope(name, parsed, page, company_id, user_text)
+                    cargs = desk_context.query_defaults(name, cargs, page, user_text)
+                except (ValueError, TypeError) as exc:
+                    invalid = f'未执行 {name}，请更正参数后重试：{exc}'
+                cid = c['id']
                 yield {'t': 'tool', 'state': 'start', 'id': cid, 'name': name,
                        'label': TOOL_LABEL.get(name, name)}
                 ck = name + '|' + json.dumps(cargs, sort_keys=True,
                                              ensure_ascii=False)
-                cached = ck in turn_cache
-                if cached:      # 同一轮里模型重复发同一个调用，直接复用
-                    result, links, ms, ui = turn_cache[ck]
+                cached = not invalid and (ck in write_cache or ck in turn_cache)
+                if invalid:
+                    result, links, ms, ui = {'error': invalid}, [], 0, None
+                elif cached:
+                    result, links, ms, ui = write_cache.get(ck) or turn_cache[ck]
+                    if ck in write_cache:
+                        result = dict(result, reused=True, note='本次请求已处理相同操作，复用原结果，未再次执行。')
+                        ui = None
                 else:
                     if task: task.checkpoint()
                     result, links, ms = run_tool(name, cargs, sid, user_text)
-                    # 草稿明细只推前端，不进模型上下文（批量 200 行会把窗口撑爆）
-                    ui = None
-                    if isinstance(result, dict):
-                        ui = result.pop('__ui', None)
-                    turn_cache[ck] = (result, links, ms, ui)
+                    ui = result.pop('__ui', None) if isinstance(result, dict) else None
+                    if name in WRITE_NAMES:
+                        if isinstance(result, dict) and not result.get('error'):
+                            turn_cache.clear()
+                            if (result.get('pid') or result.get('wid') or result.get('auto')
+                                    or (ui and ui.get('events'))):
+                                write_cache[ck] = (result, links, ms, ui)
+                    else:
+                        turn_cache[ck] = (result, links, ms, ui)
                 ok = not (isinstance(result, dict) and result.get('error'))
                 summary = digest_of(name, cargs, result) or (
                     '出错了：' + str(result.get('error'))[:120] if not ok else '完成')
                 yield {'t': 'tool', 'state': 'end', 'id': cid, 'name': name,
                        'label': TOOL_LABEL.get(name, name), 'ms': ms,
-                       'ok': ok, 'summary': summary[:300]}
+                       'ok': ok, 'summary': summary[:300], 'cached': cached}
                 if ok and name in ('query_entries','account_balance','company_summary','aggregate_entries','compare_periods','data_overview'):
                     yield {'t':'evidence','card':desk_context.evidence(name,cargs,result)}
-                if ui and ui.get('proposal'):
-                    emitted_proposal = True
-                    yield {'t': 'proposal', **ui}
+                if not ok or (isinstance(result, dict) and (
+                        result.get('auto_error') or result.get('fails') or
+                        (result.get('warnings') and not (ui and ui.get('receipt'))))):
+                    had_issue = True
+                if name in WRITE_NAMES and isinstance(result, dict):
+                    write_error = str(result.get('auto_error') or result.get('error') or '')[:200]
+                events = (ui or {}).get('events', [ui] if ui else [])
+                for event in events:
+                    if event.get('receipt'):
+                        card = event['receipt']
+                        receipt_count += len(card['items'])
+                        failed += card['result'].get('failed', 0)
+                        actions.add(card['kind'])
+                        receipts.append(f"已写入 {len(card['items'])} 笔")
+                        wrote = True
+                        yield {'t': 'receipt', 'card': card}
+                    if event.get('proposal'):
+                        emitted_proposal = True
+                        yield {'t': 'proposal', **event}
+                if name == 'undo_write' and ok and not cached:
+                    yield {'t': 'undone', 'wid': result['wid']}
                 bucket = pushed_links if name == 'show_links' else auto_links
                 for l in links:
                     if not isinstance(l, dict):
@@ -1037,49 +1137,52 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
                 if ok and name in WRITE_NAMES and not cached:
                     write_ok = True
                     # 写成功了才刷新/标脏：只出草稿（等用户点确认）的先不算
-                    if name not in DRAFT_ONLY or result.get('auto'):
+                    if (not result.get('no_change') and not result.get('pending_approval')
+                            and not (ui and ui.get('proposal'))
+                            and (name not in DRAFT_ONLY or result.get('auto'))):
                         wrote = True
                         wrote_n += len(result.get('written') or []) or 1
                         if result.get('auto') and result.get('wid'):
-                            receipts.append(summary)
+                            if not ui:
+                                receipts.append(summary)
                             if result.get('settlement'):
                                 settlements.append(result['settlement'])
                         sess_mark_dirty(sid)
                 messages.append({'role': 'tool', 'tool_call_id': cid,
-                                 'content': json.dumps(result, ensure_ascii=False)[:16000]})
+                                 'content': model_result(result)})
         else:
-            if not reply:
-                if wrote:
-                    reply = (f'这一轮已经写入 {wrote_n} 笔（明细见上方的工具记录）。'
-                             f'要接着处理剩下的，说一句「继续」就行。')
-                else:
-                    reply = last_text or ('已经查了几轮还没收敛，把问题拆小一点会更快，'
-                                          '比如先问「有哪些账户」，再问具体那个账户的流水。')
-                yield {'t': 'text', 'd': reply}
+            had_issue = True
+            reply = ('本轮未全部完成，请先核对已写入的记录。' if wrote else
+                     '已生成草稿，请核对后确认。' if emitted_proposal else '本轮未完成，请缩小范围后重试。')
 
-        if not reply:
-            reply = '（模型没有返回内容，可以点重新生成或换个模型试试）'
-            yield {'t': 'text', 'd': reply}
-        if settlements:
-            yield {'t': 'text', 'd': '\n\n**写入回执**　' + '；'.join(settlements)
-                                     + '。此前的查询卡保留查询时的状态。'}
+        # 普通记账直接使用提交结果。保留复合问题、失败原因和用户要求的明细。
+        detailed = re.search(r'详细|解释|原因|分析|列出|明细|逐笔|为什么|对比|汇总|多少|余额|'
+                             r'统计|报表|导出|打印|顺便|另外|并且|然后|再查|还是|是否|怎么|核对|对账', user_text)
+        simple = not detailed and not re.search(r'[？?]|未能|失败|无法|尚未|还需|注意|重复|异常|未处理', reply)
+        if receipt_count and failed:
+            reply = f'已写入 {receipt_count} 笔，{failed} 笔失败。' + (reply if had_issue else '')
+        elif receipt_count and simple and not had_issue and not emitted_proposal and len(actions) == 1 and wrote_n == receipt_count and not atts:
+            verb = {'create': '已记账', 'update': '已修改', 'merge': '已合并', 'import': '已导入'}
+            reply = '；'.join(settlements) + '。' if settlements and len(settlements) == len(receipts) else (
+                f'{verb.get(next(iter(actions)), "已写入")} {receipt_count} 笔。')
+        elif emitted_proposal and not wrote:
+            if write_error:
+                reply = f'未写入。{write_error}，请核对草稿。'
+            elif simple or re.search('已(?:经)?(?:写入|记账|改好|修改|新增|删除|入账)', reply):
+                reply = '请核对下方草稿后确认。'
+        elif not reply:
+            reply = f'已写入 {receipt_count} 笔。' if receipt_count else '未收到回答，请重试。'
+        if not wrote and not emitted_proposal and not write_ok and route.get('write') and simple and re.search(
+                r'已(?:经)?(?:生成|起草|改好|修改|调整|更新|写入|入账|记好|记账|记录|添加|新增)', reply):
+            reply = '本轮未写入。' + (write_error or '请核对账户、日期和金额。')
+        yield {'t': 'text', 'd': reply}
         if wrote:
             # 直写（auto 权限）时前端没有草稿卡可点，靠这个事件重画账页
             yield {'t': 'refresh', 'scope': 'all'}
         inline = bool(re.search(r'\]\(#[A-Za-z]+:', reply))
         shown = [] if inline else (pushed_links or auto_links)
         if shown:
-            yield {'t': 'links', 'links': shown[:LINK_TOTAL]}
-        # 兜底：嘴上说「已生成草稿」但这次根本没调写入工具 —— 如实告诉用户
-        # 只在「没有草稿卡、也没跑成任何写工具」时才提醒；完全访问/自动写入模式
-        # 是直接落库、没有草稿卡的，曾经被误判成「没生成草稿」。
-        claims = re.search(r'(已生成|已经生成|生成了|已起草|已改|已经改|改好了|'
-                           r'已调整|已更新|已写入|已经写入)', reply or '')
-        asking = ('？' in (reply or '')) or ('?' in (reply or ''))
-        if (not emitted_proposal and not write_ok and route.get('write')
-                and claims and not asking):
-            yield {'t': 'text', 'd': '\n\n⚠️ 这次没有真的生成草稿（我只回了话，没调工具）。'
-                                     '再说一句「重新改一下」，我立刻重新起草。'}
+            yield {'t': 'links', 'links': shown[:LINK_TOTAL], 'pushed': bool(pushed_links)}
         yield {'t': 'done', 'model': cfg.get('model'),
                'ms': int((time.time() - t0) * 1000), 'turns': turns,
                'usage': usage}
@@ -1088,7 +1191,7 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
             yield {'t': 'refresh', 'scope': 'all'}
         msg = str(exc)
         if receipts:
-            msg += '\n\n以下操作已写入，请勿重复提交。\n' + '\n'.join(receipts)
+            msg += '\n' + ('，'.join(receipts)) + '，请勿重复提交。'
         elif wrote:
             msg += '\n\n已有操作执行，请先核对执行记录。'
         yield {'t': 'error', 'msg': msg}
@@ -1266,6 +1369,16 @@ def api_skill_delete(sid):
 @bp.get('/api/agent/peek/entry/<int:eid>')
 def api_peek_entry(eid):
     """只读预览一笔流水：点 Agent 回答里的链接时弹出来看，不动主页面。"""
+    if request.args.get('edit') == '1':
+        # 完整编辑器需要标签 ID、附件和组合分录，预览里的标签只有名字。
+        import app
+        from agent_write import _receipt_items
+        conn = app.get_db()
+        row = conn.execute('SELECT * FROM entries WHERE id=?', (eid,)).fetchone()
+        if not row:
+            return jsonify({'error': '这笔流水已不存在，请核对日记账。'}), 404
+        return jsonify(entry=app.serialize_entries(conn, [row])[0],
+                       item=_receipt_items(conn, [eid])[0])
     from agent import one, rows as _rows
     try:
         r = one('SELECT e.*, a.name AS account_name, a.currency, a.company_id, '

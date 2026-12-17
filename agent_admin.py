@@ -13,7 +13,7 @@
 
 权限
 ----
-日常维护（新建/修改）走 ``admin`` 策略，默认直接执行；
+逐条确认模式下，日常维护也必须经卡片确认。
 删除类走 ``admin_danger``，默认必须 ``confirm=true`` 才执行，模型要先向用户
 说明影响、得到明确同意后才能带这个参数重调。
 每次执行都追加一行 ``data/agent_admin_log.jsonl``。
@@ -797,3 +797,28 @@ LABELS = {
     'manage_cash_count': '维护现金盘点',
     'backup_now': '备份数据库',
 }
+
+
+# 同一入口覆盖对话和技能调用。删除保留原有的影响核算。
+def _review_change(name, impl):
+    def checked(args):
+        from agent_perm import current_mode
+        mode = current_mode()
+        if mode == 'readonly':
+            return {'error': '只读模式不能更改账本。'}, []
+        action = str(args.get('action') or '').strip().lower()
+        if (mode != 'ask' or args.get('__approved') or action in ('delete', 'remove', '删除')):
+            return impl(args)
+        operation = ('新建' if action in ('create','add','新建') else '修改')
+        label = LABELS[name].replace('维护', operation)
+        values = {k: v for k, v in args.items() if not str(k).startswith('__') and k not in ('action','confirm')}
+        impact = label + ' · ' + json.dumps(values, ensure_ascii=False)
+        if name == 'manage_account' and 'opening' in values:
+            impact += '。期初余额影响各时点余额、公司合计和报表。'
+        return _need_confirm(label, impact, name, args, str(args.get('__sid') or '')), []
+    return checked
+
+
+for _name in IMPL:
+    if _name.startswith('manage_') or _name == 'set_exchange_rates':
+        IMPL[_name] = _review_change(_name, IMPL[_name])

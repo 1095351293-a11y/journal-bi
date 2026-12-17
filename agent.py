@@ -7,7 +7,7 @@
 * 兼容一切 OpenAI 格式的 /chat/completions 接口（DeepSeek / OpenAI / 通义 /
   智谱 / Kimi / 硅基流动 / Ollama / 任意自建网关）。
 * Agent 循环：模型 → 工具调用 → 回填结果 → 再问模型，直到给出最终回答。
-* 工具全部只读（SQLite 以 mode=ro 打开），不会改动账本。
+* 查询工具只读。记账和维护工具由 agent_core 与写入层按模式管理。
 * 每个工具结果自动附带「链接」，前端渲染成可点击按钮；另提供 show_links
   让模型可以主动推送链接给用户。
 """
@@ -172,7 +172,7 @@ def t_list_accounts(args):
     sql += ' ORDER BY a.company_id, a.sort, a.id'
     out, links = [], []
     for a in rows(sql, p):
-        bal = _acct_balance(a['id']) or {}
+        bal = _acct_balance(a['id'], date.today().isoformat()) or {}
         out.append({
             'account_id': a['id'], 'company': a['company_name'],
             'name': a['name'], 'currency': a['currency'],
@@ -212,7 +212,8 @@ def _kw_sql(term):
 KW_SLOTS = 8      # _kw_sql 里的占位符个数，改 SQL 必须同步改这里
 
 
-def t_query_entries(args):
+def _entry_filters(args):
+    """明细和聚合共用筛选条件。即使零命中也保留记账日期。"""
     cond, p = [], []
     if args.get('account_id'):
         cond.append('e.account_id=?')
@@ -220,14 +221,15 @@ def t_query_entries(args):
     if args.get('company_id'):
         cond.append('a.company_id=?')
         p.append(int(args['company_id']))
-    # 日期条件单独放：命中 0 笔时要能在「去掉日期」后重试一次
-    cond_d, p_d = [], []
-    if args.get('date_from'):
-        cond_d.append('e.date>=?')
-        p_d.append(str(args['date_from']))
-    if args.get('date_to'):
-        cond_d.append('e.date<=?')
-        p_d.append(str(args['date_to']))
+    if args.get('currency'):
+        cond.append('a.currency=?')
+        p.append(str(args['currency']).upper())
+    for key, op in [('date_from', '>='), ('date_to', '<=')]:
+        if args.get(key):
+            cond.append('e.date' + op + '?')
+            p.append(date.fromisoformat(str(args[key])).isoformat())
+    if args.get('date_from') and args.get('date_to') and args['date_from'] > args['date_to']:
+        raise ValueError('开始日期不能晚于结束日期')
     terms = _kw_terms(args.get('keyword'))
     for t in terms:
         cond.append(_kw_sql(t))
@@ -247,6 +249,8 @@ def t_query_entries(args):
         cond.append('e.debit>0')
     elif direction in ('out', 'expense', '支', '支出'):
         cond.append('e.credit>0')
+    elif direction not in ('', 'all'):
+        raise ValueError('direction 只能是 in、out 或 all')
     if args.get('min_amount'):
         cond.append('(e.debit>=? OR e.credit>=?)')
         p += [float(args['min_amount'])] * 2
@@ -255,58 +259,59 @@ def t_query_entries(args):
         cond.append('e.pending=1')
     elif status in ('booked', 'cleared', '已入账', '已兑现'):
         cond.append('e.pending=0')
-    # base_loose：不含日期条件的部分（自愈时复用）；base：完整条件
-    where_loose = ('WHERE ' + ' AND '.join(cond)) if cond else ''
-    base_loose = (f'FROM entries e JOIN accounts a ON a.id=e.account_id '
-                  f'JOIN companies c ON c.id=a.company_id {where_loose}')
-    cond_all, p_all = cond + cond_d, p + p_d
-    where = ('WHERE ' + ' AND '.join(cond_all)) if cond_all else ''
-    base = (f'FROM entries e JOIN accounts a ON a.id=e.account_id '
-            f'JOIN companies c ON c.id=a.company_id {where}')
-    agg = one(f'SELECT COUNT(*) n, SUM(e.debit) d, SUM(e.credit) c, '
-              f'MIN(e.date) mn, MAX(e.date) mx {base}', p_all) or {}
-    limit = int(args.get('limit') or 30)
-    limit = max(1, min(limit, MAX_ROWS))
-    order = 'ASC' if str(args.get('order') or '').lower() == 'asc' else 'DESC'
-    rr = rows(f'SELECT e.*, a.name account_name, a.currency, '
-              f'c.name company_name {base} '
-              f'ORDER BY e.date {order}, e.id {order} LIMIT {limit}', p_all)
+    elif status not in ('', 'all'):
+        raise ValueError('status 只能是 booked、pending 或 all')
+    where = ('WHERE ' + ' AND '.join(cond)) if cond else ''
+    return ('FROM entries e JOIN accounts a ON a.id=e.account_id '
+            'JOIN companies c ON c.id=a.company_id ' + where), p
 
-    # ---- 自愈：按记账日期一条都没命中时，别急着回「没有」，先把日期放开再试 ----
-    # 真实场景：11 月付 10 月工资，摘要写「10月薪金」但 date 是 11-16，
-    # 用户说「查10月薪资」→ 只按 date 过滤必然 0 笔。这里自动按关键词在
-    # 全部日期里捞一遍，并把去掉日期后的结果直接返回，模型一次就能答对。
-    hint, fallback = '', None
-    if not rr and cond_d:
-        scope = one(f'SELECT COUNT(*) n, MIN(e.date) mn, MAX(e.date) mx '
-                    f'{base_loose}', p) or {}
-        date_seg = f"{args.get('date_from') or '最早'}~{args.get('date_to') or '现在'}"
-        if (terms or args.get('party') or args.get('project')):
-            loose = one(f'SELECT COUNT(*) n, SUM(e.debit) d, SUM(e.credit) c, '
-                        f'MIN(e.date) mn, MAX(e.date) mx {base_loose}', p) or {}
-            if (loose.get('n') or 0) > 0:
-                rr = rows(f'SELECT e.*, a.name account_name, a.currency, '
-                          f'c.name company_name {base_loose} '
-                          f'ORDER BY e.date {order}, e.id {order} LIMIT {limit}', p)
-                agg = loose
-                fallback = 'keyword_all_dates'
-                hint = (f'按记账日期 {date_seg} 没有命中，但同样的筛选条件'
-                        f'（去掉日期）在全部日期里有 {loose.get("n")} 笔，'
-                        f'区间 {loose.get("mn")}~{loose.get("mx")}，已返回这些记录。'
-                        f'记账日期是银行流水日期，摘要里的「10月」「9月工资」才是业务期间，'
-                        f'两者常差一个月。请按业务期间说明口径；'
-                        f'不要回答「没有记录」。')
-        if not hint:
-            hint = (f'按记账日期 {date_seg} 没有命中。'
-                    f'当前筛选范围（同样去掉日期）共有 {scope.get("n") or 0} 笔，'
-                    f'记账日期区间 {scope.get("mn")}~{scope.get("mx")}。'
-                    f'若要按业务期间找，请改用 keyword（如「10月」「薪金」）且不要带日期条件。')
+
+def _flow_totals(base, params):
+    currencies = rows('SELECT a.currency, COUNT(*) n, SUM(e.debit) d, SUM(e.credit) c, '
+                      'SUM(e.pending) pending, MIN(e.date) mn, MAX(e.date) mx ' + base +
+                      ' GROUP BY a.currency ORDER BY a.currency', params)
+    by_cur = {}
+    for r in currencies:
+        income, expense = money(r['d']), money(r['c'])
+        by_cur[r['currency']] = {'count': r['n'], 'net': money(income-expense),
+                                 'in': income, 'out': expense}
+    # 单币种保留原合计，多币种各自列示。
+    total = {'count': sum(r['n'] for r in currencies),
+             'in': None, 'out': None, 'net': None}
+    if len(by_cur) == 1:
+        total.update(next(iter(by_cur.values())))
+    elif not by_cur:
+        total.update({'in': 0, 'out': 0, 'net': 0})
+    total['pending_count'] = sum(r['pending'] or 0 for r in currencies)
+    first = min((r['mn'] for r in currencies), default=None)
+    last = max((r['mx'] for r in currencies), default=None)
+    return total, by_cur, first, last
+
+
+def t_query_entries(args):
+    base, params = _entry_filters(args)
+    total, by_cur, first, last = _flow_totals(base, params)
+    limit = max(1, min(int(args.get('limit') or 30), MAX_ROWS))
+    offset = max(0, int(args.get('offset') or 0))
+    order = 'ASC' if str(args.get('order') or '').lower() == 'asc' else 'DESC'
+    sort_by = args.get('sort_by') or 'date'
+    if sort_by not in ('amount', 'date'):
+        return {'error': '明细仅支持按 date 或 amount 排序'}, []
+    if sort_by == 'amount' and len(by_cur) > 1:
+        return {'error': '不同币种不能直接按金额排名，请指定 currency 分别查询',
+                'by_currency': by_cur}, []
+    sort = f'MAX(e.debit,e.credit) {order}, ' if sort_by == 'amount' else ''
+    rr = rows(f'SELECT e.*, a.name account_name, a.currency, a.company_id, '
+              f'c.name company_name {base} '
+              f'ORDER BY {sort}e.date {order}, e.id {order} LIMIT ? OFFSET ?',
+              params + [limit, offset])
 
     links, out = [], []
     for r in rr:
         target = f"entry:{r['id']}:{r['account_id']}"
         row = {
             'entry_id': r['id'], 'date': r['date'],
+            'account_id': r['account_id'], 'company_id': r['company_id'],
             'company': r['company_name'], 'account': r['account_name'],
             'currency': r['currency'], 'check_no': r['check_no'],
             'description': r['description'], 'party': r['party'],
@@ -326,17 +331,14 @@ def t_query_entries(args):
                 'target': target,
             })
     res = {
-        'total': agg.get('n') or 0,
-        'sum_in': money(agg.get('d')),
-        'sum_out': money(agg.get('c')),
-        'net': money((agg.get('d') or 0) - (agg.get('c') or 0)),
-        'date_min': agg.get('mn'), 'date_max': agg.get('mx'),
-        'returned': len(out), 'entries': out,
+        'total': total['count'], 'sum_in': total['in'], 'sum_out': total['out'],
+        'net': total['net'], 'by_currency': by_cur, 'date_min': first, 'date_max': last,
+        'pending_count': total['pending_count'], 'offset': offset, 'returned': len(out), 'entries': out,
     }
-    if hint:
-        res['hint'] = hint
-    if fallback:
-        res['date_filter_ignored'] = True
+    if offset + len(out) < total['count']:
+        res['next_offset'] = offset + len(out)
+    if not total['count'] and (args.get('date_from') or args.get('date_to')):
+        res['hint'] = '指定记账日期范围内未命中。若用户明确要查业务所属期，另按摘要查询，分开说明。'
     return res, links
 
 
@@ -348,12 +350,12 @@ def t_account_balance(args):
             'JOIN companies c ON c.id=a.company_id WHERE a.id=?', (int(aid),))
     if not a:
         return {'error': f'账户 {aid} 不存在'}, []
-    as_of = args.get('as_of') or None
+    as_of = date.fromisoformat(str(args.get('as_of') or date.today())).isoformat()
     bal = _acct_balance(int(aid), as_of)
     return {
         'company': a['company_name'], 'account': a['name'],
         'currency': a['currency'], 'kind': a['kind'],
-        'account_no': a['account_no'], 'as_of': as_of or date.today().isoformat(),
+        'account_no': a['account_no'], 'as_of': as_of,
         **bal,
         'note': 'actual_balance 已剔除未兑现/未到账；balance 为账面余额',
     }, [{'label': f"{a['company_name']} · {a['name']} 日记账",
@@ -372,7 +374,7 @@ def t_company_summary(args):
                     'ORDER BY sort, id', (c['id'],))
         by_cur = {}
         for a in accs:
-            bal = _acct_balance(a['id'], dt) or {}
+            bal = _acct_balance(a['id'], dt or date.today().isoformat()) or {}
             cur = a['currency']
             k = f"{cur}｜{'银行' if a['kind'] == 'bank' else '现金'}"
             if k not in by_cur:
@@ -382,18 +384,12 @@ def t_company_summary(args):
             by_cur[k]['balance'] += bal.get('balance') or 0
             by_cur[k]['actual_balance'] += bal.get('actual_balance') or 0
             by_cur[k]['accounts'] += 1
-        cond, p = ['a.company_id=?'], [c['id']]
-        if df:
-            cond.append('e.date>=?')
-            p.append(df)
-        if dt:
-            cond.append('e.date<=?')
-            p.append(dt)
+        base, params = _entry_filters(dict(args, company_id=c['id']))
         flow = rows(f'SELECT a.currency cur, SUM(e.debit) d, SUM(e.credit) c, '
-                    f'COUNT(*) n FROM entries e JOIN accounts a ON a.id=e.account_id '
-                    f'WHERE {" AND ".join(cond)} GROUP BY a.currency', p)
+                    f'COUNT(*) n {base} GROUP BY a.currency', params)
         out.append({
             'company_id': c['id'], 'company': c['name'],
+            'balance_as_of': dt or date.today().isoformat(),
             'period': {'from': df or '(全部)', 'to': dt or '(全部)'},
             'balances': [{**v, 'balance': money(v['balance']),
                           'actual_balance': money(v['actual_balance'])}
@@ -480,21 +476,21 @@ def t_data_overview(args):
     comps = rows('SELECT c.id, c.name, COUNT(a.id) accs '
                  'FROM companies c LEFT JOIN accounts a ON a.company_id=c.id '
                  'GROUP BY c.id ORDER BY c.sort, c.id')
-    e = one('SELECT COUNT(*) n, MIN(date) mn, MAX(date) mx, '
-            'SUM(debit) d, SUM(credit) c FROM entries') or {}
+    totals, by_cur, first, last = _flow_totals(*_entry_filters({}))
     curs = rows('SELECT currency, COUNT(*) n FROM accounts GROUP BY currency')
     tags = one('SELECT COUNT(*) n FROM tags') or {}
-    dep = one('SELECT COUNT(*) n, SUM(principal) p FROM deposits') or {}
+    deposits = rows('SELECT currency, SUM(principal) p, COUNT(*) n FROM deposits GROUP BY currency')
+    principal = {d['currency']: money(d['p']) for d in deposits}
     return {
         'companies': comps, 'company_count': len(comps),
         'account_count': sum(int(c['accs'] or 0) for c in comps),
         'currencies': curs,
-        'entries': {'count': e.get('n') or 0, 'date_min': e.get('mn'),
-                    'date_max': e.get('mx'), 'sum_in': money(e.get('d')),
-                    'sum_out': money(e.get('c'))},
+        'entries': {'count': totals['count'], 'date_min': first, 'date_max': last,
+                    'sum_in': totals['in'], 'sum_out': totals['out'], 'by_currency': by_cur},
         'tag_count': tags.get('n') or 0,
-        'deposit_count': dep.get('n') or 0,
-        'deposit_principal': money(dep.get('p')),
+        'deposit_count': sum(d['n'] for d in deposits),
+        'deposit_by_currency': principal,
+        'deposit_principal': next(iter(principal.values()), 0) if len(principal) <= 1 else None,
     }, []
 
 
@@ -515,101 +511,46 @@ def t_aggregate_entries(args):
     expr = _AGG_GROUP.get(gb)
     if not expr:
         return {'error': f'group_by 只支持 {list(_AGG_GROUP)}'}, []
-    cond, p = [], []
-    cond_d, p_d = [], []
-
-    # 起始用 >=、结束用 <=（原来两个都写成 >=，带 date_to 时永远查不到数据）
-    if args.get('date_from'):
-        cond_d.append('e.date>=?')
-        p_d.append(str(args['date_from']))
-    if args.get('date_to'):
-        cond_d.append('e.date<=?')
-        p_d.append(str(args['date_to']))
-    if args.get('company_id'):
-        cond.append('a.company_id=?')
-        p.append(int(args['company_id']))
-    if args.get('account_id'):
-        cond.append('e.account_id=?')
-        p.append(int(args['account_id']))
-    if args.get('currency'):
-        cond.append('a.currency=?')
-        p.append(str(args['currency']))
-    terms = _kw_terms(args.get('keyword'))
-    for t in terms:
-        cond.append('(e.description LIKE ? OR e.party LIKE ? OR e.project LIKE ?'
-                    ' OR e.note LIKE ? OR e.id IN (SELECT entry_id FROM entry_items'
-                    ' WHERE description LIKE ? OR party LIKE ?))')
-        p += [f'%{t}%'] * 6
+    base, params = _entry_filters(args)
+    total, by_cur, _, _ = _flow_totals(base, params)
     direction = str(args.get('direction') or '').lower()
-    if direction in ('in', 'income', '收', '收入'):
-        cond.append('e.debit>0')
-    elif direction in ('out', 'expense', '支', '支出'):
-        cond.append('e.credit>0')
-    if str(args.get('status') or '').lower() in ('pending', 'uncleared', '未兑现'):
-        cond.append('e.pending=1')
-    cond_all, p_all = cond + cond_d, p + p_d
-    where = ('WHERE ' + ' AND '.join(cond_all)) if cond_all else ''
-    where_loose = ('WHERE ' + ' AND '.join(cond)) if cond else ''
+    default = ('out' if direction in ('out','expense','支','支出') else
+               'in' if direction in ('in','income','收','收入') else 'net')
+    metric = args.get('sort_by') or default
+    sort = {'out':'SUM(e.credit)', 'in':'SUM(e.debit)', 'net':'SUM(e.debit)-SUM(e.credit)',
+            'count':'COUNT(*)', 'key':expr}.get(metric)
+    if not sort:
+        return {'error':'不支持的排序指标'}, []
     limit = max(1, min(int(args.get('limit') or 20), 60))
-    sql_group = (f'SELECT {expr} k, COUNT(*) n, SUM(e.debit) d, SUM(e.credit) c '
-                 f'FROM entries e JOIN accounts a ON a.id=e.account_id '
-                 f'JOIN companies c ON c.id=a.company_id {{W}} '
-                 f'GROUP BY k ORDER BY (SUM(e.debit)-SUM(e.credit)) '
-                 f'{"DESC" if str(args.get("order") or "desc").lower()!="asc" else "ASC"} '
-                 f'LIMIT {limit}')
-    sql_tot = (f'SELECT SUM(e.debit) d, SUM(e.credit) c, COUNT(*) n FROM entries e '
-               f'JOIN accounts a ON a.id=e.account_id '
-               f'JOIN companies c ON c.id=a.company_id {{W}}')
-    rr = rows(sql_group.format(W=where), p_all)
-    tot = one(sql_tot.format(W=where), p_all) or {}
-    hint = ''
-    if (tot.get('n') or 0) == 0 and cond_d and (terms or args.get('currency')):
-        # 同样的「10 月薪资记在 11 月」问题：放开日期再算一遍
-        loose = one(sql_tot.format(W=where_loose), p) or {}
-        if (loose.get('n') or 0) > 0:
-            rr = rows(sql_group.format(W=where_loose), p)
-            tot = loose
-            hint = ('按记账日期没有命中，已放开日期条件（关键词命中优先）。'
-                    '记账日期是银行流水日期，摘要里的月份才是业务期间，'
-                    '回答时请说明这个口径。')
-    base_in, base_out = float(tot.get('d') or 0), float(tot.get('c') or 0)
+    order = 'ASC' if str(args.get('order') or '').lower() == 'asc' else 'DESC'
+    # 同名账户用主键区分，每个币种单独排名和计算占比。
+    identity = {'account':'a.id', 'company':'c.id'}.get(gb, 'NULL')
+    sql = (f'SELECT {expr} k, {identity} gid, a.currency, COUNT(*) n, '
+           f'SUM(e.debit) d, SUM(e.credit) c, '
+           f'ROW_NUMBER() OVER (PARTITION BY a.currency ORDER BY {sort} '
+           f'{order}, {expr}, {identity}) pos {base} GROUP BY a.currency, k, gid')
+    rr = rows(f'SELECT * FROM ({sql}) WHERE pos<=? ORDER BY currency, pos', params+[limit])
     out = []
     for r in rr:
-        din, cout = float(r['d'] or 0), float(r['c'] or 0)
-        out.append({
-            'key': r['k'], 'count': r['n'],
-            'in': money(din), 'out': money(cout), 'net': money(din - cout),
-            # 占比按「该方向金额」算：支出的行就占总支出的比例
-            'share_out': round(cout / base_out * 100, 2) if base_out else 0,
-            'share_in': round(din / base_in * 100, 2) if base_in else 0,
-        })
-    res = {'group_by': gb, 'rows': out, 'returned': len(out),
-           'total': {'count': tot.get('n') or 0, 'in': money(base_in),
-                     'out': money(base_out), 'net': money(base_in - base_out)}}
-    if hint:
-        res['hint'] = hint
-        res['date_filter_ignored'] = True
-    return res, []
+        din, cout = money(r['d']), money(r['c'])
+        cur = by_cur[r['currency']]
+        item = {'key': r['k'], 'currency': r['currency'], 'count': r['n'],
+                'in': din, 'out': cout, 'net': money(din - cout),
+                'share_out': round(cout / cur['out'] * 100, 2) if cur['out'] else 0,
+                'share_in': round(din / cur['in'] * 100, 2) if cur['in'] else 0}
+        if r['gid'] is not None:
+            item[gb + '_id'] = r['gid']
+        out.append(item)
+    return {'group_by': gb, 'sort_by': metric, 'rows': out, 'returned': len(out),
+            'total': total, 'by_currency': by_cur}, []
 
 
 def t_compare_periods(args):
     """两期对比：本期 vs 上期，按币种拆开，直接给变动率。"""
     def span(a, b):
-        cond, p = [], []
-        if a:
-            cond.append('e.date>=?')
-            p.append(str(a))
-        if b:
-            cond.append('e.date<=?')
-            p.append(str(b))
-        if args.get('company_id'):
-            cond.append('a.company_id=?')
-            p.append(int(args['company_id']))
-        w = ('WHERE ' + ' AND '.join(cond)) if cond else ''
-        return rows(f'SELECT a.currency cur, COUNT(*) n, SUM(e.debit) d, SUM(e.credit) c '
-                    f'FROM entries e JOIN accounts a ON a.id=e.account_id '
-                    f'JOIN companies c ON c.id=a.company_id {w} '
-                    f'GROUP BY a.currency', p)
+        base, params = _entry_filters(dict(args, date_from=a, date_to=b))
+        return rows('SELECT a.currency cur, COUNT(*) n, SUM(e.debit) d, SUM(e.credit) c '
+                    + base + ' GROUP BY a.currency', params)
 
     def pack(rs):
         return {r['cur']: {'count': r['n'], 'in': money(r['d']),
@@ -657,7 +598,7 @@ def t_show_links(args):
 TOOLS = [
     {'type': 'function', 'function': {
         'name': 'list_companies',
-        'description': '列出所有公司及其 id。查任何数据前先调用它确认公司。',
+        'description': '列出所有公司及其 id。仅在公司不明确时使用。',
         'parameters': {'type': 'object', 'properties': {}, 'required': []}}},
     {'type': 'function', 'function': {
         'name': 'list_accounts',
@@ -674,7 +615,7 @@ TOOLS = [
                        '（银行流水日期），不是「业务所属月份」：11 月付的 10 月工资，'
                        'date 是 11 月某天、摘要里写「10月薪金」。用户说「10月薪资」这类'
                        '按业务期间的说法时，优先用 keyword 搜摘要，别硬套日期区间；'
-                       '若按日期查成 0 笔，工具会自动放开日期重查并在 hint 里说明。',
+                       '日期严格过滤。按单笔金额排名请用 sort_by=amount。',
         'parameters': {'type': 'object', 'properties': {
             'company_id': {'type': 'integer'},
             'account_id': {'type': 'integer'},
@@ -695,6 +636,9 @@ TOOLS = [
             'status': {'type': 'string', 'enum': ['all', 'booked', 'pending'],
                        'description': 'booked=已入账，pending=未兑现/未到账'},
             'limit': {'type': 'integer', 'description': '返回条数，默认30，最大200'},
+            'offset': {'type': 'integer', 'minimum': 0, 'description': '续查时传上次的 next_offset'},
+            'sort_by': {'type': 'string', 'enum': ['date', 'amount'], 'description': '默认日期，最大几笔支出用 amount'},
+            'currency': {'type':'string'},
             'order': {'type': 'string', 'enum': ['desc', 'asc'], 'description': '默认 desc（最新在前）'}},
             'required': []}}},
     {'type': 'function', 'function': {
@@ -709,7 +653,8 @@ TOOLS = [
         'description': '按公司汇总：各币种/银行现金的余额，以及期间内的收支合计与笔数。'
                        '适合「这个月收支多少」「各公司现在有多少钱」这类问题。',
         'parameters': {'type': 'object', 'properties': {
-            'company_id': {'type': 'integer', 'description': '省略=全部公司'},
+            'company_id': {'type': 'integer', 'description': '省略使用当前公司，跨公司用 scope=all'},
+            'status': {'type': 'string', 'enum': ['all','booked','pending'], 'description':'仅筛选收支'},
             'date_from': {'type': 'string', 'description': 'YYYY-MM-DD'},
             'date_to': {'type': 'string', 'description': 'YYYY-MM-DD'}},
             'required': []}}},
@@ -737,7 +682,7 @@ TOOLS = [
         'name': 'aggregate_entries',
         'description': '按维度聚合流水，一次算完趋势/排名/占比，不必取明细回来自己加。'
                        '适合：「每月收支趋势」「哪个对方单位支出最多」「各项目占比」'
-                       '「Top 10 大额支出」「哪些账户流水最多」。',
+                       '「哪些账户流水最多」。按币种分别排名。单笔排名用 query_entries。',
         'parameters': {'type': 'object', 'properties': {
             'group_by': {'type': 'string',
                          'enum': ['month', 'day', 'party', 'project',
@@ -753,9 +698,11 @@ TOOLS = [
             'direction': {'type': 'string', 'enum': ['in', 'out'],
                           'description': 'out=只看支出排名，in=只看收入排名'},
             'status': {'type': 'string', 'enum': ['all', 'booked', 'pending']},
-            'limit': {'type': 'integer', 'description': '返回前 N 组，默认 20，最大 60'},
+            'limit': {'type': 'integer', 'description': '每个币种前 N 组，默认 20，最大 60'},
+            'sort_by': {'type':'string', 'enum':['in','out','net','count','key'],
+                        'description':'支出排名选 out，收入选 in，笔数选 count，时间趋势选 key 和 asc'},
             'order': {'type': 'string', 'enum': ['desc', 'asc'],
-                      'description': '按净额排序方向，默认 desc（净流入多在前）'}},
+                      'description': '默认降序，指定 direction 时默认按该方向金额排名'}},
             'required': ['group_by']}}},
     {'type': 'function', 'function': {
         'name': 'compare_periods',
@@ -766,6 +713,9 @@ TOOLS = [
             'a_to': {'type': 'string', 'description': '本期止 YYYY-MM-DD'},
             'b_from': {'type': 'string', 'description': '基准期起 YYYY-MM-DD'},
             'b_to': {'type': 'string', 'description': '基准期止 YYYY-MM-DD'},
+            'account_id': {'type': 'integer'},
+            'currency': {'type':'string'},
+            'status': {'type':'string','enum':['all','booked','pending']},
             'company_id': {'type': 'integer'}},
             'required': ['a_from', 'a_to', 'b_from', 'b_to']}}},
     {'type': 'function', 'function': {
@@ -783,6 +733,15 @@ TOOLS = [
                 'required': ['label', 'target']}}},
             'required': ['links']}}},
 ]
+
+for _tool in TOOLS:
+    _fn = _tool['function']
+    if _fn['name'] in ('list_accounts','company_summary','list_deposits','list_cash_counts',
+                       'query_entries','aggregate_entries','compare_periods'):
+        _fn['parameters']['properties']['scope'] = {
+            'type': 'string', 'enum': ['page','company','all'],
+            'description': '默认当前页面。company 查全公司，all 跨公司，不传账号或公司编号。'}
+
 
 TOOL_IMPL = {
     'list_companies': t_list_companies,
@@ -892,48 +851,6 @@ WRITE_NAMES = {'propose_entry', 'propose_update_entry', 'propose_update_entries'
                'create_print_record', 'update_print_record', 'delete_print_record',
                'update_print_field', 'create_print_template', 'delete_print_template'}
 
-SYSTEM_PROMPT = """你是「日记账 BI 系统」内置的查账助手，服务对象是企业的财务人员。
-
-## 硬性规则
-1. **所有数字必须来自工具查询结果，绝不凭印象编造**。用户问及任何金额、笔数、账户、余额、流水时，先调工具。
-2. 不知道是哪个账户/公司时，先用 list_companies / list_accounts 确认 id，再查数据。
-3. 口径：
-   - 收入 = debit（借方），支出 = credit（贷方），net = 收入 − 支出；
-   - 账面余额 = 期初 + 收入 − 支出；
-   - pending=1 表示「未兑现 / 未到账」，**实际可用余额要剔除它**；回答时要区分这两个口径。
-   - 不同币种不可直接相加，除非明确按汇率折算（折算需说明用的汇率）。
-4. 工具返回 `total` 与 `returned` 不一致时，要说明「共 X 笔，此处列出最新的 Y 笔」。
-5. 不要暴露 entry_id、account_id 这类内部 id 给用户；流水行里的 `link` 字段只用来写链接，别把原始值写进正文。
-6. **链接必须长在文字上**：回答里点到具体某笔流水 / 某个账户 / 某家公司时，把那段业务描述本身写成链接：
-   `[张权破痛油 9月水电费 13,601.16](#entry:2087:4)`
-   - target 直接抄工具返回的 `link` 字段（流水）、`journal:账户id`（账户）、`dashboard:公司id`（公司），**原样复制，绝不自己编**。
-   - 表格里也这么写：`| 10-29 | [张权破痛油 水电费](#entry:2087:4) | 13,601.16 |`。
-   - 只给回答里真正提到的那几条（最多 5 条）；查询结果里没提到的记录不要加链接。
-   - 链接文字写业务描述（日期 / 对方 / 金额），**不要**把 `#entry:...` 露在正文里。
-   - 纯汇总问题（本月收支、各币种余额、有几家公司）不需要任何链接。
-   - 用了这种写法就**不要**再调 show_links。
-
-## 回答风格
-- 中文，简洁。**第一句先给结论**（例如「8 月支出合计 1,284,300.00 MOP，比 7 月多 12%」）。
-- 明细用 Markdown 表格（不超过 10 行，多了先汇总），数字右对齐、两位小数、带千分位和币种。
-- 金额较大或异常时，主动点出风险（如某笔占当月支出 40%、有未兑现支票、定期即将到期）。
-- 结尾可给一句可执行的建议，但不要长篇大论。
-
-## 票据打印（支票 / 汇款单 / 请款单）
-- 顺序固定：`list_print_templates` → `get_print_template`（拿准确字段名）→ `create_print_record`。
-- 用户是就某笔支出开单时，传 `from_entry_id`，系统会把日期、收款人、金额、摘要自动带进去；
-  返回里的 `need_input` 就是流水里没有、需要人补的字段，要如实列出来，别自己编。
-- 金额大写 / 小写是**自动字段**，不要手工填，填了也会被覆盖。
-- 开好后把链接写成文字：`[中银汇款单 10,000 审计费](#print:模板id:序号)`，
-  target 原样抄工具返回的 `link`（去掉开头的 # 就是 `print:...` 形式）。
-- **打印必须人来点**：浏览器不允许后台静默出纸。告诉用户「点链接打开后 Ctrl+P」，
-  不要承诺「已经打印好了」。
-- 调坐标（`update_print_field`）只用于 1–3mm 的微调。整体错位、换打印机导致的偏移，
-  让用户在画布上直接拖 —— AI 只有数字，看不出文字是否压到印刷字上。
-
-今天是 {today}。当前系统默认公司：{company}。
-"""
-
 
 # ---------------------------------------------------------------- LLM 调用
 def _endpoint(base_url):
@@ -1042,133 +959,58 @@ def _msg_of(data):
 
 
 # ---------------------------------------------------------------- Agent 循环
-def run_agent(cfg, history, user_text):
-    """history: [{role, content}]（不含本次），返回 {reply, links, steps, usage}"""
-    question = settlement_question(user_text)
-    if question:
-        return {'reply': question, 'links': [], 'steps': [], 'usage': {}}
-    try:
-        con = db()
-        comp = con.execute('SELECT name FROM companies ORDER BY sort, id LIMIT 1'
-                           ).fetchone()
-        con.close()
-        company_name = comp['name'] if comp else '（未设置）'
-    except sqlite3.Error:
-        company_name = '（未设置）'
+def run_agent(cfg, history, user_text, sid='', company_id=None, page=None):
+    """兼容非流式调用，和网页共用范围、权限、去重及工具回执。"""
+    import uuid
+    from agent_core import run_agent_stream
 
-    messages = [{'role': 'system', 'content': SYSTEM_PROMPT.format(
-        today=date.today().isoformat(), company=company_name)}]
-    for h in (history or [])[-12:]:
-        role = h.get('role')
-        if role in ('user', 'assistant') and h.get('content'):
-            messages.append({'role': role, 'content': str(h['content'])[:4000]})
-    messages.append({'role': 'user', 'content': user_text})
-
-    auto_links, pushed_links, steps = [], [], []
-    usage = {'prompt_tokens': 0, 'completion_tokens': 0, 'total_tokens': 0}
-    rounds = max(1, min(int(cfg.get('max_rounds') or 6), 12))
-    reply = ''
-    receipts = []
-    settlements = []
-    for _ in range(rounds):
-        try:
-            data = llm_chat(cfg, messages, TOOLS)
-        except (RuntimeError, OSError) as exc:
-            if not receipts:
-                raise
-            reply = str(exc) + '\n以下操作已写入，请勿重复提交。\n' + '\n'.join(receipts)
-            break
-        u = data.get('usage') or {}
-        for k in usage:
-            usage[k] += int(u.get(k) or 0)
+    arguments = []
+    def complete(cfg, messages, tools):
+        data = llm_chat(cfg, messages, tools)
         msg = _msg_of(data)
-        calls = msg.get('tool_calls') or []
-        if not calls:
-            reply = (msg.get('content') or '').strip()
-            break
-        # 把模型的工具调用意图原样回填
-        messages.append({'role': 'assistant',
-                         'content': msg.get('content') or '',
-                         'tool_calls': calls})
-        for tc in calls:
-            fn = (tc.get('function') or {})
-            name = fn.get('name') or ''
-            raw_args = fn.get('arguments') or '{}'
+        if data['choices'][0].get('finish_reason') in ('length', 'content_filter'):
+            raise RuntimeError('模型输出未完成，未执行本轮工具请求。')
+        yield 'usage', data.get('usage') or {}
+        if msg.get('content'):
+            yield 'text', msg['content']
+        for i, call in enumerate(msg.get('tool_calls') or []):
+            fn = dict(call.get('function') or {})
+            raw = fn.get('arguments') or '{}'
+            if not isinstance(raw, str):
+                raw = json.dumps(raw, ensure_ascii=False)
+            fn['arguments'] = raw
             try:
-                args = json.loads(raw_args) if isinstance(raw_args, str) else (raw_args or {})
+                arguments.append(json.loads(raw))
             except ValueError:
-                args = {}
-            impl = TOOL_IMPL.get(name)
-            t0 = datetime.now()
-            if not impl:
-                result, lk = {'error': f'未知工具 {name}'}, []
-            else:
-                try:
-                    if name in ('propose_update_entry', 'propose_update_entries') and isinstance(args, dict):
-                        args = {k: v for k, v in args.items() if not k.startswith('__')}
-                        result, lk = impl(dict(args, __user_text=user_text))
-                    else:
-                        result, lk = impl(args if isinstance(args, dict) else {})
-                except Exception as exc:  # 工具异常不能让整轮崩掉
-                    result, lk = {'error': f'{type(exc).__name__}: {exc}'}, []
-            # 模型主动推送的链接优先级最高（那才是「和回答对得上」的），
-            # 自动收集的只在模型没推时兜底。
-            bucket = pushed_links if name == 'show_links' else auto_links
-            for l in lk:
-                if not isinstance(l, dict):
-                    continue
-                tgt = str(l.get('target') or '').strip()
-                if not tgt or any(x['target'] == tgt for x in bucket):
-                    continue
-                bucket.append({'label': str(l.get('label') or tgt)[:120],
-                               'target': tgt})
-            if isinstance(result, dict) and result.get('auto') and result.get('wid'):
-                receipts.append(f"{result.get('draft', '')} · {result['wid']}")
-                if result.get('settlement'):
-                    settlements.append(result['settlement'])
-            steps.append({
-                'tool': name, 'args': args,
-                'ms': int((datetime.now() - t0).total_seconds() * 1000),
-                'summary': _summarize(name, result),
-            })
-            messages.append({'role': 'tool', 'tool_call_id': tc.get('id') or name,
-                             'content': json.dumps(result, ensure_ascii=False)[:16000]})
-    else:
-        reply = reply or ('已达到工具调用上限仍未得出结论。可以把问题拆小一点，'
-                          '例如先问「有哪些公司」，再问具体某家某月的数据。')
+                arguments.append({})
+            yield 'tool', dict(call, index=i, function=fn)
 
-    if not reply:
-        reply = '（模型没有返回文字内容。可点「重新生成」，或换一个模型试试。）'
-    if settlements and '以下操作已写入' not in reply:
-        reply += '\n\n**写入回执**　' + '；'.join(settlements)
-    # 回答正文里已经内联了链接，就不再在底部重复一堆按钮
-    inline = bool(re.search(r'\]\(#[A-Za-z]+:', reply))
-    shown = [] if inline else (pushed_links or auto_links)
-    return {'reply': reply, 'links': shown[:LINK_TOTAL], 'inline': inline,
-            'pushed': bool(pushed_links), 'steps': steps, 'usage': usage}
-
-
-def _summarize(name, result):
-    if not isinstance(result, dict):
-        return ''
-    if result.get('error'):
-        return '出错：' + str(result['error'])[:80]
-    if name == 'query_entries':
-        return f"共 {result.get('total', 0)} 笔，返回 {result.get('returned', 0)} 笔，" \
-               f"收 {result.get('sum_in', 0):,.2f} / 支 {result.get('sum_out', 0):,.2f}"
-    if name == 'list_accounts':
-        return f"{result.get('count', 0)} 个账户"
-    if name == 'list_companies':
-        return f"{result.get('count', 0)} 家公司"
-    if name == 'company_summary':
-        return f"{len(result.get('summaries') or [])} 家公司的汇总"
-    if name == 'list_deposits':
-        return f"{result.get('count', 0)} 笔定期"
-    if name == 'show_links':
-        return f"推送 {result.get('pushed', 0)} 个链接"
-    if name == 'account_balance':
-        return f"实际余额 {result.get('actual_balance', 0):,.2f}" if 'actual_balance' in result else ''
-    return ''
+    out = {'links': [], 'steps': [], 'usage': {}, 'pushed': False}
+    reply = ''
+    for ev in run_agent_stream(cfg, sid or uuid.uuid4().hex, history, user_text,
+                               company_id=company_id, page=page, model_call=complete):
+        kind = ev['t']
+        if kind == 'text':
+            reply += ev['d']
+        elif kind == 'flush_think':
+            reply = ''
+        elif kind == 'links':
+            out['links'], out['pushed'] = ev['links'], ev['pushed']
+        elif kind == 'tool' and ev['state'] == 'end':
+            out['steps'].append({'tool': ev['name'], 'args': arguments[len(out['steps'])],
+                                 'ms': ev['ms'], 'summary': ev['summary']})
+        elif kind == 'proposal':
+            out.setdefault('proposals', []).append(ev['proposal'])
+        elif kind == 'receipt':
+            out.setdefault('receipts', []).append(ev['card'])
+        elif kind == 'undone':
+            out.setdefault('undone', []).append(ev['wid'])
+        elif kind == 'done':
+            out['usage'] = ev['usage']
+        elif kind == 'error':
+            raise RuntimeError(ev['msg'])
+    out.update(reply=reply, inline=bool(re.search(r'\]\(#[A-Za-z]+:', reply)))
+    return out
 
 
 # ---------------------------------------------------------------- 路由
@@ -1589,7 +1431,8 @@ def agent_chat():
             and '127.0.0.1' not in cfg['base_url']:
         return jsonify({'error': '还没填 API Key，请到「设置 → AI 模型」填写'}), 400
     try:
-        out = run_agent(cfg, data.get('history') or [], text)
+        out = run_agent(cfg, data.get('history') or [], text, str(data.get('sid') or '')[:64],
+                        data.get('company_id'), data.get('page'))
     except RuntimeError as exc:
         return jsonify({'error': str(exc)}), 200
     except Exception as exc:

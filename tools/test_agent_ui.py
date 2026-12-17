@@ -1,0 +1,49 @@
+"""用临时账本跑 Agent 界面测试。需 Node、puppeteer-core 和 Edge，可设置 JB_EDGE。"""
+import json
+import logging
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+from pathlib import Path
+from werkzeug.serving import make_server
+logging.getLogger('werkzeug').setLevel(logging.ERROR)
+root=Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root))
+from test_agent_quality import seed
+with tempfile.TemporaryDirectory() as d:
+    os.environ.update(JOURNAL_DATA_DIR=d,NO_BROWSER='1')
+    import app, agent_core as core, agent_perm
+    assert Path(app.DB_PATH).parent == Path(d)
+    app.init_db()
+    with app.app.app_context():
+        seed(app.get_db())
+    agent_perm.set_mode('full')
+    def fake(cfg, messages, tools):
+        yield 'think','不该出现'
+        if messages[-1]['role']=='tool':
+            yield 'text','已记账。'*96
+        elif '长文测试' in str(messages[-1]['content']):
+            yield 'text','结论在前面。'+'详细内容。'*80
+        elif '概况' in str(messages[-1]['content']):
+            yield 'tool',dict(id='call',function=dict(name='data_overview',arguments='{}'))
+        else:
+            args=dict(account_id=10,amount=128.6,direction='out',date='2026-01-16',description='办公用品',party='文具店')
+            if '回款' in str(messages[-1]['content']):
+                args.update(amount=2689.3,direction='in',date='2025-12-06',description='回款',party='甲方')
+            yield 'text','不该出现'
+            yield 'tool',dict(id='x',function=dict(name='propose_entry',arguments=json.dumps(args)))
+    core.load_config=lambda:dict(model='offline',base_url='http://127.0.0.1',max_rounds=4)
+    core.llm_stream=fake
+    app.app.add_url_rule('/_agent_test', view_func=lambda: 'mock')
+    server=make_server('127.0.0.1',0,app.app,threaded=True)
+    t=threading.Thread(target=server.serve_forever,daemon=True)
+    t.start()
+    try:
+        script = Path(__file__).with_name('agent_ui.mjs')
+        subprocess.run(['node',str(script)], cwd=root, check=True,
+                       env=dict(os.environ,BASE='http://127.0.0.1:'+str(server.server_port)))
+    finally:
+        server.shutdown()
+        t.join()
