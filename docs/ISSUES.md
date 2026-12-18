@@ -1976,3 +1976,14 @@ Agent 过几轮就忘；要求自己从对话里提炼，冲突时记住新的�
 - 验证：合成账本与模拟模型验证查询/权限/回退、分项串值和期间口径；Windows 本地真实库只读备份在 8766 隔离校验，未在生产库做写测试。前端、导出与数据库结构无改动。
 - 文件：agent_cognition.py、agent_core.py、agent_memory.py、tools/test_agent_cognition.py、tools/test_agent_ledger_copy.py。
 - 代码提交：`bad7b36204713520a8c7a8193724fe5205efc406`。
+
+
+## 2026-12-18 · Agent 第二轮：可验证的工作流、纠错案例与中文语义检索
+
+- 现象：复杂多步查询依赖模型临场选择工具；金额能核对但缺少通用依赖控制。经验计数不等于真正修复，纯字面匹配也会漏掉语义相近的偏好。
+- 原因：没有受限计划的编译/确认/执行生命周期；失败与恢复没有因果配对，记忆缺少可离线复现的中文模型路径。
+- 解决：增加有界、无写能力的结构化只读计划；验证当前公司和账户、字段和依赖、同口径跨期计算，确认绑定会话/页面且只能使用一次。只对瞬时失败按原参重试，正常跳过不计失败。核实账户身份、日期、金额有限性。案例按同一尝试 ID 配对，多次独立验证才提为建议，支持人工采纳、撤回与恢复。可选中文 ONNX 在本机推理，损坏或缺失时保守降级；不把模型、客户数据、聊天、权限或依赖带入仓库。
+- 验证：Windows 合成模型回归、独立工作流异常、无网络向量与配对恢复；8766 本地真实账本只读备份逐格复核通过，无真实账务数据附入。原前端、导出和账本 schema 未改。
+- 涉及：agent_core.py、agent_cognition.py、agent_workflow.py、agent_casebook.py、agent_vectors.py、tools/test_agent_workflow.py、tools/test_agent_casebook.py、tools/test_agent_vectors.py、docs/AGENT_WORKFLOWS.md。
+- 回退：设置 JOURNAL_AGENT_WORKFLOW=0 重启，保留第一轮认知内核。详情见 docs/AGENT_WORKFLOWS.md。
+- 代码提交：本次工作流升级提交（随后回填实际提交号）。

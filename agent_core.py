@@ -952,6 +952,53 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
         # 会话事实缓存只在内存里，重启服务就没了；但前端会把历史一起带上来，
         # 有历史就算「有上下文」，不然重启后用户再说一句「确认」又被判成
         # 「基于已有结果」，写工具照样摘掉（2026-11-23 就是这么踩到的）。
+        # 显式控制消息在任何工具/模型之前消费；历史、附件或共享默认会话不能确认。
+        wf_on = planned and os.environ.get('JOURNAL_AGENT_WORKFLOW','1')!='0' and os.environ.get('JOURNAL_AGENT_COGNITION','1')!='0'
+        if wf_on:
+            import agent_workflow as wf
+        valid_session = bool(sid and sid!='default')
+        chosen = None
+        control = text.strip().startswith(('确认只读方案','取消只读方案'))
+        if wf_on and valid_session:
+            message, chosen = wf.take(d,text,scope)
+        else:
+            message = '只读工作流已停用或缺少独立会话，请在当前会话重新生成。' if control else ''
+        if control and (atts or force_agent or pending):
+            message,chosen='本轮包含附件、草稿或技能指令，没有执行只读方案。',None
+        if wf_on and valid_session and not control and not (atts or force_agent or pending):
+            feedback=wf.case_command(user_text,DATA_DIR,d,scope)
+            if feedback is not None:message=feedback
+        if message or chosen:
+            yield {'t':'route','mode':'agent','label':'复核只读方案','tools':[]}
+            if chosen:
+                import agent as ledger
+                import desk_context
+                # 每次执行重新校验工具目录、当下权限和账户归属，不信任历史/旧授权。
+                caps=wf.catalog(pick_tools(set(wf.ACTIONS),False),WRITE_NAMES)
+                def owner(aid):
+                    row=one('SELECT company_id FROM accounts WHERE id=?',(aid,))
+                    return row['company_id'] if row else None
+                with ledger.read_snapshot():
+                    chosen=wf.validate(chosen,caps,page,company_id,owner)
+                    def read_node(name,args):
+                        result=run_tool(name,args,sid,user_text)[0]
+                        return wf.verify_identity(name,args,result,lambda aid: one(
+                            'SELECT id,company_id,name,currency,account_no FROM accounts WHERE id=?',(aid,)))
+                    message, proof, metrics=wf.execute(chosen,read_node,
+                        task.checkpoint if task else None)
+                caps_used=wf.case_caps(chosen)
+                schema_attempt=d.pop('_wf_schema_attempt',None)
+                if schema_attempt and schema_attempt[0]==user_text.strip().lower().removeprefix('确认只读方案').strip(' 。!！') and not metrics['errors']:
+                    wf.case_record(DATA_DIR,d,scope,page,company_id,caps_used,'schema',True,schema_attempt[1])
+                for problem in metrics['issues']:
+                    ev=wf.case_record(DATA_DIR,d,scope,page,company_id,caps_used,problem)
+                    if problem=='tool' and metrics['recovered'] and not metrics['errors']:
+                        wf.case_record(DATA_DIR,d,scope,page,company_id,caps_used,'tool',True,ev)
+                for name,args,result in proof:
+                    yield {'t':'evidence','card':desk_context.evidence(name,args,result)}
+            yield {'t':'text','d':message}
+            yield {'t':'done','ms':int((time.time()-t0)*1000),'turns':0,'usage':{'total_tokens':0}}
+            return
         has_ctx = bool(d['facts']) or bool(history)
         route = route_intent(text, has_ctx, bool(atts), pending)
         # 斜杠调用技能时直接用 agent 模式：要跑脚本、要读说明，
@@ -979,6 +1026,36 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
                     if 'analyze_flows' in plan.names:
                         tools.append(planner.model_tool())
                     route['tools'] = [t['function']['name'] for t in tools]
+        generic = (wf_on and plan and (not plan.can_write or wf.explicit_read(user_text)) and not atts and not pending and not force_agent
+                   and route['mode']!='direct' and not plan.local and not batch and
+                   (wf.requested(user_text) or (coverage and not coverage.goals and len(cognition._parts(user_text))>=2
+                    and plan.needs_data)))
+        if generic:
+            yield {'t':'route','mode':'agent','label':'编制并验证只读方案','tools':[]}
+            if valid_session:
+                cap=wf.catalog(pick_tools(set(wf.ACTIONS),False),WRITE_NAMES)
+                def owner(aid):
+                    row=one('SELECT company_id FROM accounts WHERE id=?',(aid,))
+                    return row['company_id'] if row else None
+                msg,usage,turns,repaired=wf.propose(cfg,user_text,cap,d,scope,page,company_id,owner,
+                        model_call or llm_stream, task.checkpoint if task else None)
+                saved=d.get('_read_workflow')
+                if saved:
+                    from agent_casebook import Casebook
+                    caps_used=wf.case_caps(saved[3])
+                    d.pop('_wf_schema_attempt',None)
+                    if repaired:
+                        event=wf.case_record(DATA_DIR,d,scope,page,company_id,caps_used,'schema')
+                        d['_wf_schema_attempt']=(saved[0],event)
+                    hints=Casebook(DATA_DIR).hints(wf.case_scope(page,company_id),caps_used)
+                    if hints:msg+='\n已验证或手工采纳的复核重点：'+' '.join(hints)
+                elif turns==2:
+                    wf.case_record(DATA_DIR,d,scope,page,company_id,['report'],'schema')
+            else:
+                msg,usage,turns='请先打开独立会话，再创建可确认的只读方案。',{'total_tokens':0},0
+            yield {'t':'text','d':msg}
+            yield {'t':'done','ms':int((time.time()-t0)*1000),'turns':turns,'usage':usage}
+            return
         yield {'t': 'route', 'mode': route['mode'],
                'label': (route.get('label') or
                          ('看图并核对账目' if atts else
@@ -1026,6 +1103,11 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
         can_write = route['mode'] == 'agent' and not route.get('read_only')
         if tools is None:
             tools = pick_tools(None, can_write)
+        optional_caps={}
+        if wf_on and valid_session and plan and plan.needs_data and not (plan.can_write or force_agent or pending or atts):
+            optional_caps=wf.catalog(pick_tools(set(wf.ACTIONS),False),WRITE_NAMES)
+            if optional_caps:
+                tools=list(tools)+[wf.schema(optional_caps)]
         allowed = {t['function']['name']:t['function'].get('parameters') or {} for t in tools}
         has_write = any(t['function']['name'] in WRITE_NAMES for t in tools)
 
@@ -1039,6 +1121,9 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
             messages[0]['content'] += '\n本轮任务安排（仅使用本轮工具清单）\n'+plan.prompt
         if cognition and plan.needs_data and not plan.can_write:
             prompts = [coverage.prompt(), cognition.learned_hints(DATA_DIR)]
+            if wf_on:
+                from agent_casebook import Casebook
+                prompts.extend(Casebook(DATA_DIR).hints(wf.case_scope(page,company_id),['query']))
             messages[0]['content'] += ''.join('\n'+p for p in prompts if p)
         for h in compact_history(history):
             messages.append({'role': h['role'], 'content': h['content']})
@@ -1061,6 +1146,8 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
         rounds = max(1, min(int(cfg.get('max_rounds') or 8), 14))
         reply = ''
         turns = 0
+        case_problem = ''
+        case_attempt = None
         had_issue = False
         write_error = ''
         receipt_count = 0
@@ -1099,6 +1186,23 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
                             usage[k] += int(val.get(k) or 0)
                         except (TypeError, ValueError, AttributeError):
                             pass
+            # 非预设自然语言也可以提出 DAG。不与普通工具混在同一轮，不能先查后伪称“尚未查询”。
+            if optional_caps and any(c['name']=='propose_read_workflow' for c in calls.values()):
+                if turn!=0 or len(calls)!=1:
+                    reply='本轮没有执行所提方案。请单独提出只读方案，不要与已执行的工具混用。'
+                else:
+                    try:
+                        c=next(iter(calls.values()))
+                        def owner(aid):
+                            row=one('SELECT company_id FROM accounts WHERE id=?',(aid,))
+                            return row['company_id'] if row else None
+                        spec=wf.validate(wf.parse(c['args']),optional_caps,page,company_id,owner)
+                        reply=wf.preview(d,spec,scope)
+                    except (ValueError,TypeError,OverflowError,RecursionError):
+                        reply='方案结构、范围或依赖未通过核验，没有执行。可要求制定只读方案后重新核对。'
+                yield {'t':'text','d':reply}
+                yield {'t':'done','ms':int((time.time()-t0)*1000),'turns':turns,'usage':usage}
+                return
             if not calls:
                 reply = turn_text.strip()
                 category, independent = coverage.check(reply) if coverage and plan.needs_data else ('','')
@@ -1110,6 +1214,9 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
                 elif audit:
                     reason = independent or audit.check_answer(reply)
                     if reason:
+                        if wf_on and not plan.can_write and not audit.corrected:
+                            case_problem=category or ('number' if audit.checked else 'missing')
+                            case_attempt=wf.case_record(DATA_DIR,d,scope,page,company_id,['query'],case_problem)
                         if cognition and not audit.corrected and not plan.can_write:
                             cognition.note_failure(DATA_DIR,category or ('number' if audit.checked else 'missing'))
                         if not audit.corrected and not wrote and not emitted_proposal and turn+1 < rounds:
@@ -1123,6 +1230,11 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
                         reply = (independent+'本轮不能给出完整结论。' if independent else
                                  '数字与查询依据不一致，暂不报数。请展开依据核对。'
                                  if audit.checked else '本轮没有取得可靠的账本数据，请核对查询范围。')
+                if (wf_on and case_problem and audit and audit.checked and not independent and not audit.check_answer(reply)
+                        and (proven or (turn_text.strip()==reply and '?' not in reply and '？' not in reply
+                            and re.search(r'(?:MOP|CNY|HKD|USD|EUR|GBP|JPY|余额|合计|支出|收入)\s*[+-]?[\d,]+|\d+\s*笔',reply,re.I)))
+                        and not (plan.can_write or wrote or had_issue)):
+                    wf.case_record(DATA_DIR,d,scope,page,company_id,['query'],case_problem,True,case_attempt)
                 yield {'t': 'phase', 'name': ''}
                 break
             ordered = [calls[k] for k in sorted(calls)]

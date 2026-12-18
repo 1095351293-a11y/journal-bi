@@ -76,7 +76,12 @@ def recall_habits(items, question, limit):
     # 明确口径、格式永远保留；常用记忆先精确命中，再概念余弦+字面邻近。
     q = question[:1600].casefold()
     qv, qg = _vector(q), _grams(q)
-    neural = _neural_scores(q,[str(x.get('key') or '')[:120].casefold() for x in items if x.get('cat')=='common'])
+    if os.environ.get('JOURNAL_AGENT_WORKFLOW','1')!='0':
+        import agent_vectors
+        neural = agent_vectors.recall_scores(q, items)
+    else:
+        agent_vectors = None
+        neural = _neural_scores(q,[str(x.get('key') or '')[:120].casefold() for x in items if x.get('cat')=='common'])
     ranked = []
     for item in items:
         k = str(item.get('key') or '')[:120].casefold()
@@ -87,9 +92,11 @@ def recall_habits(items, question, limit):
         elif item.get('cat') in ('format','rule'):
             score = 3.
         else:
+            if agent_vectors and not agent_vectors.can_fuzzy(q,k):
+                continue
             kg = _grams(k)
             lexical = len(qg & kg) / max(1,len(kg))
-            semantic = max(_cos(qv,_vector(k)), neural.get(k,0) if neural.get(k,0)>=.65 else 0)
+            semantic = max(_cos(qv,_vector(k)), neural.get(k,0) if agent_vectors or neural.get(k,0)>=.65 else 0)
             if semantic < .44 and (not (kg & qg) or lexical < .5):
                 continue
             score = semantic + .45*lexical
