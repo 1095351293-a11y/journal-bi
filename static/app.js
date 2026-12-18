@@ -3936,7 +3936,7 @@ function agSlimMsgs(msgs){
     links: (m.links || []).slice(0, 20),
     steps: (m.steps || []).slice(0, 10).map(s => ({label:s.label, name:s.name,
       ms:s.ms, summary:(s.summary||'').slice(0,300), ok:s.ok, state:s.state})),
-    pushed: !!m.pushed, wrote: !!m.wrote,
+    pushed: !!m.pushed, wrote: !!m.wrote, quote: m.quote,
     proposals: (m.proposals || []).map(p => ({
       pid: p.pid, kind: p.kind, title: p.title, status: p.status, receipt: p.receipt, impact: p.impact,
       danger: p.danger, warnings: (p.warnings || []).slice(0, 6),
@@ -4382,18 +4382,48 @@ function agAttsHTML(list){
       <span class="ag-att-s">${kb}</span></span>`;
   }).join('');
 }
+const agReplyPaths={
+  spark:'M10 3c.7 6 2.4 8 8 9-5.6 1-7.3 3-8 9-.7-6-2.4-8-8-9 5.6-1 7.3-3 8-9ZM19 2v6m-3-3h6',
+  copy:'M9 9h12v12H9zM5 15H3V3h12v2',
+  follow:'M9 4 2 11l7 7v-4c6 0 10 1 13 6-1-9-5-12-13-12Z',
+  retry:'M3 11a9 9 0 1 1 2 7M3 4v7h7',
+  down:'m6 9 6 6 6-6', close:'m6 6 12 12M6 18 18 6'
+};
+function agReplyIcon(key){
+  return `<svg class="ag-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${agReplyPaths[key]}"/></svg>`;
+}
+function agReplyText(m){
+  const lines=(m.proposals||[]).filter(p=>p.receipt).flatMap(p=>p.items.map(it=>{
+    const state=p.status==='undone'?'已撤销':it.deleted?'已删除':it.stale?'待刷新':it.pending?'未结算':'已入账';
+    return [it.date,it.company,it.account_name,it.description,it.party,
+      (it.direction==='in'?'收入 ':'支出 ')+it.currency+' '+fmt(it.amount),state,'#'+it.id].filter(Boolean).join(' · ');
+  }));
+  return [m.content,...lines].filter(Boolean).join('\n');
+}
+let agQuotedMessage=null;
+function agQuoteMessage(m){
+  agQuotedMessage=m;
+  const box=$('#agQuote');
+  box.hidden=!m;
+  box.innerHTML=m?`${agReplyIcon('follow')}<span>${esc(agReplyText(m).slice(0,150))}</span>
+    <button type="button" data-action="agent-unquote" aria-label="取消引用">${agReplyIcon('close')}</button>`:'';
+}
 function agentMsgHTML(m, idx){
   if(m.role === 'user'){
     const atts = (m.atts && m.atts.length)
       ? `<div class="ag-atts" style="padding:6px 0 0">${agAttsHTML(m.atts)}</div>` : '';
-    return `<div class="ag-msg user"><div class="ag-bubble">${esc(m.content).replace(/\n/g,'<br>')}${atts}</div></div>`;
+    return `<div class="ag-msg user"><div class="ag-bubble">${m.quote?`<span class="ag-quoted">${esc(m.quote)}</span>`:''}${esc(m.content).replace(/\n/g,'<br>')}${atts}</div></div>`;
   }
   const text = m.content || '', ps = m.proposals || [];
   const request = S.agent.msgs[idx-1]?.content || '';
   const detailed = /详细|解释|逐笔|全部列|列出|明细|展开|表格|分析|清单|列表|原因/.test(request);
   const failed = (m.steps||[]).filter(s=>s.ok===false).length;
   const important = m.error || failed || /失败|异常|注意|未完成|无法|未写入|警告|⚠/.test(text);
-  let body = m.error ? `<div class="ag-err">${esc(text)}</div>` : mdToHtml(text);
+  let body = m.error ? `<div class="ag-err">${esc(text)}</div>` : mdToHtml(text.replace(/\b(MOP|CNY|HKD|USD|EUR|GBP|JPY) +(?=[+-]?\d)/g,'$1\u00a0'));
+  const total = !m.error && m.evidence?.length && text.match(/^([^。\n]+? [0-9]+ 笔)，合计 ([A-Z]{3}) ([\d,]+\.\d{2})。(.*)$/);
+  if(total){
+    body=`<div class="ag-total-caption">${esc(total[1])}</div><div class="ag-total-value"><small>${esc(total[2])}</small> ${esc(total[3])}</div>${total[4]?`<div class="ag-total-note">${esc(total[4])}</div>`:''}`;
+  }
   if(!detailed && !important && (text.length>200 || text.split('\n').filter(Boolean).length>6)){
     const lead = text.split(/\n|(?<=。)/)[0].replace(/^[#\s]+/,'').replace(/\*\*/g,'').trim();
     const preview = lead.slice(0,100) + (lead.length>100?'…':'');
@@ -4405,14 +4435,21 @@ function agentMsgHTML(m, idx){
   const proof = Assist.cards(m,idx) + (showLinks?'':links) + agStepsHTML(m);
   const label = m.evidence?.length?'查看依据':'执行记录';
   const meta = [m.turns && m.model, m.ms && (m.ms/1000).toFixed(1)+' 秒'].filter(Boolean).join(' · ');
-  const retry = idx===S.agent.msgs.length-1 && !ps.length && !m.wrote && !S.agent.msgs[idx-1]?.atts?.length;
-  return `<div class="ag-msg ai"><div class="ag-bubble">
-      ${body}${agPropsHTML(m,idx)}${showLinks?links:''}
-      ${proof?`<details class="ag-audit"><summary>${label}${failed?` · ${failed} 步失败`:''}</summary>
-        ${proof}<span class="muted small">${esc(meta)}</span></details>`:''}
-      <div class="ag-ops">
-        <button class="ag-op" data-action="agent-copy" data-idx="${idx}">复制</button>
-        ${retry?`<button class="ag-op" data-action="agent-retry" data-idx="${idx}">重新生成</button>`:''}
+  const prev=S.agent.msgs[idx-1];
+  const retry = idx===S.agent.msgs.length-1 && !ps.length && !m.wrote && !prev?.atts?.length && !prev?.quote;
+  const heading=m.error?'回复中断':ps.some(p=>p.receipt)?'记账回执':ps.some(p=>p.status==='pending')?'待确认':m.evidence?.length?'查询结果':'账务助手';
+  const stamp=m.ts?new Date(m.ts).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false}):'';
+  const action=(name,icon,title)=>`<button type="button" class="ag-op" data-action="agent-${name}" data-idx="${idx}" title="${title}" aria-label="${title}">${agReplyIcon(icon)}<span>${title}</span></button>`;
+  return `<div class="ag-msg ai"><div class="ag-bubble ag-answer">
+      ${!body && ps.length===1 && ps[0].receipt?'':`<div class="ag-byline">${agReplyIcon('spark')}${heading}<time>${esc(stamp)}</time></div>`}
+      ${body?`<div class="ag-prose">${body}</div>`:''}${agPropsHTML(m,idx)}${showLinks?links:''}
+      <div class="ag-toolbar">
+        <div class="ag-ops">
+          ${action('copy','copy','复制')}${action('follow','follow','追问')}
+          ${retry?action('retry','retry','重新生成'):''}
+        </div>
+        ${proof?`<details class="ag-audit"><summary>${failed?failed+' 步失败':label}${agReplyIcon('down')}</summary>
+          ${proof}<span class="muted small">${esc(meta)}</span></details>`:''}
       </div></div></div>`;
 }
 /* ---- 写入草稿卡片 ---- */
@@ -4719,6 +4756,7 @@ function agentLiveHTML(m){
   return `<div class="ag-bubble">${body}${agPropsHTML(m, S.agent.msgs.indexOf(m))}</div>`;
 }
 function agentPaint(){
+  if(agQuotedMessage && !S.agent.msgs?.includes(agQuotedMessage))agQuoteMessage(null);
   const box = $('#agentChat');
   if(!box) return;
   if(!S.agent.msgs.length){
@@ -5071,13 +5109,22 @@ async function agentSend(text){
   const msg = (text !== undefined ? text : (input?.value || '')).trim();
   const atts = (S.agent.atts || []).slice();
   if(!msg && !atts.length) return;
-  if(await Assist.local(msg,atts)) return;
+  const quoted=text===undefined && agQuotedMessage && S.agent.msgs.includes(agQuotedMessage) ? agQuotedMessage : null;
+  const quote=quoted?agReplyText(quoted).slice(0,1000):'';
+  if(!quoted && await Assist.local(msg,atts)) return;
+  agQuoteMessage(null);
   if(input) input.value = '';
   slashHide();
   S.agent.atts = []; agentPaintAtts();
   const history = S.agent.msgs
     .filter(m => !m.streaming && ((!m.error && m.content) || m.proposals?.some(p=>p.receipt)))
     .slice(-20).map(m => ({role: m.role, content: agHistoryText(m)}));
+  // 被引用的内容只放在助手历史中，避免把旧的写入请求当作本轮指令。
+  if(quoted && quoted!==S.agent.msgs.at(-1)){
+    const ref='引用的历史回答（仅供定位，金额和状态需重新核实）\n'+quote;
+    if(history.at(-1)?.role==='assistant')history.at(-1).content=ref+'\n上一条回复\n'+history.at(-1).content;
+    else history.push({role:'assistant',content:ref});
+  }
   // 本会话传过的附件汇总：历史消息里只有文字，附件正文不会跟着 history 走，
   // 不单独送的话服务端下一轮就不知道有这些文件（用户反馈的「过几轮就忘了附件」）。
   const sessFids = [];
@@ -5086,7 +5133,7 @@ async function agentSend(text){
   }));
   atts.forEach(a => { if(a.fid) sessFids.push(a.fid); });
   const sessionAtts = Array.from(new Set(sessFids)).slice(-20);
-  S.agent.msgs.push({role:'user', content: msg || '（见附件）',
+  S.agent.msgs.push({role:'user', quote, content: msg || '（见附件）',
                      atts: atts.length ? atts : undefined, ts: Date.now()});
   const live = {role:'assistant', content:'', steps:[], route:null,
                 proposals:[], phase:'正在理解问题…', streaming:true, ts: Date.now()};
@@ -5955,12 +6002,27 @@ document.addEventListener('click', async e=>{
         if(p){ p.editing = !p.editing; agentPaint(); }
         break;
       }
-      case 'agent-copy': {        const m = S.agent.msgs[+el.dataset.idx];
-        if(!m) break;
-        try{ await navigator.clipboard.writeText(m.content); el.textContent = '已复制'; }
-        catch(err){
-          const r = document.createRange(); r.selectNodeContents(el);
-          alert('复制失败，请手动选中文字。');
+      case 'agent-follow':
+      case 'agent-unquote': {
+        agQuoteMessage(act==='agent-follow'?S.agent.msgs[+el.dataset.idx]:null);
+        $('#agentInput').focus();
+        break;
+      }
+      case 'agent-copy': {
+        const m=S.agent.msgs[+el.dataset.idx];
+        if(!m)break;
+        try{
+          await navigator.clipboard.writeText(agReplyText(m));
+          const label=$('span',el);
+          label.textContent='已复制';
+          el.classList.add('copied');
+          setTimeout(()=>{label.textContent='复制';el.classList.remove('copied')},1500);
+        }catch{
+          const range=document.createRange();
+          range.selectNodeContents(el.closest('.ag-answer'));
+          const selection=window.getSelection();
+          selection.removeAllRanges();selection.addRange(range);
+          jfFlash('无法自动复制，已选中回答，请手动复制。',true);
         }
         break;
       }

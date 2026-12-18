@@ -20,6 +20,18 @@ try {
   await send('记一笔 1月16日 办公用品 128.60');
   await p.waitForSelector('.ag-receipt');
   assert.equal(await p.evaluate(()=>S.agent.msgs.at(-1).content),'已记账 1 笔。');
+  await new Promise(resolve=>setTimeout(resolve,250));
+  if(process.env.JB_REPLY_SHOT)await (await p.$('#agentChat')).screenshot({path:process.env.JB_REPLY_SHOT});
+  assert.ok(!await p.$('.ag-answer:has(.ag-receipt) [data-action="agent-retry"]'));
+  await p.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>window.savedCopy=text}}));
+  await p.click('.ag-answer:has(.ag-receipt) [data-action="agent-copy"]');
+  await p.waitForSelector('.ag-op.copied');
+  const copied=await p.evaluate(()=>window.savedCopy);
+  assert.ok(copied.includes('办公用品') && copied.includes('128.60') && copied.includes('基本户'));
+  await p.click('[data-action="agent-follow"]');
+  assert.ok(await p.$eval('#agQuote',n=>!n.hidden && n.innerText.includes('1,010.00')));
+  await p.click('[data-action="agent-unquote"]');
+  assert.ok(await p.$eval('#agQuote',n=>n.hidden));
   const text=await p.$eval('#agentChat',e=>e.innerText);
   assert.ok(text.includes('1,010.00')&&text.includes('128.60')&&!text.includes('不该出现'),text);
   assert.equal(await p.$eval('#agentChat',e=>e.scrollWidth<=e.clientWidth),true);
@@ -78,6 +90,13 @@ try {
   await p.waitForSelector('.ag-long[open]');
   await send('查账本概况');
   assert.ok(await p.evaluate(()=>S.agent.msgs.at(-1).evidence?.[0]?.name==='data_overview'));
+  await p.click('[data-action="agent-follow"]');
+  await p.type('#agentInput','长文测试');
+  await p.click('[data-action="agent-send"]');
+  await p.waitForSelector('.ag-quoted');
+  await p.waitForFunction(()=>!S.agent.busy);
+  assert.ok(await p.$eval('.ag-quoted',n=>n.innerText.includes('1,010.00')));
+  assert.ok(await p.$eval('#agQuote',n=>n.hidden));
   assert.deepEqual(errors,[]);
   console.log('UI regression passed');
 }catch(e){
