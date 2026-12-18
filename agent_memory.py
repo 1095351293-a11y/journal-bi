@@ -147,7 +147,10 @@ def block(question=None):
     if not items:
         return ''
     items = sorted(items, key=lambda x: x.get('updated_at') or '')
-    if question:
+    from agent_cognition import enabled, recall_habits
+    if question and enabled():
+        items = recall_habits(items, question, MAX_IN_BLOCK)
+    elif question:
         # 格式、记账规则优先，常用词条按本轮内容召回，防止无关客户挤占上下文。
         def relevance(item):
             key = str(item.get('key') or '')

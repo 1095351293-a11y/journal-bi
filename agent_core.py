@@ -927,6 +927,8 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
     user_text = text
     # 仅此开关回退到原有路由、工具池、生成循环，继续使用同一权限/审核层。
     planned = os.environ.get('JOURNAL_AGENT_LEGACY') != '1'
+    coverage = cognition = None
+    batch = []
     receipts = []
     created_tickets = []
     settlements = []
@@ -961,6 +963,15 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
             prior = planner.recall(d, history)
             plan = planner.prepare(user_text,route,page,company_id,prior,atts,pending,history,force_agent)
             d.pop('last_flow',None)
+            from agent_cognition import enabled
+            if enabled() and route['mode']!='direct':
+                import agent_cognition as cognition
+                batch = cognition.compile_batch(user_text,page,company_id,atts,pending,force_agent)
+                coverage = cognition.augment(user_text,plan,route,atts,pending,force_agent,page,company_id)
+                if batch:
+                    route.update(mode='agent',label=f'分项核对 {len(batch)} 个查询',read_only=True,write=False)
+                    plan.can_write = False
+                    plan.names = {'query_entries'}
             if route['mode']!='direct':
                 tools = pick_tools(plan.names, plan.can_write)
                 if plan.names is not None:
@@ -988,7 +999,9 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
         if task:
             task.checkpoint()
         local = []
-        if plan and plan.local:
+        if batch:
+            answer, local = cognition.execute_batch(batch, task.checkpoint if task else None)
+        elif plan and plan.local:
             answer, local = planner.execute(plan.local, task.checkpoint if task else None)
             if task:
                 task.checkpoint()
@@ -1024,6 +1037,9 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
                                              enabled=allowed if plan else None)}]
         if plan and plan.prompt:
             messages[0]['content'] += '\n本轮任务安排（仅使用本轮工具清单）\n'+plan.prompt
+        if cognition and plan.needs_data and not plan.can_write:
+            prompts = [coverage.prompt(), cognition.learned_hints(DATA_DIR)]
+            messages[0]['content'] += ''.join('\n'+p for p in prompts if p)
         for h in compact_history(history):
             messages.append({'role': h['role'], 'content': h['content']})
         context, card = desk_context.describe(page, company_id, text)
@@ -1085,11 +1101,17 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
                             pass
             if not calls:
                 reply = turn_text.strip()
-                if audit and audit.verified and audit.queries==1 and not (wrote or emitted_proposal or had_issue):
+                category, independent = coverage.check(reply) if coverage and plan.needs_data else ('','')
+                proven = coverage.verified_answer() if coverage and plan.needs_data and not (wrote or emitted_proposal or had_issue) else ''
+                if proven:
+                    reply=proven
+                elif audit and audit.verified and not independent and audit.queries==1 and not (wrote or emitted_proposal or had_issue):
                     reply = audit.verified
                 elif audit:
-                    reason = audit.check_answer(reply)
+                    reason = independent or audit.check_answer(reply)
                     if reason:
+                        if cognition and not audit.corrected and not plan.can_write:
+                            cognition.note_failure(DATA_DIR,category or ('number' if audit.checked else 'missing'))
                         if not audit.corrected and not wrote and not emitted_proposal and turn+1 < rounds:
                             # 只读任务至多一次回到查证环节，纠错不能升级为写操作。
                             audit.corrected = True
@@ -1098,7 +1120,8 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
                                              {'role':'user','content':'系统校验提醒（没有新授权）：'+reason}])
                             reply = ''
                             continue
-                        reply = ('数字与查询依据不一致，暂不报数。请展开依据核对。'
+                        reply = (independent+'本轮不能给出完整结论。' if independent else
+                                 '数字与查询依据不一致，暂不报数。请展开依据核对。'
                                  if audit.checked else '本轮没有取得可靠的账本数据，请核对查询范围。')
                 yield {'t': 'phase', 'name': ''}
                 break
@@ -1183,6 +1206,8 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
                 if audit and not cached:
                     if ok:
                         audit.observe(name,result)
+                        if coverage:
+                            coverage.observe(name,cargs,result)
                         if name in review.FLOW_TOOLS:
                             audit.queries += 1
                         if name=='query_entries' and cargs.get('date_from') and cargs.get('date_to'):
