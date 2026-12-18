@@ -15,6 +15,9 @@ import json
 import os
 import re
 import sqlite3
+from contextlib import contextmanager
+from contextvars import ContextVar
+from pathlib import Path
 import urllib.error
 import urllib.request
 from datetime import date, datetime
@@ -108,12 +111,35 @@ def mask_key(k):
 
 # ---------------------------------------------------------------- 数据库（只读）
 def db():
-    con = sqlite3.connect(f'file:{DB_PATH}?mode=ro', uri=True, timeout=10)
+    # 路径中的 #、? 不能被 SQLite 当成 URI 分隔符。
+    con = sqlite3.connect(Path(DB_PATH).resolve().as_uri() + '?mode=ro', uri=True, timeout=10)
     con.row_factory = sqlite3.Row
     return con
 
 
+_snapshot = ContextVar('agent_snapshot', default=None)
+
+
+@contextmanager
+def read_snapshot():
+    """一次复合查询共享同一只读事务，不跨模型请求持锁。"""
+    if _snapshot.get() is not None:
+        yield
+        return
+    con = db()
+    token = _snapshot.set(con)
+    try:
+        con.execute('BEGIN')
+        yield
+    finally:
+        _snapshot.reset(token)
+        con.close()
+
+
 def rows(sql, params=()):
+    current = _snapshot.get()
+    if current is not None:
+        return [dict(r) for r in current.execute(sql, params).fetchall()]
     con = db()
     try:
         return [dict(r) for r in con.execute(sql, params).fetchall()]
@@ -999,6 +1025,8 @@ def run_agent(cfg, history, user_text, sid='', company_id=None, page=None):
         elif kind == 'tool' and ev['state'] == 'end':
             out['steps'].append({'tool': ev['name'], 'args': arguments[len(out['steps'])],
                                  'ms': ev['ms'], 'summary': ev['summary']})
+        elif kind == 'evidence':
+            out.setdefault('evidence', []).append(ev['card'])
         elif kind == 'proposal':
             out.setdefault('proposals', []).append(ev['proposal'])
         elif kind == 'receipt':
@@ -1008,7 +1036,9 @@ def run_agent(cfg, history, user_text, sid='', company_id=None, page=None):
         elif kind == 'done':
             out['usage'] = ev['usage']
         elif kind == 'error':
-            raise RuntimeError(ev['msg'])
+            if not (out.get('receipts') or out.get('proposals') or out.get('undone')):
+                raise RuntimeError(ev['msg'])
+            out['error'] = ev['msg']
     out.update(reply=reply, inline=bool(re.search(r'\]\(#[A-Za-z]+:', reply)))
     return out
 

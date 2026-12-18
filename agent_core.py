@@ -5,7 +5,7 @@
 ------------------
 * agent.py：数据工具（只读 SQLite）+ 旧的非流式端点，保持兼容。
 * 本模块：真正的 Agent 循环。意图路由（先判断要不要查库）、会话事实缓存
-  （查过一次就记住）、流式输出（思考过程 + 工具调用 + 正文逐字），
+  （保留会话范围、筛选及摘要）、计划执行和结果校验，
   以及文件/图片附件的接入。
 
 对外只暴露 SSE 端点 /api/agent/chat/stream，前端按事件渲染。
@@ -32,6 +32,7 @@ SESS = {}
 SESS_TTL = 30 * 60          # 30 分钟内查过的数据可以直接复用
 SESS_MAX = 200
 FACTS_IN_PROMPT = 8          # 最多注入 8 条已知事实
+TOOL_LABEL.setdefault('analyze_flows','核对收支与排名')
 LINK_TOTAL = 6
 # 这些工具只出草稿，真正落库要等用户点确认；没 auto 就不算「账本被改过」
 DRAFT_ONLY = {'propose_entry', 'propose_update_entry', 'propose_update_entries',
@@ -209,7 +210,7 @@ def pick_tools(names, allow_write=False):
     except Exception:
         allow_write = False
     base = TOOLS
-    if allow_write:
+    if allow_write and names is None:
         try:
             from agent_mcp import tools as _mcp_tools
             extra = _mcp_tools()
@@ -542,23 +543,27 @@ def mcp_block():
     return '\n'.join(lines)
 
 
-def habits_block():
+def habits_block(question=None):
     """用户交代过的长期偏好。放在 extra 最前面：优先级高于会话里的临时数据。"""
     try:
         from agent_memory import block as _b
-        return _b()
+        return _b(question) if question else _b()
     except Exception:
         return ''
 
 
-def build_system(sid, company, att_block='', has_write=True):
+def build_system(sid, company, att_block='', has_write=True, question=None, enabled=None):
     try:
         tmpl = load_system_template()
     except Exception:
         tmpl = ''
-    extra = (habits_block() + (att_block or '') + perm_block(has_write)
-             + facts_block(sid) + pending_block(sid) + skill_block()
-             + mcp_block())
+    if enabled is not None:
+        from agent_planner import focused_prompt
+        tmpl = focused_prompt(tmpl,enabled)
+    extra = (habits_block(question) + (att_block or '') + perm_block(has_write)
+             + facts_block(sid) + pending_block(sid)
+             + (skill_block() if enabled is None or 'run_skill' in enabled else '')
+             + (mcp_block() if enabled is None or any(k.startswith('mcp__') for k in enabled) else ''))
     out = tmpl.replace('{today}', date.today().isoformat())
     out = out.replace('{company}', company or '（未设置）')
     out = out.replace('{extra}', extra)
@@ -716,6 +721,8 @@ def digest_of(name, args, result):
     if not isinstance(result, dict) or result.get('error'):
         return ''
     try:
+        if name == 'analyze_flows':
+            return result['answer'].splitlines()[0][:200]
         if name in ('query_entries', 'aggregate_entries'):
             totals = '；'.join(
                 f"{cur} 收 {_fmt(v['in'])} / 支 {_fmt(v['out'])}"
@@ -918,14 +925,21 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
     atts = atts or []
     session_atts = session_atts or []
     user_text = text
+    # 仅此开关回退到原有路由、工具池、生成循环，继续使用同一权限/审核层。
+    planned = os.environ.get('JOURNAL_AGENT_LEGACY') != '1'
     receipts = []
     settlements = []
     wrote = False
     try:
+        if planned:
+            import agent_planner as planner
+            import agent_review as review
         d = sess_get(sid)
-        scope = json.dumps([company_id, page], sort_keys=True, ensure_ascii=False)
+        scope = json.dumps([company_id, page, date.today().isoformat()], sort_keys=True, ensure_ascii=False)
         if 'scope' in d and d['scope'] != scope:
             sess_mark_dirty(sid)
+            d.pop('flow_plans',None)
+            d.pop('last_flow',None)
         d['scope'] = scope
         try:
             from agent_write import has_pending as _has_pending
@@ -941,6 +955,18 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
         # 被意图正则判成「基于已有结果」就只剩几个只读工具，等于没调起来。
         if force_agent and route.get('label') != '只读查询':
             route = {'mode': 'agent', 'tools': [], 'slash': True}
+        plan = tools = None
+        if planned:
+            prior = planner.recall(d, history)
+            plan = planner.prepare(user_text,route,page,company_id,prior,atts,pending,history,force_agent)
+            d.pop('last_flow',None)
+            if route['mode']!='direct':
+                tools = pick_tools(plan.names, plan.can_write)
+                if plan.names is not None:
+                    tools = [t for t in tools if t['function']['name'] in plan.names]
+                    if 'analyze_flows' in plan.names:
+                        tools.append(planner.model_tool())
+                    route['tools'] = [t['function']['name'] for t in tools]
         yield {'t': 'route', 'mode': route['mode'],
                'label': (route.get('label') or
                          ('看图并核对账目' if atts else
@@ -960,13 +986,23 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
         import desk_context
         if task:
             task.checkpoint()
-        quick = None if atts or force_agent else desk_context.quick_read(user_text, page, company_id)
-        if quick:
-            name, args, result, answer = quick
-            key = name + '|' + json.dumps(args, sort_keys=True)
-            sess_add_fact(sid, key, TOOL_LABEL[name], digest_of(name, args, result) or answer,
-                          model_result(result, limit=4000))
-            yield {'t': 'evidence', 'card': desk_context.evidence(name, args, result)}
+        local = []
+        if plan and plan.local:
+            answer, local = planner.execute(plan.local, task.checkpoint if task else None)
+            if task:
+                task.checkpoint()
+            planner.remember(d, plan.local, answer)
+        else:
+            quick = None if atts or force_agent else desk_context.quick_read(user_text, page, company_id)
+            if quick:
+                name, args, result, answer = quick
+                local = [(name,args,result)]
+        if local:
+            for name,args,result in local:
+                key = name + '|' + json.dumps(args, sort_keys=True)
+                sess_add_fact(sid, key, TOOL_LABEL[name], digest_of(name, args, result) or answer,
+                              model_result(result, limit=4000))
+                yield {'t': 'evidence', 'card': desk_context.evidence(name, args, result)}
             yield {'t': 'text', 'd': answer}
             yield {'t': 'done', 'ms': int((time.time() - t0) * 1000), 'turns': 0,
                    'usage': {'total_tokens': 0}}
@@ -974,18 +1010,23 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
 
         # 明确查询只下发查询工具，执行时再按本轮清单核对。
         can_write = route['mode'] == 'agent' and not route.get('read_only')
-        tools = pick_tools(None, can_write)
-        allowed = {t['function']['name'] for t in tools}
+        if tools is None:
+            tools = pick_tools(None, can_write)
+        allowed = {t['function']['name']:t['function'].get('parameters') or {} for t in tools}
         has_write = any(t['function']['name'] in WRITE_NAMES for t in tools)
 
         # 历史 + 本轮输入
         messages = [{'role': 'system',
                      'content': build_system(sid, _company_block(company_id),
                                              atts_block(session_atts, atts),
-                                             has_write=has_write)}]
+                                             has_write=has_write, question=user_text if plan else None,
+                                             enabled=allowed if plan else None)}]
+        if plan and plan.prompt:
+            messages[0]['content'] += '\n本轮任务安排（仅使用本轮工具清单）\n'+plan.prompt
         for h in compact_history(history):
             messages.append({'role': h['role'], 'content': h['content']})
         context, card = desk_context.describe(page, company_id, text)
+        audit = review.Review(plan.needs_data,card) if planned else None
         if card:
             yield {'t':'evidence','card':card}
         carry = carry_images(text, atts, session_atts, cfg)
@@ -1011,6 +1052,7 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
         wrote_n = 0
         # 同一次用户请求内，模型下一轮重发同一笔写入时复用第一次的结果。
         write_cache = {}
+        failed_reads = set()
 
         for turn in range(rounds):
             if task: task.checkpoint()
@@ -1042,6 +1084,21 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
                             pass
             if not calls:
                 reply = turn_text.strip()
+                if audit and audit.verified and audit.queries==1 and not (wrote or emitted_proposal or had_issue):
+                    reply = audit.verified
+                elif audit:
+                    reason = audit.check_answer(reply)
+                    if reason:
+                        if not audit.corrected and not wrote and not emitted_proposal and turn+1 < rounds:
+                            # 只读任务至多一次回到查证环节，纠错不能升级为写操作。
+                            audit.corrected = True
+                            yield {'t':'phase','name':'核对查询结果'}
+                            messages.extend([{'role':'assistant','content':reply or '待核实'},
+                                             {'role':'user','content':'系统校验提醒（没有新授权）：'+reason}])
+                            reply = ''
+                            continue
+                        reply = ('数字与查询依据不一致，暂不报数。请展开依据核对。'
+                                 if audit.checked else '本轮没有取得可靠的账本数据，请核对查询范围。')
                 yield {'t': 'phase', 'name': ''}
                 break
             ordered = [calls[k] for k in sorted(calls)]
@@ -1052,6 +1109,7 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
                 'tool_calls': [{'id': c['id'], 'type': 'function',
                                 'function': {'name': c['name'], 'arguments': c['args'] or '{}'}}
                                for i, c in enumerate(ordered)]})
+            repeated_failure = False
             for i, c in enumerate(ordered):
                 name = c['name']
                 invalid = ''
@@ -1062,15 +1120,21 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
                         raise ValueError('参数必须是 JSON 对象')
                     if name not in allowed:
                         raise ValueError('本轮未开放此工具，请按用户要求使用本轮允许的工具')
-                    cargs = desk_context.bind_scope(name, parsed, page, company_id, user_text)
-                    cargs = desk_context.query_defaults(name, cargs, page, user_text)
+                    if planned:
+                        parsed = {k:v for k,v in parsed.items() if not k.startswith('__')}
+                        review.check_args(name,parsed,allowed[name])
+                    binding = 'query_entries' if name=='analyze_flows' else name
+                    cargs = desk_context.bind_scope(binding, parsed, page, company_id, user_text)
+                    cargs = desk_context.query_defaults(binding, cargs, page, user_text)
+                    if planned:
+                        cargs = planner.constrain_period(binding, cargs, user_text)
                 except (ValueError, TypeError) as exc:
                     invalid = f'未执行 {name}，请更正参数后重试：{exc}'
                 cid = c['id']
                 yield {'t': 'tool', 'state': 'start', 'id': cid, 'name': name,
                        'label': TOOL_LABEL.get(name, name)}
-                ck = name + '|' + json.dumps(cargs, sort_keys=True,
-                                             ensure_ascii=False)
+                ck = (review.operation_key(name,cargs) if planned else
+                      name + '|' + json.dumps(cargs, sort_keys=True,ensure_ascii=False))
                 cached = not invalid and (ck in write_cache or ck in turn_cache)
                 if invalid:
                     result, links, ms, ui = {'error': invalid}, [], 0, None
@@ -1081,17 +1145,60 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
                         ui = None
                 else:
                     if task: task.checkpoint()
-                    result, links, ms = run_tool(name, cargs, sid, user_text)
-                    ui = result.pop('__ui', None) if isinstance(result, dict) else None
+                    if name=='analyze_flows' and planned:
+                        started = time.monotonic()
+                        links,ui = [],None
+                        try:
+                            flow = planner.model_plan(cargs)
+                            verified, sources = planner.execute(flow, task.checkpoint if task else None)
+                            if task:
+                                task.checkpoint()
+                            for tool,args,data in sources:
+                                audit.observe(tool,data)
+                                yield {'t':'evidence','card':desk_context.evidence(tool,args,data)}
+                            result = {'answer':verified,'note':'已按相同口径核对两期及排名，直接引用结果。'}
+                            audit.flow_plan = flow
+                            audit.verified = verified
+                        except (ValueError,TypeError) as exc:
+                            result = {'error':str(exc)}
+                        ms = int((time.monotonic()-started)*1000)
+                    else:
+                        result, links, ms = run_tool(name, cargs, sid, user_text)
+                        ui = result.pop('__ui', None) if isinstance(result, dict) else None
+                        if planned and name=='query_entries' and not result.get('error'):
+                            try:
+                                review.check_flow(cargs,result)
+                            except review.InconsistentResult as exc:
+                                result,links = {'error':str(exc)},[]
                     if name in WRITE_NAMES:
                         if isinstance(result, dict) and not result.get('error'):
                             turn_cache.clear()
-                            if (result.get('pid') or result.get('wid') or result.get('auto')
+                            if (planned or result.get('pid') or result.get('wid') or result.get('auto')
                                     or (ui and ui.get('events'))):
                                 write_cache[ck] = (result, links, ms, ui)
                     else:
                         turn_cache[ck] = (result, links, ms, ui)
                 ok = not (isinstance(result, dict) and result.get('error'))
+                if audit and not cached:
+                    if ok:
+                        audit.observe(name,result)
+                        if name in review.FLOW_TOOLS:
+                            audit.queries += 1
+                        if name=='query_entries' and cargs.get('date_from') and cargs.get('date_to'):
+                            try:
+                                audit.flow_plan = planner.model_plan({k:v for k,v in cargs.items() if k in planner.FILTERS})
+                            except (ValueError,TypeError):
+                                pass  # 旧工具接受的别名不作为追问条件
+                        if name in WRITE_NAMES and result.get('no_change'):
+                            audit.no_change = result.get('message') or '已是目标状态，无需修改。'
+                    else:
+                        audit.last_error = str(result['error'])
+                        if name in WRITE_NAMES:
+                            audit.write_errors.append(audit.last_error)
+                        elif plan.needs_data:
+                            failure = (ck,invalid,c['args'] if invalid else '')
+                            repeated_failure |= failure in failed_reads
+                            failed_reads.add(failure)
                 summary = digest_of(name, cargs, result) or (
                     '出错了：' + str(result.get('error'))[:120] if not ok else '完成')
                 yield {'t': 'tool', 'state': 'end', 'id': cid, 'name': name,
@@ -1150,6 +1257,9 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
                         sess_mark_dirty(sid)
                 messages.append({'role': 'tool', 'tool_call_id': cid,
                                  'content': model_result(result)})
+            if repeated_failure and len(ordered)==1 and not audit.checked:
+                reply = '未取得可靠结果。'+audit.last_error[:140]
+                break
         else:
             had_issue = True
             reply = ('本轮未全部完成，请先核对已写入的记录。' if wrote else
@@ -1175,6 +1285,10 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
         if not wrote and not emitted_proposal and not write_ok and route.get('write') and simple and re.search(
                 r'已(?:经)?(?:生成|起草|改好|修改|调整|更新|写入|入账|记好|记账|记录|添加|新增)', reply):
             reply = '本轮未写入。' + (write_error or '请核对账户、日期和金额。')
+        if audit:
+            reply = audit.finish(reply,wrote,emitted_proposal,receipt_count)
+            if audit.flow_plan and audit.queries==1 and not had_issue and not wrote and not emitted_proposal:
+                planner.remember(d,audit.flow_plan,reply)
         yield {'t': 'text', 'd': reply}
         if wrote:
             # 直写（auto 权限）时前端没有草稿卡可点，靠这个事件重画账页

@@ -141,12 +141,27 @@ def remember(cat, key, value, supersedes=None):
 
 
 # ---------------------------------------------------------------- 注入
-def block():
+def block(question=None):
     """拼进系统提示的「记住的习惯」段落；没有习惯时返回空串。"""
     items = _load()
     if not items:
         return ''
-    items = sorted(items, key=lambda x: x.get('updated_at') or '')[-MAX_IN_BLOCK:]
+    items = sorted(items, key=lambda x: x.get('updated_at') or '')
+    if question:
+        # 格式、记账规则优先，常用词条按本轮内容召回，防止无关客户挤占上下文。
+        def relevance(item):
+            key = str(item.get('key') or '')
+            if key and key in question:
+                return 3
+            if item.get('cat') in ('format', 'rule'):
+                return 2
+            tokens = re.findall(r'[A-Za-z0-9]{2,}|[\u4e00-\u9fff]{2,}',key)
+            return int(any(t[i:i+2] in question for t in tokens for i in range(len(t)-1)))
+        items = sorted((x for x in items if relevance(x)), key=relevance)[-MAX_IN_BLOCK:]
+    else:
+        items = items[-MAX_IN_BLOCK:]
+    if not items:
+        return ''
     by_cat = {}
     for x in items:
         by_cat.setdefault(x.get('cat') or 'common', []).append(x)
@@ -159,8 +174,7 @@ def block():
         lines.append(f'**{name}**')
         for x in xs:
             lines.append(f"- {x['key']}：{x['value']}")
-    lines.append('本轮用户明确说的与上面冲突时，**以本轮为准**，并用 remember_habit '
-                 '按同一个 key 覆盖旧条（或 supersedes 点掉旧条），不要两条并存。')
+    lines.append('与本轮指令冲突时以本轮为准。仅在明确要求长期变更时更新偏好。偏好不代表写入授权。')
     return '\n'.join(lines)
 
 
