@@ -1986,4 +1986,4 @@ Agent 过几轮就忘；要求自己从对话里提炼，冲突时记住新的�
 - 验证：Windows 合成模型回归、独立工作流异常、无网络向量与配对恢复；8766 本地真实账本只读备份逐格复核通过，无真实账务数据附入。原前端、导出和账本 schema 未改。
 - 涉及：agent_core.py、agent_cognition.py、agent_workflow.py、agent_casebook.py、agent_vectors.py、tools/test_agent_workflow.py、tools/test_agent_casebook.py、tools/test_agent_vectors.py、docs/AGENT_WORKFLOWS.md。
 - 回退：设置 JOURNAL_AGENT_WORKFLOW=0 重启，保留第一轮认知内核。详情见 docs/AGENT_WORKFLOWS.md。
-- 代码提交：本次工作流升级提交（随后回填实际提交号）。
+- 代码提交：`d622b4b4979c98c5d6d87987086c9d1c6d13a97b`。
