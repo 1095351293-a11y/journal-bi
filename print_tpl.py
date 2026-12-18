@@ -205,6 +205,8 @@ def normalize(tpl, idx=0):
         vals = r.get('values') if isinstance(r.get('values'), dict) else {}
         recs.append({'name': str(r.get('name') or ('记录 %d' % (j + 1))),
                      'values': {str(k): ('' if v is None else v) for k, v in vals.items()}})
+        if isinstance(r.get('rid'), str) and r['rid']:
+            recs[-1]['rid'] = r['rid']
     t['records'] = recs
     a = t.get('active')
     t['active'] = a if isinstance(a, int) and 0 <= a < len(recs) else 0

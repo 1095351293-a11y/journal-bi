@@ -928,6 +928,7 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
     # 仅此开关回退到原有路由、工具池、生成循环，继续使用同一权限/审核层。
     planned = os.environ.get('JOURNAL_AGENT_LEGACY') != '1'
     receipts = []
+    created_tickets = []
     settlements = []
     wrote = False
     try:
@@ -1227,6 +1228,8 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
                         yield {'t': 'proposal', **event}
                 if name == 'undo_write' and ok and not cached:
                     yield {'t': 'undone', 'wid': result['wid']}
+                if name=='create_print_record' and ok and not cached and links:
+                    created_tickets.extend(links)
                 bucket = pushed_links if name == 'show_links' else auto_links
                 for l in links:
                     if not isinstance(l, dict):
@@ -1269,7 +1272,10 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
         detailed = re.search(r'详细|解释|原因|分析|列出|明细|逐笔|为什么|对比|汇总|多少|余额|'
                              r'统计|报表|导出|打印|顺便|另外|并且|然后|再查|还是|是否|怎么|核对|对账', user_text)
         simple = not detailed and not re.search(r'[？?]|未能|失败|无法|尚未|还需|注意|重复|异常|未处理', reply)
-        if receipt_count and failed:
+        if (created_tickets and wrote_n == len(created_tickets) and not had_issue and not emitted_proposal
+                and (not reply or re.fullmatch(r'(?:已记账[。！!\s]*)+', reply))):
+            reply = f'已创建 {len(created_tickets)} 张票据。'
+        elif receipt_count and failed:
             reply = f'已写入 {receipt_count} 笔，{failed} 笔失败。' + (reply if had_issue else '')
         elif receipt_count and simple and not had_issue and not emitted_proposal and len(actions) == 1 and wrote_n == receipt_count and not atts:
             verb = {'create': '已记账', 'update': '已修改', 'merge': '已合并', 'import': '已导入'}
@@ -1292,9 +1298,13 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
         yield {'t': 'text', 'd': reply}
         if wrote:
             # 直写（auto 权限）时前端没有草稿卡可点，靠这个事件重画账页
-            yield {'t': 'refresh', 'scope': 'all'}
+            yield {'t': 'refresh', 'scope': 'all',
+                   **({'print_record': created_tickets[-1]} if created_tickets else {})}
         inline = bool(re.search(r'\]\(#[A-Za-z]+:', reply))
         shown = [] if inline else (pushed_links or auto_links)
+        if created_tickets:
+            # 即使正文另有链接，也保留实际创建的票据，避免模型给出的旧序号覆盖它。
+            shown = created_tickets + [l for l in shown if not l['target'].startswith(('print:', '#print/', 'print/'))]
         if shown:
             yield {'t': 'links', 'links': shown[:LINK_TOTAL], 'pushed': bool(pushed_links)}
         yield {'t': 'done', 'model': cfg.get('model'),
@@ -1302,7 +1312,8 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
                'usage': usage}
     except Exception as exc:
         if wrote:
-            yield {'t': 'refresh', 'scope': 'all'}
+            yield {'t': 'refresh', 'scope': 'all',
+                   **({'print_record': created_tickets[-1]} if created_tickets else {})}
         msg = str(exc)
         if receipts:
             msg += '\n' + ('，'.join(receipts)) + '，请勿重复提交。'

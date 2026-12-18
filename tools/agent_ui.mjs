@@ -97,6 +97,54 @@ try {
   await p.waitForFunction(()=>!S.agent.busy);
   assert.ok(await p.$eval('.ag-quoted',n=>n.innerText.includes('1,010.00')));
   assert.ok(await p.$eval('#agQuote',n=>n.hidden));
+  // 模拟 Agent 直接创建和审核后创建。检查编辑器内实际选中的模板、记录及字段。
+  const ticket=async(index,payee)=>{
+    await p.waitForFunction((i,name)=>{
+      const s=Ticket.win()?.__JB_READ__?.();
+      return JBP.ready&&s?.tplId==='zz_target'&&s.recIdx===i&&s.fields[0].value===name&&
+        JBP.state?.recName===s.recName&&JBP.state?.tplId===s.tplId&&JBP.state?.recIdx===i;
+    },{timeout:14000},index,payee);
+    assert.ok(await p.evaluate(i=>{
+      const doc=Ticket.win().document;
+      return getComputedStyle($('#jbpFrame')).visibility==='visible'&&doc.querySelector('#tplSel').selectedOptions[0].textContent.includes('定位汇款单')&&
+        +doc.querySelector('#recSel').value===i&&$('#jbpTpl').value==='zz_target'&&
+        !JBP.unsaved&&JBP.tab==='print'&&!JBP.src;
+    },index));
+  };
+  await p.evaluate(()=>{JBP.tab='book';agentSetSize('narrow');agentOpen();return jpost('/api/agent/mode',{mode:'full'})});
+  await send('在票据打印的定位汇款单模板增加一条记录，收款人甲公司');
+  await p.waitForSelector('#jbpFrame',{timeout:12000});
+  await ticket(1,'甲公司');
+  const first=await p.evaluate(()=>S.agent.msgs.at(-1).links[0].target);
+  await p.evaluate(()=>jpost('/api/agent/mode',{mode:'ask'}));
+  await send('在票据打印的定位汇款单模板增加一条记录，收款人乙公司');
+  await p.waitForSelector('.ag-prop.open .ag-ack');
+  await ticket(1,'甲公司');
+  await p.click('.ag-prop.open .ag-ack');
+  await p.click('.ag-prop.open [data-action="prop-confirm"]');
+  await ticket(2,'乙公司');
+  await p.waitForSelector('.agent-link[data-target^="print:zz_target:2"]');
+  await p.click('.agent-link[data-target="'+first+'"]');
+  await ticket(1,'甲公司');
+  await p.reload();
+  await ticket(1,'甲公司');
+  // 打开后能直接编辑并保存原记录，重开仍指向同一个编号。
+  const saved=p.waitForResponse(r=>r.url().endsWith('/api/print/sync')&&r.ok());
+  await p.evaluate(()=>{
+    Ticket.win().TPLAgent.exec([{op:'setValues',values:{'收款人':'修改后甲公司'}}]);
+    Ticket.win().__JB__.save();
+  });
+  await saved;
+  await p.evaluate(()=>agentOpenLink('#print/zz_target/0'));
+  await ticket(0,'旧收款人');
+  await p.evaluate(()=>jdel('/api/print/templates/zz_target/records/0'));
+  await p.evaluate(x=>agentOpenLink(x),first);
+  await ticket(0,'修改后甲公司');
+  await p.evaluate(()=>jdel('/api/print/templates/zz_target/records/0'));
+  await p.evaluate(x=>agentOpenLink(x),first);
+  await p.waitForFunction(()=>$('#jbpMsg')?.innerText.includes('不存在'));
+  assert.equal(await p.evaluate(()=>JBP.state),null);
+  assert.equal(await p.evaluate(async()=>(await api('/api/print/templates/zz_target')).records.length),1);
   assert.deepEqual(errors,[]);
   console.log('UI regression passed');
 }catch(e){

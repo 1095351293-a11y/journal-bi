@@ -1262,7 +1262,9 @@
       t.records = [{name:'记录 1', values: defMap(t.fields)}];
     }
     t.records = t.records.map(function(r, j){
-      return {name:(r && r.name) ? r.name : ('记录 ' + (j + 1)), values:(r && r.values) ? r.values : {}};
+      var rec = {name:(r && r.name) ? r.name : ('记录 ' + (j + 1)), values:(r && r.values) ? r.values : {}};
+      if(r && r.rid) rec.rid = r.rid;
+      return rec;
     });
     if(typeof t.active !== 'number' || t.active < 0 || t.active >= t.records.length) t.active = 0;
     t.settings = t.settings || {};
@@ -1857,7 +1859,7 @@
     var t = templates[activeTpl] || {};
     return {
       tplId: t.id, tplName: t.name,
-      recIdx: active, recName: (records[active] || {}).name || '',
+      recIdx: active, recId: (records[active] || {}).rid || '', recName: (records[active] || {}).name || '',
       settings: t.settings || {},
       fields: (t.fields || []).map(function(f){
         return {
@@ -3944,10 +3946,10 @@
         saveState();
         templates.forEach(function(t){ try{ localStorage.removeItem(tplKey(t.id)); }catch(e){} });
         templates = arr.map(function(t){ return normalizeTemplate(t, 0); });
-        activeTpl = 0;
+        activeTpl = Number.isInteger(p.openIndex) && templates[p.openIndex] ? p.openIndex : 0;
         templates.forEach(function(t){ t.id = t.id || genId(); writeTemplate(t); });
         writeIndex();
-        applyTemplate(templates[0]);
+        applyTemplate(templates[activeTpl]);
         buildFieldList(); syncInputs(); updateAutoInputs(); renderRecordUI(); renderTemplateUI(); render();
         return {count: templates.length};
       },
@@ -4047,6 +4049,6 @@
   })();
 })();
 </script>
-<script src="jb-bridge.js?v=3.0.0"></script>
+<script src="jb-bridge.js?v=3.9.2"></script>
 </body>
 </html>

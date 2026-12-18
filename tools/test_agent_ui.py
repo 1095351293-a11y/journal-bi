@@ -14,16 +14,24 @@ sys.path.insert(0, str(root))
 from test_agent_quality import seed
 with tempfile.TemporaryDirectory() as d:
     os.environ.update(JOURNAL_DATA_DIR=d,NO_BROWSER='1')
-    import app, agent_core as core, agent_perm
+    import app, agent_core as core, agent_perm, print_tpl
     assert Path(app.DB_PATH).parent == Path(d)
     app.init_db()
     with app.app.app_context():
         seed(app.get_db())
+    assert Path(print_tpl.TPL_DIR).resolve().is_relative_to(Path(d).resolve())
+    print_tpl.save(dict(id='zz_target',name='定位汇款单',fields=[dict(id='payee',name='收款人')],
+                        records=[dict(name='已有记录',values={'payee':'旧收款人'})]))
     agent_perm.set_mode('full')
     def fake(cfg, messages, tools):
         yield 'think','不该出现'
         if messages[-1]['role']=='tool':
             yield 'text','已记账。'*96
+        elif '定位汇款单' in str(messages[-1]['content']):
+            assert any(t['function']['name']=='create_print_record' for t in tools)
+            payee='乙公司' if '乙公司' in str(messages[-1]['content']) else '甲公司'
+            args=dict(template='定位汇款单',name='同名记录',values={'收款人':payee})
+            yield 'tool',dict(id='print1',function=dict(name='create_print_record',arguments=json.dumps(args)))
         elif '长文测试' in str(messages[-1]['content']):
             yield 'text','结论在前面。'+'详细内容。'*80
         elif '概况' in str(messages[-1]['content']):

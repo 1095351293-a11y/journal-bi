@@ -192,23 +192,33 @@
             });
           }catch(e){}
         }
-        return importAll(list);
+        return importAll(list, new URLSearchParams(location.search));
       });
     });
   }
 
-  function importAll(list){
+  function importAll(list, params){
     var clean = ensureMaps(list.map(unpack));
+    // 在第一次渲染前选中服务端已保存的记录，不经过 jb-fill（会生成草稿）。
+    var openIndex = 0;
+    if(params && params.has('tpl')){
+      openIndex = clean.findIndex(function(t){ return t.id === params.get('tpl'); });
+      if(openIndex < 0) throw new Error('指定模板不存在');
+      var t = clean[openIndex], rid = params.get('rid');
+      var index = rid ? t.records.findIndex(function(r){ return r.rid === rid; }) : Number(params.get('rec'));
+      if(!Number.isInteger(index) || !t.records[index]) throw new Error('指定票据不存在');
+      t.active = index;
+    }
     /* 载入直接替换全部模板，之前在途的脏数据（种子模板、旧本地模板）一律作废 */
     pending = {};
     clearTimeout(timer);
     /* 编辑器的 import 只认 {json:字符串} 或 {data:{templates:[...]}}，
        传 {templates:[...]} 它会抛「需要 {json} 字符串…」，一套模板都进不去，
        于是后面 switch 到服务端 id 必然报「模板不存在」——票面永远空白。 */
-    var r = window.TPLAgent.exec([{ op:'import', json: JSON.stringify(clean) }]);
+    var r = window.TPLAgent.exec([{ op:'import', openIndex:openIndex, json: JSON.stringify(clean) }]);
     var one = r && r[0] || {};
     if(!one.ok){
-      r = window.TPLAgent.exec([{ op:'import', data:{ templates: clean } }]);
+      r = window.TPLAgent.exec([{ op:'import', openIndex:openIndex, data:{ templates: clean } }]);
       one = r && r[0] || {};
     }
     if(!one.ok){
@@ -220,7 +230,7 @@
     mute = true;
     booting = false;
     setTimeout(function(){ mute = false; }, 900);
-    /* 导入后 activeTpl 被置 0，主动回报一次，外层才知道现在票面是哪套 */
+    /* 导入完成后再回报最终选中的模板和记录。 */
     ready = true;
     toParent({ type:'jb-ready', count: clean.length, ids: clean.map(function(t){ return t.id; }) });
     state();
@@ -435,6 +445,10 @@
     toParent({ type:'jb-ready', count: 0, builtin: true });
     state();
   }).catch(function(e){
+    if(new URLSearchParams(location.search).has('tpl')){
+      toParent({ type:'jb-open-error', message:String(e && e.message || e) });
+      return;
+    }
     /* 取模板失败也别卡死：内置模板能填能打印，只是没同步到服务端 */
     ready = true;
     booting = false;

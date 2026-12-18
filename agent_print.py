@@ -196,6 +196,8 @@ def t_get_print_record(args):
 # ---------------------------------------------------------------- 写
 def t_create_print_record(args):
     """新建一张票据并填值。from_entry_id 时自动从流水带出能对上的字段。"""
+    if not str(args.get('template') or '').strip():
+        return {'error': '新建票据需要指定模板，请先核对模板名称或编号。'}
     t = _find_tpl(args.get('template'))
     if not t:
         return {'error': '找不到模板：%s' % args.get('template'),
@@ -217,13 +219,14 @@ def t_create_print_record(args):
         src = t.get('fields') or []
         payee_id = next((f['id'] for f in src if _hit(f['name'], FIELD_RULES[1][1])), None)
         name = (vals.get(payee_id) or ('票据 %d' % (len(t['records']) + 1)))
-    rec = {'name': str(name), 'values': vals}
+    # 序号在删除前面的记录后会变化，生成的票据另有固定编号。
+    rec = {'rid': PT._gen_id('r'), 'name': str(name), 'values': vals}
     t['records'].append(rec)
     t['active'] = len(t['records']) - 1
     with PT._lock:
         PT.save(t)
     out = {'ok': True, 'template': t['name'], 'index': t['active'], 'name': rec['name'],
-           'link': '#print/%s/%d' % (t['id'], t['active']),
+           'link': '#print/%s/%d/%s' % (t['id'], t['active'], rec['rid']),
            'values': PT.compute_values(t, t['active'])}
     if filled:
         out['auto_filled'] = filled
@@ -364,7 +367,7 @@ TOOLS = [
         'description': '新建一张票据并填内容。两种用法：'
                        '(1) from_entry_id 传日记账流水 id，自动把日期、收款人、金额、摘要带进去；'
                        '(2) values 传 {字段名: 值}。'
-                       '金额大写/小写这类自动字段不用给，系统会算。'
+                       '金额大写/小写这类自动字段不用给，系统会算。成功后界面会直接打开新记录，不要另拼跳转链接。'
                        '用户说「照这笔支出开一张汇款单」「给这几个人开支票」时用。',
         'parameters': {'type': 'object', 'properties': {
             'template': {'type': 'string', 'description': '模板 id 或名称（如「中银汇款单」）'},
@@ -518,6 +521,10 @@ def _guard(name, fn):
             r = fn(args)
         except Exception as exc:
             return {'error': '%s: %s' % (type(exc).__name__, exc)}, []
+        if name == 'create_print_record' and r.get('ok'):
+            # 由实际创建结果生成入口。模型不必重新拼模板和记录号。
+            return r, [{'target': r['link'][1:].replace('/', ':'),
+                        'label': f"打开 {r['template']} · {r['name']}"}]
         return r if isinstance(r, tuple) else (r, [])
     return run
 

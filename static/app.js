@@ -352,7 +352,7 @@ async function boot(){
   const last = (()=>{ try{ return localStorage.getItem(VIEW_KEY) || ''; }catch(e){ return ''; } })();
   const init = TITLES[hashKey] ? hashKey : (TITLES[last] ? last : 'dashboard');
   const restoredTab=Desk.restoreTabs(init);
-  await switchView(init);
+  await switchView(init, {nohash: !!jbpTarget(location.hash)});
   Desk.restoreScroll(restoredTab);
   await loadReminders();
   // 待办提醒只在本次会话第一次打开时自动弹一次；之后按 F5 / 自动刷新都不再弹，
@@ -3998,6 +3998,9 @@ function mdInline(t){
   return String(t)
     .replace(/`([^`]+)`/g, '<code>$1</code>')
     .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+    // 兼容工具返回的 #print/模板/序号 与历史 print:模板:序号。
+    .replace(/\[([^\]]+)\]\(#(print\/[^)\s]+)\)/g,
+             '<span class="ag-il" data-action="agent-link" data-target="$2" title="打开票据">$1</span>')
     // 行内记录链接：模型写成 [文字](#entry:2091:4)，文字本身可点，不另起按钮
     .replace(/\[([^\]]+)\]\(#([A-Za-z]+:[^)\s]+)\)/g,
              '<span class="ag-il" data-action="agent-link" data-target="$2" ' +
@@ -4085,7 +4088,7 @@ function agentLinkHTML(l){
   const t = String(l.target || '');
   const icon = t.startsWith('entry:') ? '📄' : t.startsWith('url:') ? '🌐'
              : t.startsWith('dashboard:') ? '📊' : t.startsWith('deposits:') ? '💰'
-             : t.startsWith('print:') ? '🖨️'
+             : jbpTarget(t) ? '🖨️'
              : t.startsWith('cash:') ? '💵' : '📖';
   return `<button class="agent-link" data-action="agent-link" data-target="${esc(t)}"
     title="点击打开：${esc(t)}">${icon} ${esc(l.label)}</button>`;
@@ -4107,6 +4110,7 @@ function agentLinksHTML(m){
 }
 /* Agent 回答里的链接：一律在弹窗里预览，不关 Agent 面板、不动你正在看的页面 */
 async function agentOpenLink(target){
+  if(jbpTarget(target)) return jbpOpenRecord(target);
   const parts = String(target || '').split(':');
   const type = parts[0];
   if(type === 'url'){
@@ -4126,12 +4130,7 @@ async function agentOpenLink(target){
     if(aid) return agentPeekAccount(aid);
   }
   if(type === 'print'){
-    // #print/<模板id>/<票据序号>：Agent 把票据开好后给这个链接，点开就是待打印状态
-    const tid = parts[1] || '';
-    const idx = isNaN(+parts[2]) ? 0 : +parts[2];
-    PRINT.loaded = false;
-    try{ history.replaceState(null, '', '#print/' + tid + '/' + idx); }catch(e){}
-    switchView('print', {nohash:true});
+    jfFlash('票据链接缺少模板或记录序号',true);
     return;
   }
   if(type === 'dashboard' || type === 'deposits' || type === 'cash'){
@@ -4431,7 +4430,7 @@ function agentMsgHTML(m, idx){
   }
   if(ps.length && ps.every(p=>p.receipt) && /^已(?:记账|修改|写入|合并|导入) \d+ 笔。?$/.test(text))body='';
   const links = agentLinksHTML(m);
-  const showLinks = m.pushed || (m.links||[]).some(x=>/^url:|^print:/.test(x.target));
+  const showLinks = m.pushed || (m.links||[]).some(x=>/^url:/.test(x.target)||jbpTarget(x.target));
   const proof = Assist.cards(m,idx) + (showLinks?'':links) + agStepsHTML(m);
   const label = m.evidence?.length?'查看依据':'执行记录';
   const meta = [m.turns && m.model, m.ms && (m.ms/1000).toFixed(1)+' 秒'].filter(Boolean).join(' · ');
@@ -4919,6 +4918,12 @@ function agScheduleRefresh(){
     agRefreshJournal();
   }, 500);
 }
+function agOpenCreatedTicket(m,link){
+  if(!jbpTarget(link.target))return;
+  clearTimeout(agRefreshTimer);
+  m.links=[link,...(m.links||[]).filter(l=>l.target!==link.target)];
+  jbpOpenRecord(link.target).catch(()=>jfFlash('票据已创建，请从回答中的链接重新打开',true));
+}
 function agentOnEvent(m, ev){
   switch(ev.t){
     case 'start': m.model = ev.model; m.vision = !!ev.vision; break;
@@ -4969,7 +4974,10 @@ function agentOnEvent(m, ev){
     case 'usage': m.usage = ev.usage || null; break;
     case 'refresh':
       m.wrote = true;
-      agScheduleRefresh();
+      if(ev.print_record){
+        // 先读完本轮流，再启动编辑器，避免加载请求与尚未结束的响应争用连接。
+        m.createdTicket=ev.print_record;
+      }else agScheduleRefresh();
       break;
     case 'done':
       m.ms = ev.ms; m.turns = ev.turns; m.model = ev.model || m.model; break;
@@ -5015,7 +5023,7 @@ async function agPropConfirm(mi, pi){
                           {edits: agPropEdits(p), ack: !!p.ack});
     p.status = r.done ? 'done' : 'failed';
     p.result = {done: r.done, failed: r.failed, fails: r.fails, wid: r.wid,
-                message: r.message};
+                message: r.message, print_record:r.print_record};
     if(r.receipt)Object.assign(p,r.receipt);
     if(m.content==='请核对下方草稿后确认。' && !m.proposals.some(x=>x.status==='pending')){
       m.content=r.message;
@@ -5025,8 +5033,9 @@ async function agPropConfirm(mi, pi){
     alert('写入失败：' + err.message);
   }
   p.busy = false;
+  if(p.status==='done' && p.result.print_record)agOpenCreatedTicket(m,p.result.print_record);
   agentSaveMsgs(); agentPaint();
-  if(p.status==='done')await agRefreshJournal();
+  if(p.status==='done' && !p.result.print_record)await agRefreshJournal();
 }
 async function agPropCancel(mi, pi){
   const p = agProp(mi, pi);
@@ -5200,6 +5209,7 @@ async function agentSend(text){
   S.agent.abort = null;
   Assist.end(job,live);
   agentSetBusy(false);
+  if(live.createdTicket && S.agent.msgs.includes(live))agOpenCreatedTicket(live,live.createdTicket);
   agentSaveMsgs(); agentPaint(); agentPaintSessions();
 }
 /* ---- 附件上传 ---- */
@@ -6854,7 +6864,7 @@ function pPaintSide(){
    两边用 postMessage 说话（协议见 editor.html 里的 jb-bridge.js）。
    ============================================================ */
 const JBP = {
-  ready:false, state:null, entries:[], q:'', accId:'',
+  ready:false, state:null, target:null, entries:[], q:'', accId:'',
   tpls:[], tplId:'',   /* 模板清单与「当前票面正在用哪套」（自动挑的也会写进来，只用于显示） */
   tplPin:(()=>{ try{ return localStorage.getItem('jbPrintTplPin') || ''; }catch(_){ return ''; } })(),
                         /* 人在「② 选模板」下拉里明确指定的模板；空 = 每笔流水各自自动挑。
@@ -6929,6 +6939,34 @@ function jbpAmt(v){
   const n = parseFloat(s);
   return isNaN(n) ? 0 : Math.round(n * 100) / 100;
 }
+function jbpTarget(value){
+  const m=String(value||'').match(/^#?print[:/]([\w.-]+)[:/](\d+)(?:[:/]([\w-]+))?$/);
+  if(!m||!Number.isSafeInteger(+m[2]))return null;
+  return {tpl:m[1],rec:+m[2],rid:m[3]||''};
+}
+async function jbpOpenRecord(value){
+  const target=jbpTarget(value);
+  if(!target)return;
+  const host=Assist.parent();
+  if(host){host.focus();return host.jbpOpenRecord(value)}
+  if(S.view==='print' && JBP.unsaved){
+    Ticket.snapshot();
+    if(!confirm('当前票据尚未保存。切换到指定记录？可从「恢复草稿」找回当前票据。'))return;
+  }
+  if(document.body.classList.contains('soloAgent')){
+    document.body.classList.remove('soloAgent');
+    history.replaceState(null,'',location.pathname);
+  }
+  if(document.body.classList.contains('agent-open')&&(agentIsNarrow()||agentSizeMode==='full'))agentClose();
+  const hash='#print/'+target.tpl+'/'+target.rec+(target.rid?'/'+target.rid:'');
+  history.replaceState(null,'',hash);
+  await switchView('print',{nohash:true});
+}
+function jbpEditorUrl(reload=false){
+  const params=new URLSearchParams({v:'3.9.2',...JBP.target});
+  if(reload)params.set('t',Date.now());
+  return '/print/editor.html?'+params;
+}
 function jbpSend(msg){
   const f = $('#jbpFrame');
   if(f && f.contentWindow) f.contentWindow.postMessage(msg, '*');
@@ -6975,7 +7013,8 @@ function jbpReloadFrame(){
   JBP.state = null;
   jbpDot(false);
   const c = $('#jbpConn'); if(c) c.textContent = '重载中…';
-  f.src = '/print/editor.html?t=' + Date.now();
+  if(JBP.target)f.style.visibility='hidden';
+  f.src = jbpEditorUrl(true);
   jbpWatchdog();
 }
 /* 看门狗：8 秒还没握手，就把「没连上」摆到明面上，并给一键重载 */
@@ -6998,7 +7037,16 @@ function jbpBindOnce(){
     const d = e.data;
     if(!d || typeof d.type !== 'string' || !d.type.startsWith('jb-')) return;
     const f = $('#jbpFrame');
-    if(f && e.source !== f.contentWindow) return;   /* 只认自己那一个 iframe */
+    if(!f || e.source !== f.contentWindow) return;   /* 只认自己那一个 iframe */
+    if(JBP.target && (d.type==='jb-open-error'||(d.type==='jb-ready' && d.builtin))){
+      clearTimeout(jbpWatchdog._t);
+      JBP.ready=false; JBP.state=null;
+      const msg=d.message||'指定的票据或模板不存在';
+      $('#jbpConn').textContent='未打开票据';
+      jbpToast(msg,true,true);
+      jbpPaint();
+      return;
+    }
     if(d.type === 'jb-ready'){
       JBP.ready = true;
       clearTimeout(jbpWatchdog._t);
@@ -7012,6 +7060,18 @@ function jbpBindOnce(){
     }
     if(d.type === 'jb-boot') return;
     if(d.type === 'jb-state'){
+      if(JBP.target && !JBP.ready)return;
+      if(JBP.target && !JBP.state){
+        const {tpl,rec,rid}=JBP.target;
+        if(d.state.tplId!==tpl || (rid ? d.state.recId!==rid : d.state.recIdx!==rec)){
+          JBP.ready=false;
+          jbpToast('打开的票据与指定记录不符，请重新加载',true,true);
+          return;
+        }
+        JBP.tpls=d.state.templates;
+        jbpPaintTplSel();
+        f.style.visibility='';
+      }
       JBP.state = d.state;
       if(S.view === 'print') jbpPaint();
       jbpMaybeBlank();
@@ -7072,7 +7132,18 @@ function jbpDot(on){
 
 /* ---------- 页面 ---------- */
 async function renderPrint(){
-  if(!JBP.tpls.length) await jbpLoadTpls();
+  const renderHash=location.hash, target=jbpTarget(renderHash);
+  // 定位票据时以编辑器实际导入的清单为准，无需父窗口先串行请求一遍。
+  if(!target && !JBP.tpls.length) await jbpLoadTpls();
+  if(S.view!=='print'||location.hash!==renderHash)return;
+  if(JBP.target && !target && !JBP.src){ JBP.tplId=JBP.tplPin; JBP.why=''; }
+  JBP.ready=false; JBP.state=null; JBP.target=target;
+  if(target){
+    JBP.aiCtl?.abort();
+    JBP.fillTok=(JBP.fillTok||0)+1;
+    Object.assign(JBP,{tab:'print',tplId:target.tpl,src:null,srcSnap:null,draft:null,
+                       busy:false,blanking:false,why:'打开已保存的票据'});
+  }
   /* 进这个视图会重建 iframe（编辑器整页重载），内存里的未保存草稿随之作废，
      状态跟着归零，别让提示条一直挂着「未保存」 */
   JBP.unsaved = false; JBP.draftName = ''; JBP.savedAt = '';
@@ -7167,7 +7238,7 @@ async function renderPrint(){
     </aside>
 
     <div class="jbp-main">
-      <iframe id="jbpFrame" class="jbp-frame" src="/print/editor.html?v=3.0.0" title="票据打印编辑器"></iframe>
+      <iframe id="jbpFrame" class="jbp-frame" src="${esc(jbpEditorUrl())}" ${target?'style="visibility:hidden"':''} title="票据打印编辑器"></iframe>
     </div>
   </div>`;
 
@@ -7428,7 +7499,7 @@ function jbpBlankTicket(){
   jbpSend({ type: 'jb-fill', tplId: st.tplId || '', newRecord: JBP_BLANK, values: vals });
 }
 function jbpMaybeBlank(){
-  if(JBP.blanked || JBP.src || !JBP.ready || !JBP.state) return;
+  if(JBP.target || JBP.blanked || JBP.src || !JBP.ready || !JBP.state) return;
   if(!(JBP.state.fields || []).length) return;
   JBP.blanked = true;
   jbpBlankTicket();
@@ -7993,7 +8064,7 @@ function jbpPaintWhy(){
   const t = $('#jbpTplWhy');
   if(t){
     const cur = JBP.tpls.find(x => x.id === JBP.tplId);
-    const how = JBP.tplPin ? '你指定的' : '自动挑的';
+    const how = JBP.target && !JBP.src && JBP.tplId===JBP.target.tpl ? '指定票据' : JBP.tplPin ? '你指定的' : '自动挑的';
     t.innerHTML = JBP.why
       ? `当前：<b>${esc(cur ? cur.name : '—')}</b>（${how}）　${esc(JBP.why)}`
       : '还没选流水。点上面一条流水，系统会按币种、票种、票号自动挑模板。';

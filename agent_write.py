@@ -1306,16 +1306,21 @@ def _apply_admin(p):
     a = dict(spec.get('args') or {})
     a.update({'confirm': True, '__approved': True, '__sid': p.get('sid') or ''})
     try:
-        res, _extra = fn(a)
+        res, links = fn(a)
     except Exception as exc:
-        res = {'error': f'{type(exc).__name__}: {exc}'}
+        res, links = {'error': f'{type(exc).__name__}: {exc}'}, []
 
     ok = bool(res.get('ok')) and not res.get('error')
     msg = str(res.get('message') or res.get('error') or '')
     p['status'] = 'done' if ok else 'failed'
+    ticket = links[0] if ok and mod == 'agent_print' and tool == 'create_print_record' and links else None
+    if ticket:
+        msg = f"已在「{res['template']}」创建「{res['name']}」。"
     p['result'] = {'done': 1 if ok else 0,
                    'fails': [] if ok else [msg[:300]],
                    'message': msg}
+    if ticket:
+        p['result']['print_record'] = ticket
     with _lock:
         _save()
     try:
@@ -1328,7 +1333,8 @@ def _apply_admin(p):
         pass
     return {'ok': ok, 'done': 1 if ok else 0, 'failed': 0 if ok else 1,
             'fails': [] if ok else [msg[:300]], 'kind': 'admin',
-            'wid': None, 'items': [], 'message': msg}, (200 if ok else 400)
+            'wid': None, 'items': [], 'message': msg,
+            **({'print_record': ticket} if ticket else {})}, (200 if ok else 400)
 
 
 def _receipt_items(db, ids):
