@@ -24,6 +24,91 @@ def period(m):
     return start.isoformat(), ((start+timedelta(days=32)).replace(day=1)-timedelta(days=1)).isoformat()
 
 
+def _boc_label(value):
+    # HISXLS 中的中文字段后带有方括号包围的英文译名。
+    return re.sub(r'\s+', '', re.split(r'[\[［【]', str(value or ''), 1)[0]).rstrip('：:')
+
+
+def _boc_header(table):
+    required = {'交易类型', '业务类型', '交易日期', '交易货币', '交易金额', '交易后余额'}
+    for pos, row in enumerate(table[:30]):
+        labels = [_boc_label(v) for v in row]
+        if required.issubset(labels) and ('交易流水号' in labels or '起息日期' in labels):
+            if any(labels.count(k) > 1 for k in required):
+                raise ValueError('中银流水的关键列重复，请核对表头')
+            return pos, {name: i for i, name in enumerate(labels) if name}
+
+
+def _read_boc(table, header, account, sign, detect):
+    pos, fields = header
+    summary = {_boc_label(r[0]): r[1] for r in table[:pos] if len(r) >= 2}
+
+    def text(v):
+        if isinstance(v, float) and v.is_integer():
+            return str(int(v))
+        return '' if v is None else str(v).strip()
+
+    # 只有查询账号可标识本方。付款方、收款方可能是对手，也可能已脱敏。
+    number = re.sub(r'[\s-]', '', text(summary.get('查询账号')))
+    if not re.fullmatch(r'[0-9]{8,}', number):
+        number = ''
+    if sign in ('in', 'out'):
+        raise ValueError('中银流水按金额正负号区分收支，请选择「自动识别收支」或「正收负支」')
+
+    rows = []
+    for n, row in enumerate(table[pos+1:], pos+2):
+        if not any(text(v) for v in row):
+            continue
+
+        def get(label):
+            i = fields.get(label, len(row))
+            return text(row[i]) if i < len(row) else ''
+
+        currency = get('交易货币').upper()
+        currency = {'人民币': 'CNY', 'RMB': 'CNY', '港币': 'HKD', '澳门币': 'MOP', '美元': 'USD'}.get(currency, currency)
+        if not rows:
+            if number and detect:
+                account = detect(number, currency)
+            target = re.sub(r'\D', '', account['account_no'] or '')
+            if number and target and number != target:
+                raise ValueError('中银查询账号与所选账户不符，请切换账户')
+        if not currency or currency != account['currency']:
+            raise ValueError(f'中银流水第 {n} 行交易货币缺失或与所选账户币种不符，请核对账户')
+        try:
+            day = _parse_date(get('交易日期'))
+            if not day:
+                raise ValueError('交易日期无法识别')
+            value = cents(get('交易金额'))
+            if not value:
+                raise ValueError('交易金额为零')
+            balance = cents(get('交易后余额')) if get('交易后余额') else None
+        except ValueError as exc:
+            raise ValueError(f'中银流水第 {n} 行 · {exc}') from exc
+        party = get('付款人名称' if value > 0 else '收款人名称')
+        # 附言可能含税号、户名等，不自动拼入摘要。
+        desc = list(dict.fromkeys(filter(None, (get('业务类型'), get('用途') or get('摘要')))))
+        rows.append(dict(id=n, date=day, value=value, balance=balance, party=party,
+                         description=' · '.join(desc) or get('交易类型'),
+                         template='boc', accountVerified=bool(number and target)))
+
+    # 按月筛选前先核对全表，防止缺行、错列的流水生成补录卡片。
+    income = [r['value'] for r in rows if r['value'] > 0]
+    expense = [-r['value'] for r in rows if r['value'] < 0]
+    for key, expected in [('总笔数', len(rows)), ('借方发生总笔数', len(expense)),
+                          ('贷方发生总笔数', len(income)), ('借方发生总额', sum(expense)),
+                          ('贷方发生总额', sum(income))]:
+        raw = text(summary.get(key))
+        if raw and cents(raw) != (expected * 100 if key.endswith('笔数') else expected):
+            raise ValueError(f'中银流水{key}与明细不符，请检查是否遗漏或修改了交易')
+
+    def consistent(seq):
+        return all(a['balance'] is None or b['balance'] is None or
+                   a['balance'] + b['value'] == b['balance'] for a, b in zip(seq, seq[1:]))
+    if not consistent(rows) and not consistent(rows[::-1]):
+        raise ValueError('中银流水逐笔余额与交易金额不衔接，请检查明细和排序')
+    return rows, []
+
+
 def read_bank(path, account, month, sign='auto', detect=None):
     if path.suffix.lower()=='.pdf':
         from desk_pdf import read_pdf
@@ -32,6 +117,9 @@ def read_bank(path, account, month, sign='auto', detect=None):
     table = _read_table(str(path),path.suffix[1:])
     if not table:
         raise ValueError('文件为空')
+    boc = _boc_header(table)
+    if boc:
+        return _read_boc(table, boc, account, sign, detect)
     fields, pos, _ = _guess_header(table)
     header = [str(c or '').strip() for c in table[pos]]
     for k,pat in [('currency','^(交易)?(币种|币别|货币|currency)$'),
@@ -214,6 +302,10 @@ def check_snapshot(db, data, prepared):
         raise ValueError('补录必须属于所选账户和月份')
     if signature(ledger(db,account,month))!=data.get('stamp'):
         raise ValueError('该月账本已变更，请重新对账后确认')
+    from desk_recon import _get
+    saved = _get(db,account,month)
+    if (saved and saved['version']!=data.get('version')) or (not saved and data.get('version')):
+        raise ValueError('银行流水或核对结果已变更，请刷新后再补录')
 
 
 def reconcile(db,account,month,rows,errors):

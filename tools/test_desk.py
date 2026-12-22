@@ -50,6 +50,38 @@ def check_pdf(client, aid):
         assert response.status_code == 400 and msg in response.json['error'], response.data
 
 
+def check_boc(client, aid, other):
+    def upload(number='', count=2, closing='1,011.00', sign='auto', currency='CNY', account=aid, month='2026-01'):
+        # 脱敏、双语、可变表头位置，付款账号不能用来推断本方。
+        statement = f"""
+查询账号[ Inquirer account number ],{number}
+总笔数[ Total number ],{count}
+借方发生总额,2.30
+贷方发生总额,10.00
+交易日期[ Transaction Date ],交易类型,业务类型,交易货币,交易金额[ Trade Amount ],交易后余额,起息日期,付款人名称,收款人名称,用途,交易附言,付款人账号
+20260101,往账,转账支出,{currency},-2.30,"1,001.00",20251231,,乙,运费,不应带入,123456789012
+20260201,来账,结息,{currency},10.00,"{closing}",20260131,甲,本方,,不应带入,
+"""
+        return client.post('/api/desk/bank', data=dict(account=account, month=month,
+                           sign=sign, detect=1, file=(io.BytesIO(statement.encode('utf-8-sig')), 'test.csv')))
+
+    for number in ('', '****9012'):
+        result = upload(number).json
+        assert result['account'] == aid and result['skipped'] == 1 and result['banknet'] == -230
+        row = result['groups'][0]['bank'][0]
+        assert row['template'] == 'boc' and not row['accountVerified'] and row['id'] == 7
+        assert row['party'] == '乙' and row['description'] == '转账支出 · 运费'
+    result = upload('123456789012').json
+    assert result['account'] == other and result['groups'][0]['bank'][0]['accountVerified']
+    row = upload(month='2026-02').json['groups'][0]['bank'][0]
+    assert row['value'] == 1000 and row['party'] == '甲' and row['description'] == '结息'
+    for kwargs, error in [({'count': 3}, '总笔数'), ({'closing': '11'}, '余额'),
+                          ({'currency': 'HKD'}, '币种'), ({'sign': 'out'}, '正收负支'),
+                          ({'account': other, 'number': '123456789011'}, '账号')]:
+        res = upload(**kwargs)
+        assert res.status_code == 400 and error in res.json['error'], res.data
+
+
 def check(tmp):
     os.environ.update(JOURNAL_DATA_DIR=tmp, JOURNAL_PORT='8766', NO_BROWSER='1')
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -81,6 +113,9 @@ def check(tmp):
     assert client.post('/api/desk/bank', data=data).json['counts'] == {'已匹配': 1}
 
     check_pdf(client, aid)
+    boc = post('accounts', company_id=company, name='中银测试', currency='CNY')['id']
+    other = post('accounts', company_id=company, name='另一户', currency='CNY', account_no='123456789012')['id']
+    check_boc(client, boc, other)
 
     def items(values):
         return [dict(id=i, value=v, date='2026-01-01', party='') for i, v in enumerate(values)]

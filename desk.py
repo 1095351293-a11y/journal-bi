@@ -17,6 +17,7 @@ import desk_audit as audit
 import desk_patterns as patterns
 import desk_subjects as subjects
 import desk_learning as learning
+import desk_recon as recon
 from desk_plan import PLAN_COMPANIES
 from desk_bank import cents, ledger, period, read_bank, reconcile
 
@@ -71,6 +72,7 @@ def checks(db,m,cid):
     data=[]
     for a in accounts:
         stats=ledger(db,a,m)
+        progress=recon.overview(db,a,m,stats)
         rows=stats.pop('rows')
         issues=[]
         dup=Counter((x['date'],x['value'],x['party']) for x in rows)
@@ -90,7 +92,7 @@ def checks(db,m,cid):
                 issues.append(dict(id=x['id'],date=x['date'],text=x['description'],why='、'.join(reasons)))
         prev=cents(a['opening'])+cents(db.execute('select coalesce(sum(debit-credit),0) from entries where account_id=? and pending=0 and date<?',(a['id'],start)).fetchone()[0])
         data.append(dict(**stats,id=a['id'],currency=a['currency'],name=a['name'],cid=a['company_id'],
-                         cash=a['kind']=='cash',bank=bank.get(a['id']),prev=prev,issues=issues))
+                         cash=a['kind']=='cash',bank=bank.get(a['id']),progress=progress,prev=prev,issues=issues))
     return dict(accounts=data,locks=[dict(x) for x in db.execute('select * from desk_lock')])
 
 
@@ -168,10 +170,16 @@ def register(api):
                 if not account:
                     raise ValueError('请选择账户')
                 return ledger(db,account,m)
+            if action=='bank-saved' and not post:
+                db.execute('begin')
+                acc=db.execute("select * from accounts where id=? and kind!='cash'",(aid,)).fetchone()
+                if not acc or cid and acc['company_id']!=cid:
+                    raise ValueError('请选择当前公司的银行账户')
+                return recon.restore(db,acc,m)
             if action=='bank' and post:
-                acc=db.execute('select * from accounts where id=?',(aid,)).fetchone()
-                if not acc:
-                    raise ValueError('请选择银行账户')
+                acc=db.execute("select * from accounts where id=? and kind!='cash'",(aid,)).fetchone()
+                if not acc or cid and acc['company_id']!=cid:
+                    raise ValueError('请选择当前公司的银行账户')
                 def identify(number,currency):
                     nonlocal acc
                     key=re.sub(r'\D','',number)
@@ -204,6 +212,15 @@ def register(api):
                 months=sorted({r['date'][:7] for r in rows})
                 if detect and months and m not in months:
                     m=months[-1]
+                if (f or d.get('fid')) and d.get('persist')=='1' and m in months:
+                    with api._write_lock:
+                        db.execute('begin immediate')
+                        latest=db.execute("select * from accounts where id=? and kind!='cash'",(acc['id'],)).fetchone()
+                        if not latest or dict(latest)!=dict(acc) or cid and latest['company_id']!=cid:
+                            raise ValueError('账户已变更，请重新选择银行账户')
+                        result=recon.save(db,latest,m,rows,errors,d.get('sign'),d.get('replace'))
+                        db.commit()
+                        return result
                 return dict(reconcile(db,acc,m,rows,errors),account=acc['id'],month=m,months=months)
             if action in ('subjects','subject-ai','extras'):
                 if cid not in PLAN_COMPANIES:
@@ -264,7 +281,12 @@ def register(api):
                     return dict(file=audit.backup(db,api.DATA_DIR,True).name)
                 db.execute('begin immediate')
                 result={}
-                if action=='learning':
+                if action=='bank-review':
+                    acc=db.execute("select * from accounts where id=? and kind!='cash'",(aid,)).fetchone()
+                    if not acc or cid and acc['company_id']!=cid:
+                        raise ValueError('请选择当前公司的银行账户')
+                    recon.review(db,acc,m,d)
+                elif action=='learning':
                     learning.manage(db,cid,d)
                 elif action=='extras':
                     subjects.save_extra(db,cid,m,d,cents)

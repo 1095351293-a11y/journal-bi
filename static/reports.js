@@ -123,10 +123,11 @@ const Reports={
     const locked=data.locks.filter(x=>x.company_id===company).map(x=>x.month).sort();
     return `<div class="panel"><div class="dbar"><h3>${month} · 已入账核验</h3>${company?b(locked.includes(month)?'解除本月保护':'结账保护至本月','r.lock',locked.includes(month)?'0':'1'):''}
     ${locked.length?'保护至 '+locked.at(-1):''}</div>
-    <p>网银期末来自对账页手工确认。缺少对账单时不判为一致。${plan?'':'本次未获取资金计划分类。'}</p>
-    ${this.table('账户|币种|上月末|期初|借方|贷方|期末|网银差额|检查',rows.map(a=>[
+    <p>流水核对与网银期末余额分开检查。网银期末来自对账页手工确认。${plan?'':'本次未获取资金计划分类。'}</p>
+    ${this.table('账户|币种|上月末|期初|借方|贷方|期末|网银差额|流水核对|账页与余额检查',rows.map(a=>[
       b(a.name,'r.journal',a.id),esc(a.currency),...[a.prev,a.opening,a.income,a.expense,a.closing].map(n=>this.num(n)),this.num(a.bank==null?null:a.bank-a.closing),
-      a.prev!==a.opening||a.opening+a.income-a.expense!==a.closing?'<b class="red">账页不平</b>':a.cash&&a.closing<0?'<b class="red">负现金</b>':!a.cash&&a.bank==null?'待对账':a.bank!=null&&a.bank!==a.closing?'<b class="red">有差异</b>':'<b class="green">通过</b>']))}</div>
+      a.cash?'—':a.progress==='流水已对账'?'<b class="green">流水已对账</b>':esc(a.progress||'未导入银行流水'),
+      a.prev!==a.opening||a.opening+a.income-a.expense!==a.closing?'<b class="red">账页不平</b>':a.cash&&a.closing<0?'<b class="red">负现金</b>':!a.cash&&a.bank==null?'网银期末未登记':a.bank!=null&&a.bank!==a.closing?'<b class="red">余额有差异</b>':'<b class="green">通过</b>']))}</div>
     <div class="panel"><h3>待核事项 · ${problems.length}</h3>${this.table('账户 / 公司|日期|摘要|原因|流水',problems)}</div>`;
   },
   journal(id){return Desk.journal(id)},

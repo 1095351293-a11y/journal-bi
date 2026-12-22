@@ -93,7 +93,7 @@ const Assist={
   },
   diff(){
     const {aid,month,result:r}=Reports.recon;
-    const gaps=r.groups.filter(g=>g.kind!=='已匹配');
+    const gaps=r.groups.filter(g=>!['已匹配','人工匹配'].includes(g.kind));
     const format=xs=>xs.map(x=>x.date+' #'+x.id+' '+fmt(x.value/100)).join('、');
     agentAsk(`请分析 ${month} 账户 #${aid} 的对账差异，银行净发生 ${fmt(r.banknet/100)}，已入账净发生 ${fmt(r.booknet/100)}，共 ${gaps.length} 组，未解析 ${r.errors.length} 行。以下为前 60 组。只给核对建议，先不写入。\n`+gaps.slice(0,60).map(g=>g.kind+' 银行 '+format(g.bank)+' 账本 '+format(g.book)).join('\n'));
   },
