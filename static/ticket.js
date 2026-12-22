@@ -16,7 +16,7 @@ const Ticket={
   mount(){
     if(!this.win())return;
     const b=Desk.btn;
-    $('.jbp-main').insertAdjacentHTML('afterbegin',`<div class="dbar" id="ticketBar">${b('恢复草稿','t.drafts')}${b('打印台账','t.jobs')}${b('从日记账多选制票','r.open','journal')}<span id="queueHint"></span></div>`);
+    $('.jbp-main').insertAdjacentHTML('afterbegin',`<div class="dbar" id="ticketBar">${b('恢复草稿','t.drafts')}${b('打印记录','t.jobs')}${b('从日记账多选制票','r.open','journal')}<span id="queueHint"></span></div>`);
   },
   drafts(){
     const ds=Desk.read('drafts',[]);
@@ -42,9 +42,9 @@ const Ticket={
   },
   async record(list){
     const jobs=new Set((await api('/api/desk/jobs?active=1')).ids);
-    const dlg=Desk.box('确认实际出纸',`<p>只勾选成功打印的票据。取消或关闭不会写入台账。</p>
-      ${list.map((x,i)=>`<label class="dline"><input type="checkbox" value="${i}">流水 #${x.entry_id} · ${esc(x.tpl_name)} · ${esc(x.record_name)}${jobs.has(x.entry_id)?'<input class="inp" type="text" placeholder="请填重打原因">':''}</label>`).join('')}
-      <button class="btn primary">记入打印台账</button> <button class="btn cancel">取消</button>`);
+    const dlg=Desk.box('确认打印完成',`<p>只勾选已经成功出纸的票据。这里仅保存打印记录，不会新增或修改日记账。</p>
+      ${list.map((x,i)=>`<label class="dline"><input type="checkbox" value="${i}">流水 #${x.entry_id} · ${esc(x.tpl_name)} · ${esc(x.record_name)}${jobs.has(x.entry_id)?'<input class="inp" type="text" placeholder="重复打印原因">':''}</label>`).join('')}
+      <button class="btn primary">确认已打印</button> <button class="btn cancel">取消</button>`);
     $('.cancel',dlg).onclick=()=>dlg.close();
     $('.primary',dlg).onclick=async e=>{
       const selected=$$('input:checked',dlg);if(!selected.length)return alert('请勾选已成功打印的票据');
@@ -52,17 +52,17 @@ const Ticket={
       try{
         for(const c of selected){
           const box=$('input[type=text]',c.parentNode);
-          if(box&&!box.value.trim())throw Error('请填写重打原因');
+          if(box&&!box.value.trim())throw Error('请填写重复打印原因');
           await jpost('/api/print/link/jobs',{...list[c.value],reason:box?.value.trim()||''});
           c.checked=false;c.disabled=true;JBP.jobs++;
         }
-        dlg.close();await jbpLoadList();jfFlash('已登记 '+selected.length+' 张');
+        dlg.close();await jbpLoadList();jfFlash('已记录 '+selected.length+' 张票据');
       }catch(err){alert(err.message)}finally{e.target.disabled=false}
     };
   },
   async jobs(){
     const {items}=await api('/api/desk/jobs');
-    const dlg=Desk.box('打印台账 · 最近 500 条',Reports.table('时间|流水|模板|票据|重打原因|状态',items.map(x=>[esc(x.printed_at),Desk.btn('#'+x.entry_id,'r.peek',x.entry_id),esc(x.tpl_name),esc(x.record_name),esc(x.reason),x.void?'已作废 · '+esc(x.void):Desk.btn('作废','t.void',x.id)])));
+    const dlg=Desk.box('打印记录 · 最近 500 条',Reports.table('打印时间|流水|模板|票据|重复打印原因|状态',items.map(x=>[esc(x.printed_at),Desk.btn('#'+x.entry_id,'r.peek',x.entry_id),esc(x.tpl_name),esc(x.record_name),esc(x.reason),x.void?'已作废 · '+esc(x.void):Desk.btn('作废','t.void',x.id)])));
   },
   async void(id,b){
     const reason=prompt('请填作废原因');if(!reason?.trim())return;

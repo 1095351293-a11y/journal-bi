@@ -8503,7 +8503,7 @@ async function jbpBook(){
   }
 }
 
-/* 浏览器真的把纸打出来之后：给这笔流水记一条打印台账 */
+/* 浏览器真的把纸打出来之后：给这笔流水记一条打印记录 */
 async function jbpAfterPrint(){
   if(!JBP.src) return;
   const st = JBP.state || {};
@@ -8513,9 +8513,9 @@ async function jbpAfterPrint(){
       record_name: st.recName || ''
     });
     JBP.jobs++;
-    jbpToast('已记入打印台账：' + (st.tplName || '') + ' / ' + (st.recName || ''));
+    jbpToast('已记录打印完成：' + (st.tplName || '') + ' / ' + (st.recName || ''));
     await jbpLoadList();
-  }catch(e){ jbpToast('打印台账没记上：' + e.message, true); }
+  }catch(e){ jbpToast('打印记录保存失败：' + e.message, true); }
 }
 
 /* ---------- 当前票据 ---------- */
