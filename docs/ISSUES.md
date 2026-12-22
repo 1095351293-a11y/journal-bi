@@ -1987,3 +1987,13 @@ Agent 过几轮就忘；要求自己从对话里提炼，冲突时记住新的�
 - 涉及：agent_core.py、agent_cognition.py、agent_workflow.py、agent_casebook.py、agent_vectors.py、tools/test_agent_workflow.py、tools/test_agent_casebook.py、tools/test_agent_vectors.py、docs/AGENT_WORKFLOWS.md。
 - 回退：设置 JOURNAL_AGENT_WORKFLOW=0 重启，保留第一轮认知内核。详情见 docs/AGENT_WORKFLOWS.md。
 - 代码提交：`d622b4b4979c98c5d6d87987086c9d1c6d13a97b`。
+
+## 2026-12-22 · 银行对账：刷新恢复、人工核对与独立余额检查
+
+- 现象：自动匹配在刷新或切换月份后消失；未匹配的收付缺少人工复核；月度核查把流水进度和网银期末混在一起，账本和银行两栏不易辨认。
+- 原因：旧页面只在内存保存流水和复核，且月核查只用有无网银期末来判断“待对账”。
+- 解决：仅在确认上传的账户和月份保存解析明细与人工决定（不保存原附件）。自动结果每次按最新账页复核；支持多笔手工匹配、单边已付/已收、保留差额、仅确认差异和撤销。收入与支出分别按分核对；重复上传相同内容不作废其他窗口。未核对的替换需要确认，陈旧版本不得补录。页面与导出分别标识账本和银行流水，月度核查分别显示流水状态与期末余额。
+- 文件：desk_recon.py、desk.py、desk_bank.py、requirements.txt、static/{bank.js,desk.css,reports.js,assistant.js,index.html}、tools/{test_desk.py,test_recon_persistence.py}。
+- 验证：独立 SQL 对只读 SQLite 备份的 29 个账户、3 币种、255 个账户月份核对 1,275 个格；两套隔离回归通过。8766 Edge 端到端覆盖上传、自动与多笔人工配对、只账本已付且保留差额、拒绝收支抵消、刷新、撤销、筛选、CSV 和月核查；宽窄屏均已实测。正式库未做写测试。
+- 恢复：保留既有 bankLegacy 和不持久化的对账接口。需要撤回此版时先备份，使用 Git revert 还原本次代码增量、同步运行目录后重启，不清除账本或已保存的对账记录。
+- 代码提交：`3a232a5f3f06a19561a03cb6a8f4a84933d1b92e`。
