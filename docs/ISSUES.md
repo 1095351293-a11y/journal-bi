@@ -18,6 +18,17 @@
 | 日记账 | [对方单位单字联想和键盘选择](#dec22-party) | [`d64aa87`](https://github.com/1095351293-a11y/journal-bi/commit/d64aa8782e41af20b88088f205d7e1f70bdc08c6) |
 | 定期存款 | [仅在侧栏提醒未来 1 至 10 天到期的存单](#dec22-badge) | [`af08034`](https://github.com/1095351293-a11y/journal-bi/commit/af0803445e277d799dd4b9dff244ad7267d61822) |
 | 定期存款 | [自动收息、续期和历史流水](#dec22-deposit) | [`af08034`](https://github.com/1095351293-a11y/journal-bi/commit/af0803445e277d799dd4b9dff244ad7267d61822) |
+| 票据打印 | [确认打印和打印记录文案](#dec22-print-copy) | [`0886598`](https://github.com/1095351293-a11y/journal-bi/commit/0886598f0afe49f1c4e0eb6b72ba6426c86c1731) |
+
+<a name="dec22-print-copy"></a>
+
+### 票据打印确认和打印记录文案
+
+- **现象**  “登记进入打印台账”容易让人误以为会再次打印或修改账本。
+- **处理**  界面改成“打印记录”“确认打印完成”“确认已打印”，并明确说明这里只保存打印结果，不会新增或修改日记账。重复打印时改为填写“重复打印原因”。
+- **涉及文件**  `static/ticket.js`、`static/app.js`、`static/index.html`。
+- **验证**  Node 脚本语法检查、银行对账回归和页面后端回归通过。无头浏览器界面测试本次启动阶段超时，未据此宣称通过。
+- **代码提交**  `0886598f0afe49f1c4e0eb6b72ba6426c86c1731`。
 
 <a name="dec22-assistant"></a>
 
