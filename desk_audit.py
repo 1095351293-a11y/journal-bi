@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS desk_budget(company_id INTEGER,month TEXT,code TEXT,a
 CREATE TABLE IF NOT EXISTS desk_bank(account_id INTEGER,month TEXT,balance INTEGER,PRIMARY KEY(account_id,month));
 CREATE TABLE IF NOT EXISTS desk_print(job_id INTEGER PRIMARY KEY,reason TEXT,void TEXT DEFAULT '');
 """
-TABLES = ('entries entry_items entry_tags attachments companies accounts deposits rates tags '
+TABLES = ('entries entry_items entry_tags attachments companies accounts deposits deposit_terms rates tags '
           'cash_counts cash_count_items cash_count_denoms parties print_jobs desk_print desk_lock '
           'desk_budget desk_rule desk_bank').split()
 

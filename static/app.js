@@ -25,7 +25,14 @@ async function copyText(t){
 
 async function api(path, opts={}){
   const r = await fetch(path, opts);
-  if(!r.ok){ let m='请求失败'; try{ m=(await r.json()).error||m }catch(e){} throw new Error(m); }
+  if(!r.ok){
+    let m='请求失败（HTTP '+r.status+'）';
+    if(path.startsWith('/api/deposits/')&&[404,405].includes(r.status)){
+      m='服务未提供此存单接口，请关闭旧的日记账服务，重新运行 start.bat 后刷新页面。';
+    }
+    try{ m=(await r.json()).error||m }catch{}
+    throw new Error(m);
+  }
   return r.json();
 }
 const jsonInit = (method, body) =>
@@ -335,6 +342,7 @@ async function boot(){
   await refreshBootstrap();
   await loadPartyOptions();
   Desk.init();
+  renderDepBadge(); // 初始化导航图标会重新创建按钮内容
   bindStatic();
   pBindPrint();
   agentBindMode();
@@ -351,6 +359,18 @@ async function boot(){
   const hashKey = hash.split('/')[0];
   const last = (()=>{ try{ return localStorage.getItem(VIEW_KEY) || ''; }catch(e){ return ''; } })();
   const init = TITLES[hashKey] ? hashKey : (TITLES[last] ? last : 'dashboard');
+  // 长时间开着页面，跨日后更新到期状态。弹窗和其他工作页不被重绘。
+  const dayClock=new Intl.DateTimeFormat('sv-SE',{year:'numeric',month:'2-digit',day:'2-digit'});
+  let lastDay=dayClock.format(new Date());
+  setInterval(async()=>{
+    const day=dayClock.format(new Date());
+    if(day===lastDay||document.hidden||!overlay.classList.contains('hidden'))return;
+    try{
+      await refreshBootstrap();
+      if(S.view==='deposits'&&overlay.classList.contains('hidden'))await renderDeposits();
+      lastDay=day;
+    }catch{ /* 断线时稍后重试 */ }
+  },60000);
   const restoredTab=Desk.restoreTabs(init);
   await switchView(init, {nohash: !!jbpTarget(location.hash)});
   Desk.restoreScroll(restoredTab);
@@ -424,21 +444,22 @@ function remGroupAmt(items){
   return '';
 }
 function reminderModalHTML(list){
-  if(!list.length){
+  const total=list.length;
+  if(!total){
     return modalHead('🔔 待办提醒')+`
-      <div class="hint" style="padding:18px 0;text-align:center">当前没有带标签或备注的待跟进流水。</div>
+      <div class="hint" style="padding:18px 0;text-align:center">暂无待跟进流水。</div>
       <div class="modal-actions"><button class="btn" data-action="modal-close">关闭</button></div>`;
   }
-  return modalHead(`🔔 待办提醒（${list.length} 笔）`)+`
-    <div class="rem-topline">
-      <div class="hint">先按公司、再按标签分类；带备注但无标签的归入“备注提醒”。点公司或标签行的标题即可收起／展开；点任意一笔的文字看详情、改标签和备注。</div>
-      <div class="rem-topbtns">
-        <button class="btn sm" data-action="rem-fold-all" data-fold="1">全部收起</button>
-        <button class="btn sm" data-action="rem-fold-all" data-fold="0">全部展开</button>
-      </div>
-    </div>
+  return modalHead(`🔔 待办提醒（${total} 笔）`)+`
     <div id="remListTip" class="rem-tip" style="display:none"></div>
     <div id="remList" style="max-height:62vh;overflow:auto">
+    <div class="rem-topline">
+      <b>流水跟进 · ${list.length} 笔</b>
+      <div class="rem-topbtns">
+        <button class="btn sm" data-action="rem-fold-all" data-fold="1">收起流水</button>
+        <button class="btn sm" data-action="rem-fold-all" data-fold="0">展开流水</button>
+      </div>
+    </div>
     ${reminderGroups(list).map(c=>{
       const ck = remCoKey(c), cf = remFold.co.has(ck);
       const sums = remGroupAmt(c.items);
@@ -668,7 +689,11 @@ function renderReminderModal(resetScroll){
 }
 function openReminderModal(){
   overlay.classList.remove('hidden');
-  renderReminderModal(true);   // 每次打开都从顶部开始
+  renderReminderModal(true);
+  modalBox.scrollTop=0;
+  try{
+    if(activeReminders().length)sessionStorage.setItem(REM_POP_KEY,'1');
+  }catch{}
 }
 async function refreshBootstrap(){
   const b = await api('/api/bootstrap');
@@ -679,6 +704,7 @@ async function refreshBootstrap(){
   if(S.company !== 'all' && !S.companies.find(c=>c.id===S.company)) S.company=S.companies[0]?.id ?? null;
   paintCompanySelect();
   renderDepBadge();
+  renderRemBadge();
 }
 /* 对方单位档案：给记账表单的 datalist 做候选，也留着给档案库页用 */
 async function loadPartyOptions(){
@@ -688,17 +714,21 @@ async function loadPartyOptions(){
   if(dl) dl.innerHTML = S.parties
     .map(p=>`<option value="${esc(p.name)}"></option>`).join('');
 }
-/* 侧栏"定期存款"到期数量角标 */
+/* 只有未来 1–10 天内到期的存单触发侧栏警告，列表仍按原来的 30 天显示状态。 */
 function renderDepBadge(){
-  const btn = $('[data-view="deposits"]');
+  const btn = $('#nav [data-view="deposits"]');
   if(!btn) return;
-  const due = S.depAlerts?.due || 0, soon = S.depAlerts?.soon || 0;
-  let b = btn.querySelector('.nav-badge');
-  if(!due && !soon){ if(b) b.remove(); return; }
-  if(!b){ b = document.createElement('span'); btn.appendChild(b); }
-  b.className = 'nav-badge' + (due ? ' danger' : '');
-  b.textContent = due + soon;
-  b.title = `${due} 笔已到期、${soon} 笔 30 天内到期`;
+  const count = (S.depAlerts.items||[]).filter(d=>{
+    const days = dayDiff(d.end_date,S.today);
+    return days>=1 && days<=10;
+  }).length;
+  let badge = btn.querySelector('.nav-badge');
+  if(!count){ badge?.remove(); return; }
+  if(!badge){ badge=document.createElement('span'); btn.appendChild(badge); }
+  badge.className='nav-badge danger';
+  badge.textContent=count;
+  badge.title=`${count} 笔定期存款将在未来 10 天内到期`;
+  badge.setAttribute('aria-label',badge.title);
 }
 function bindStatic(){
   $('#companySelect').addEventListener('change', e=>{
@@ -3020,7 +3050,7 @@ async function renderDeposits(){
   const soonN = list.filter(d=>depStatus(d).level===1).length;
   c.innerHTML = `
   <div class="toolbar">
-    <span class="hint">到期利息 = 本金 × 年利率 × 天数 ÷ 365（截至 ${esc(S.today)} 计算）</span>
+    <span class="hint">指定收息账户后，到期自动记收入。利息 = 本金 × 年利率 × 天数 ÷ 365</span>
     <span class="sep"></span>
     ${withCo
       ? `<span class="btn" style="opacity:.45;cursor:not-allowed" title="导出定期表需要指定公司">导出 Excel</span>`
@@ -3029,13 +3059,13 @@ async function renderDeposits(){
   </div>
   ${(dueN||soonN)?`<div class="alert-bar">
     <span>⏰ ${dueN?`<b class="red">${dueN} 笔已到期</b>`:''}${dueN&&soonN?'　':''}${soonN?`<b class="amber">${soonN} 笔 30 天内到期</b>`:''}</span>
-    <span class="hint">请及时办理转存或支取</span>
+    <span class="hint">到期后可续期，历史可查看各期利息和流水</span>
   </div>`:''}
   <div class="tbl-wrap" style="max-height:calc(100vh - 210px)">
-    <table class="tbl"><thead><tr>
+    <table class="tbl dep-table"><thead><tr>
       <th>银行</th><th>定单号</th><th>币别</th><th class="num">本金</th><th>定存期</th>
       <th class="num">年利率</th><th>开始日期</th><th>到期日</th><th class="num">总天数</th>
-      <th class="num">到期利息</th><th>状态</th><th>备注</th><th></th>
+      <th class="num">到期利息</th><th>状态</th><th>收息账户</th><th>备注</th><th>操作</th>
     </tr></thead><tbody>
     ${(withCo
       ? (S.companies.map(cp=>{
@@ -3048,110 +3078,168 @@ async function renderDeposits(){
           const dueN2 = items.filter(d=>depStatus(d).level===2).length;
           const soonN2 = items.filter(d=>depStatus(d).level===1).length;
           return `<tr class="group-row foldable${folded?' folded':''}" data-action="dep-fold-co" data-key="${cp.id}" style="cursor:pointer">
-              <td colspan="13"><span class="fold-caret">${folded?'▸':'▾'}</span> 🏢 ${esc(cp.name)}
+              <td colspan="14"><span class="fold-caret">${folded?'▸':'▾'}</span> 🏢 ${esc(cp.name)}
                 <span class="hint">${items.length} 笔　${Object.entries(byCur).map(([k,v])=>`${esc(k)} ${fmt(v)}`).join('　·　')}　折 MOP ${fmtI(mop)}</span>
                 ${dueN2?`<b class="red" style="margin-left:8px">${dueN2} 笔已到期</b>`:''}${soonN2?`<b class="amber" style="margin-left:8px">${soonN2} 笔将到期</b>`:''}
                 <span class="co-fold-tip">${folded?'展开':'收起'}</span></td></tr>`
             + items.map(d=>depRow(d, cp.id)).join('');
-        }).join('') || `<tr><td colspan="13" class="empty-hint">暂无定期记录</td></tr>`)
-      : (list.map(depRow).join('') || `<tr><td colspan="13" class="empty-hint">暂无定期记录</td></tr>`))}
+        }).join('') || `<tr><td colspan="14" class="empty-hint">暂无定期记录</td></tr>`)
+      : (list.map(d=>depRow(d)).join('') || `<tr><td colspan="14" class="empty-hint">暂无定期记录</td></tr>`))}
     </tbody>
     <tfoot><tr><td colspan="3">合计</td>
-      <td class="num" colspan="10">${Object.entries(totals).map(([k,v])=>`${esc(k)} ${fmt(v)}`).join('　·　')||''}</td></tr></tfoot>
+      <td class="num" colspan="11">${Object.entries(totals).map(([k,v])=>`${esc(k)} ${fmt(v)}`).join('　·　')||''}</td></tr></tfoot>
     </table>
   </div>`;
 }
 
 /* 定期存款一行 */
-function depRow(d, coId){
-  const days = depDays(d);
-  const it = depInterestOf(d);
-  const st = depStatus(d);
-  // 按公司分组后，行内不再重复公司名（单公司模式本来也不需要）
-  const coTip = '';
-  return `<tr class="${st.row}" data-action="dep-edit" data-id="${d.id}"${coId?` data-co="${coId}"`:''}>
-    <td>${esc(d.bank)}${coTip}</td><td>${esc(d.order_no)}</td><td>${esc(d.currency)}</td>
+function depRow(d,coId){
+  const st=depStatus(d), recorded=!!d.entry_id;
+  const label=d.issue?'待核对':recorded?d.status:d.interest_account_id?'自动收息':'设置收息';
+  const hint=d.issue||d.account_name||'未启用自动记账';
+  return `<tr class="${st.row}" data-action="${recorded?'dep-history':'dep-edit'}" data-id="${d.id}"${coId?` data-co="${coId}"`:''}>
+    <td>${esc(d.bank)}<small>第 ${d.term_no} 期</small></td><td>${esc(d.order_no)}</td><td>${esc(d.currency)}</td>
     <td class="num">${fmt(d.principal)}</td><td>${esc(d.period)}</td>
-    <td class="num">${(d.rate*100).toFixed(2)}%</td><td>${esc(d.start_date)}</td><td>${esc(d.end_date)}</td>
-    <td class="num">${days||''}</td><td class="num">${days?fmt(it):''}</td>
+    <td class="num">${depRate(d.rate)}</td><td>${esc(d.start_date)}</td><td>${esc(d.end_date)}</td>
+    <td class="num">${depDays(d)||''}</td><td class="num">${d.interest==null?'—':fmt(d.interest)}</td>
     <td>${st.label}</td>
-    <td>${esc(d.note)}</td>
-    <td><button class="btn sm danger" data-action="dep-del" data-id="${d.id}">删除</button></td></tr>`;
+    <td><button class="dep-state ${d.issue||recorded&&d.status!=='已入账'?'warn':recorded?'posted':''}" data-action="${recorded?'dep-history':'dep-edit'}" data-id="${d.id}">${esc(label)}</button>
+    <small title="${esc(hint)}">${esc(hint)}</small></td>
+    <td class="dep-note">${esc(d.note)}</td>
+    <td class="dep-actions">${d.matured?`<button class="btn sm primary" data-action="dep-renew" data-id="${d.id}">续期</button>`:''}
+    <button class="btn sm" data-action="dep-history" data-id="${d.id}">历史${d.term_no>1?' · '+(d.term_no-1):''}</button>
+    <button class="btn sm danger" data-action="dep-del" data-id="${d.id}" data-version="${d.version}">删除</button></td></tr>`;
+}
+
+function depRate(rate){
+  return (rate*100).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:7})+'%';
+}
+
+function depOptions(company,currency,selected){
+  return S.accounts.filter(a=>a.company_id===company&&a.currency===currency&&a.kind==='bank')
+    .map(a=>`<option value="${a.id}" ${a.id===selected?'selected':''}>${esc(a.name)}${a.account_no?' · 尾号 '+esc(a.account_no.slice(-4)):''} · #${a.id}</option>`).join('');
+}
+
+async function depHistory(id){
+  const rows=await api('/api/deposits/'+id+'/history');
+  const d=rows[0];
+  openModal(modalHead('存单历史 · '+esc(compById(d.company_id)?.name))+
+    `<div class="dep-summary">存单 #${id}　已续期 ${d.term_no-1} 次　·　仅当前期计入本金合计</div>
+    <div class="dep-timeline">${rows.map((x,i)=>`<section>
+    <header><b>第 ${x.term_no} 期${i?'':' · 当前'}</b><span>${esc(x.start_date||'未设')} 至 ${esc(x.end_date||'未设')}</span></header>
+    <div>${esc(x.bank)}　${esc(x.order_no)}　${esc(x.period)}　年利率 ${depRate(x.rate)}</div>
+    <div>本金 <b>${esc(x.currency)} ${fmt(x.principal)}</b>　${x.entry_id?'入账时利息':'预计利息'} <b>${x.interest==null?'—':fmt(x.entry_id?x.posted_cents/100:x.interest)}</b></div>
+    <div class="dep-detail"><b>${esc(x.status)}</b> ${esc(x.account_name||'')} ${esc(x.posted_at||'')}
+    ${x.entry?`<button class="btn sm" data-action="dep-entry" data-aid="${x.entry.account_id}" data-id="${x.entry.id}" data-day="${esc(x.entry.date)}">查看流水 #${x.entry.id}</button>`:''}</div>
+    ${x.issue?`<div class="red">${esc(x.issue)}</div>`:''}
+    ${x.note?`<div>${esc(x.note)}</div>`:''}
+    ${x.renewed_at?`<div class="hint">续期时间　${esc(x.renewed_at)}</div>`:''}
+    </section>`).join('')}</div>
+    <div class="modal-actions">${!d.entry_id?`<button class="btn" data-action="dep-edit" data-id="${id}">编辑本期</button>`:''}
+    ${d.matured?`<button class="btn primary" data-action="dep-renew" data-id="${id}">续期</button>`:''}
+    <button class="btn" data-action="modal-close">关闭</button></div>`);
 }
 function depInterest(){
   const f = $('#depForm'); if(!f) return 0;
   const days = dayDiff(f.end_date.value, f.start_date.value);
   return days>0 ? (parseFloat(f.principal.value)||0)*(parseFloat(f.rate.value)||0)*days/365 : 0;
 }
-async function openDepModal(id){
-  const isNew = !id;
-  /* 编辑：先把这条记录取回来，再开弹窗。
-     原实现是「先开空弹窗、再 await 回填、回填时调用了后面才声明的 updIt」，
-     const 在临时死区里调用会抛异常，导致输入监听与提交监听全都没绑上，
-     点保存走表单默认提交刷新页面，所以本金/利率永远改不动。 */
-  let rec = null;
-  if(!isNew){
-    try{
-      const list = await api('/api/deposits' + (isAllCo() ? '' : '?company_id=' + S.company));
-      rec = list.find(v=>v.id===id) || null;
-    }catch(err){ alert('读取定期记录失败：'+err.message); return; }
-    if(!rec){ alert('这条定期记录找不到了，可能已被删除，请刷新后重试。'); return; }
-  }
-  const v = rec || {bank:'华人银行', order_no:'', currency:'HKD', principal:'',
-                    period:'6M', rate:'', start_date:S.today, end_date:'', note:''};
-  openModal(modalHead(isNew?'新增定期存款':'编辑定期存款')+`
-    <form id="depForm" data-did="${rec?rec.id:''}">
+async function openDepModal(id,renew=false){
+  if(!Array.isArray(S.depAlerts.items))throw Error('后台版本过旧，请重启日记账服务并刷新后再操作存单。');
+  const old=id?(await api('/api/deposits/'+id+'/history'))[0]:null;
+  if(old?.entry_id&&!renew)return depHistory(id);
+  if(renew&&!old?.matured)throw Error('该存单尚未到期，请刷新确认');
+  const cid=old?.company_id||S.company;
+  const v=renew?{...old,start_date:old.end_date,end_date:'',order_no:''}:old||
+    {bank:'华人银行',order_no:'',currency:'HKD',principal:'',period:'6M',rate:'',start_date:S.today,end_date:'',note:''};
+  const previous=renew&&!old.entry_id;
+  const title=renew?'续期 · 第 '+(old.term_no+1)+' 期':old?'编辑定期存款':'新增定期存款';
+  openModal(modalHead(title)+`
+    <form id="depForm" data-did="${id||''}">
+      ${renew?`<div class="dep-summary"><b>第 ${old.term_no} 期</b>　${esc(old.bank)} ${esc(old.order_no)}　${esc(old.end_date)} 到期
+        <div>本金 ${esc(old.currency)} ${fmt(old.principal)}　预计利息 ${old.interest==null?'—':fmt(old.interest)}　${old.entry_id?esc(old.status)+' #'+old.entry_id:'尚未自动入账'}</div>
+        ${previous?`<div class="field"><label for="depPrev">上期利息处理方式</label>
+        <select class="inp" name="previous" id="depPrev" required>
+        <option value="">请选择，已手工记账请勿重复入账</option>
+        <option value="manual">已另行处理，不再生成流水</option>
+        ${depOptions(cid,old.currency,old.interest_account_id)}</select>
+        <small>选择银行账户后，保存时按原到期日记一笔利息收入。</small></div>`:''}
+        ${old.issue?`<div class="red">${esc(old.issue)}</div>`:''}</div>`:''}
       <div class="form-grid">
-        <div class="field"><label>银行</label><input class="inp" name="bank" value="${esc(v.bank)}" placeholder="华人银行"></div>
-        <div class="field"><label>定单号</label><input class="inp" name="order_no" value="${esc(v.order_no)}"></div>
-        <div class="field"><label>币别</label><input class="inp" name="currency" value="${esc(v.currency)}"></div>
-        <div class="field"><label>本金</label><input class="inp" type="number" step="0.01" name="principal" value="${esc(v.principal)}"></div>
+        <div class="field"><label>银行</label><input class="inp" name="bank" value="${esc(v.bank)}"></div>
+        <div class="field"><label>定单号</label><input class="inp" name="order_no" value="${esc(v.order_no)}" placeholder="${renew?'填写续期后的单号':'选填'}"></div>
+        <div class="field"><label>币别</label><input class="inp" required name="currency" value="${esc(v.currency)}"  ${renew||old?.term_no>1?'readonly':''}></div>
+        <div class="field"><label>${renew?'新一期本金（默认原本金）':'本金'}</label><input class="inp" required type="number" min="0.01" step="0.01" name="principal" value="${esc(v.principal)}"></div>
         <div class="field"><label>定存期（如 6M / 3M / 12M / 1Y）</label><input class="inp" name="period" value="${esc(v.period)}"></div>
-        <div class="field"><label>年利率（小数，如 0.024 = 2.4%）</label><input class="inp" type="number" step="0.0001" name="rate" value="${esc(v.rate)}"></div>
-        <div class="field"><label>开始日期</label><input class="inp" type="date" name="start_date" value="${esc(v.start_date)}"></div>
-        <div class="field"><label>到期日 <span class="hint">（按存期自动推算，可改）</span></label><input class="inp" type="date" name="end_date" value="${esc(v.end_date)}"></div>
+        <div class="field"><label>年利率（小数，如 0.024 = 2.4%）</label><input class="inp" type="number" min="0" max="1" step="any" name="rate" value="${esc(v.rate)}" ${renew?'required':''}></div>
+        <div class="field"><label>开始日期</label><input class="inp" type="date" name="start_date" value="${esc(v.start_date)}" ${renew?`min="${esc(old.end_date)}" required`:''}></div>
+        <div class="field"><label>到期日（按存期推算，可改）</label><input class="inp" type="date" name="end_date" value="${esc(v.end_date)}" ${renew?'required':''}></div>
+        <div class="field full"><label for="depAccount">${renew?'新一期':''}到期自动记账 · 收息账户</label>
+          <select class="inp" id="depAccount" name="interest_account_id"></select>
+          <small id="depHint"></small></div>
         <div class="field full"><label>备注</label><input class="inp" name="note" value="${esc(v.note)}"></div>
       </div>
-      <div class="plan-sum mt">总天数：<b id="depDays">0</b> 天　·　预计到期利息：<b id="depIt" class="big">0.00</b></div>
+      <div class="plan-sum mt">总天数 <b id="depDays">0</b> 天　·　预计到期利息 <b id="depIt" class="big">0.00</b></div>
       <div class="modal-actions">
         <button type="button" class="btn" data-action="modal-close">取消</button>
-        <button type="submit" class="btn primary">保存</button>
+        <button type="submit" class="btn primary"></button>
       </div>
     </form>`);
-  const form = $('#depForm');
-  // 重算总天数与到期利息（必须先于任何调用定义）
-  const updIt = ()=>{
-    const days = dayDiff(form.end_date.value, form.start_date.value);
-    $('#depDays').textContent = days>0 ? days : 0;
-    $('#depIt').textContent = fmt(depInterest());
+  const f=$('#depForm'),select=f.interest_account_id,btn=$('button[type=submit]',f);
+  let autoDate=renew||!v.end_date;
+  const options=()=>{
+    const choices=depOptions(cid,f.currency.value.trim().toUpperCase(),v.interest_account_id);
+    select.innerHTML='<option value="">不自动记账</option>'+choices;
   };
-  // 到期日：用户未手改时，随「开始日期 / 定存期」自动推算
-  let endTouched = !!form.end_date.value;
-  form.end_date.addEventListener('change', ()=>{ endTouched = true; updIt(); });
-  const autoEnd = ()=>{
-    if(endTouched) return;
-    const e = addMonths(form.start_date.value, parsePeriodMonths(form.period.value));
-    if(e) form.end_date.value = e;
+  const calc=()=>{
+    if(autoDate)f.end_date.value=addMonths(f.start_date.value,parsePeriodMonths(f.period.value));
+    const days=dayDiff(f.end_date.value,f.start_date.value);
+    $('#depDays').textContent=Math.max(days,0);
+    $('#depIt').textContent=fmt(depInterest());
+    const immediate=select.value&&f.end_date.value&&f.end_date.value<=S.today;
+    const prevPost=previous&&f.previous.value&&f.previous.value!=='manual';
+    $('#depHint').textContent=immediate?'已到期，保存时将按到期日补记利息。请先核对是否已手工入账。':
+      select.value?'到期日自动记一笔利息收入。系统关闭期间到期的，下次启动补记。':
+      select.options.length===1?'没有同公司、同币种的银行账户，请先在账户管理中添加。':'选择同公司、同币种的银行账户即可启用。';
+    $('#depHint').classList.toggle('red',!!immediate);
+    btn.textContent=(renew?'确认续期':'保存')+(immediate||prevPost?'并入账':'');
   };
-  form.start_date.addEventListener('change', ()=>{ autoEnd(); updIt(); });
-  form.period.addEventListener('change', ()=>{ autoEnd(); updIt(); });
-  form.addEventListener('input', updIt);
-  autoEnd(); updIt();
-  form.addEventListener('submit', async ev=>{
+  if(previous&&!old.interest_account_id){
+    let chosen=false;
+    select.addEventListener('change',()=>{chosen=true});
+    f.previous.addEventListener('change',()=>{
+      if(!chosen)select.value=f.previous.value==='manual'?'':f.previous.value;
+    });
+  }
+  f.currency.addEventListener('input',options);
+  f.end_date.addEventListener('input',()=>{autoDate=false});
+  f.addEventListener('input',calc);
+  f.addEventListener('change',calc);
+  options();calc();
+  f.addEventListener('submit',async ev=>{
     ev.preventDefault();
-    const fd = new FormData(ev.target);
-    const body = Object.fromEntries(fd.entries());
-    body.company_id = rec ? rec.company_id : S.company;
-    const btn = ev.target.querySelector('button[type="submit"]');
-    if(btn){ btn.disabled = true; btn.textContent = '保存中…'; }
-    try{
-      if(rec) await jput('/api/deposits/'+rec.id, body);
-      else await jpost('/api/deposits', body);
-      closeModal(); renderDeposits();
-    }catch(err){
-      if(btn){ btn.disabled = false; btn.textContent = '保存'; }
-      alert(err.message);
+    if(btn.disabled)return;
+    const body=Object.fromEntries(new FormData(f));
+    body.company_id=cid;
+    body.version=old?.version;
+    body.interest_account_id=+select.value||null;
+    if(previous){
+      body.previous_handled=body.previous==='manual';
+      body.previous_account_id=+body.previous||null;
+      delete body.previous;
     }
+    const lines=[];
+    if(previous&&!body.previous_handled)lines.push(`上期 ${old.end_date}　${f.previous.selectedOptions[0].text}　${old.currency} ${fmt(old.interest)}`);
+    if(select.value&&body.end_date<=S.today)lines.push(`${renew?'新一期':'本期'} ${body.end_date}　${select.selectedOptions[0].text}　${body.currency} ${fmt(depInterest())}`);
+    if(lines.length&&!confirm('将立即生成利息收入，请确认未重复记账。\n'+lines.join('\n')))return;
+    btn.disabled=true;
+    try{
+      const saved=id&&!renew?await jput('/api/deposits/'+id,body):await jpost(renew?'/api/deposits/'+id+'/renew':'/api/deposits',body);
+      closeModal();
+      jfFlash((renew?'续期成功，已保存上期历史':'存单已保存')+(lines.length?'，利息已入账':''));
+      await refreshAfterWrite();
+      if(renew)await depHistory(saved.id);
+    }catch(err){btn.disabled=false;alert(err.message)}
   });
 }
 
@@ -6393,11 +6481,17 @@ document.addEventListener('click', async e=>{
       case 'dep-add':
         if(isAllCo()){ alert('新增定期存款要归属到某个公司，请先在左上角「当前公司」选择具体公司。'); break; }
         await openDepModal(null); break;
-      case 'dep-edit': if(e.target.closest('[data-action]').dataset.action==='dep-edit') openDepModal(+el.dataset.id); break;
+      case 'dep-edit': await openDepModal(+el.dataset.id); break;
+      case 'dep-renew': await openDepModal(+el.dataset.id,true); break;
+      case 'dep-history': await depHistory(+el.dataset.id); break;
+      case 'dep-entry':
+        closeModal();
+        await Desk.journal(+el.dataset.aid,{id:+el.dataset.id,date:el.dataset.day});
+        break;
       case 'dep-del': {
-        e.stopPropagation();
-        if(!confirm('确定删除这笔定期记录？')) break;
-        await jdel('/api/deposits/'+el.dataset.id); renderDeposits(); break;
+        if(!confirm('删除这笔存单和全部续期历史？已生成的利息流水将保留。')) break;
+        await jdel('/api/deposits/'+el.dataset.id+'?version='+el.dataset.version);
+        await refreshAfterWrite(); break;
       }
       case 'tag-add': {
         const name=$('#newTagName').value.trim();
@@ -6458,7 +6552,10 @@ document.addEventListener('click', async e=>{
         await filesPaint();
         break;
       }
-      case 'reminders': openReminderModal(); break;
+      case 'reminders':
+        await loadReminders();
+        if(overlay.classList.contains('hidden'))openReminderModal();
+        break;
       case 'comp-add': {
         const name = await promptName('新公司名称');
         if(!name) break;

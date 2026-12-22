@@ -9,6 +9,7 @@ import os
 import re
 import sys
 import desk_audit
+import deposit_terms
 import desk
 import desk_learning
 if __name__ == "__main__":
@@ -237,6 +238,7 @@ init_db()
 
 def _migrate():
     con = sqlite3.connect(DB_PATH)
+    con.executescript(deposit_terms.SCHEMA)
     cols = [r[1] for r in con.execute('PRAGMA table_info(entries)')]
     if 'note' not in cols:
         con.execute("ALTER TABLE entries ADD COLUMN note TEXT DEFAULT ''")
@@ -497,6 +499,8 @@ def index():
 def bootstrap():
     db = get_db()
     sync_pending_dates(db)      # 待兑付的日期每天归一到今天
+    with _write_lock:
+        deposit_terms.settle_due(db)
     companies = [rowdict(r) for r in db.execute(
         'SELECT * FROM companies ORDER BY sort, id')]
     accounts = [rowdict(r) for r in db.execute(
@@ -509,16 +513,20 @@ def bootstrap():
               'attachments': db.execute('SELECT COUNT(*) c FROM attachments').fetchone()['c']}
     # 定期到期提醒（全部公司）：已到期 / 30天内到期
     today = date.today()
-    due = soon = 0
-    for d in db.execute("SELECT end_date FROM deposits WHERE end_date<>''"):
+    # 与历史和定期页共用同一期次、同一收息状态。待办列表不混入历史存单。
+    reminders = []
+    cutoff = (today+timedelta(days=30)).isoformat()
+    for row in db.execute(deposit_terms.CURRENT+
+            " WHERE d.end_date<>'' AND d.end_date<=? ORDER BY d.end_date,d.company_id,d.id",(cutoff,)):
         try:
-            left = (datetime.strptime(d['end_date'], '%Y-%m-%d').date() - today).days
+            deposit_terms.day(row['end_date'])
         except ValueError:
             continue
-        if left < 0:
-            due += 1
-        elif left <= 30:
-            soon += 1
+        d = deposit_terms.describe(db,dict(row))
+        reminders.append({k:d[k] for k in ('id','company_id','bank','order_no','term_no','end_date',
+            'matured','currency','principal','interest','interest_account_id','account_name','entry_id','status','issue')})
+    due = sum(d['matured'] for d in reminders)
+    soon = len(reminders)-due
     rng = db.execute("SELECT MIN(date) mn, MAX(date) mx FROM entries "
                      "WHERE date IS NOT NULL AND date<>''").fetchone()
     # 每家公司的存单数（导出弹窗据此决定是否显示「定期存款」页的勾选）
@@ -529,7 +537,7 @@ def bootstrap():
         'SELECT company_id, COUNT(*) n FROM cash_counts GROUP BY company_id')}
     return jsonify({'companies': companies, 'accounts': accounts,
                     'tags': tags, 'rates': rates, 'counts': counts,
-                    'dep_alerts': {'due': due, 'soon': soon},
+                    'dep_alerts': {'due': due, 'soon': soon, 'items': reminders},
                     'dep_counts': dep_counts,
                     'cash_counts': cash_count_n,
                     'entry_range': {'min': rng['mn'] if rng else None,
@@ -2132,77 +2140,50 @@ def del_party(pid):
 def list_deposits():
     cid = request.args.get('company_id', type=int)   # 不传＝全部公司
     db = get_db()
-    if cid:
-        rows = db.execute('SELECT * FROM deposits WHERE company_id=? '
-                          'ORDER BY start_date, id', (cid,)).fetchall()
-    else:
-        rows = db.execute('SELECT * FROM deposits '
-                          'ORDER BY company_id, start_date, id').fetchall()
-    return jsonify([rowdict(r) for r in rows])
+    where = ' WHERE d.company_id=?' if cid else ''
+    rows = db.execute(deposit_terms.CURRENT+where+' ORDER BY d.company_id,d.start_date,d.id',
+                      (cid,) if cid else ())
+    return jsonify([deposit_terms.describe(db,dict(r)) for r in rows])
 
 
-def _deposit_fields(data):
-    def fnum(v, d=0.0):
-        try:
-            return float(v)
-        except (TypeError, ValueError):
-            return d
-    start = str(data.get('start_date') or '')
-    end = str(data.get('end_date') or '')
-    if start and not DATE_RE.match(start):
-        return None, '开始日期格式应为 YYYY-MM-DD'
-    if end and not DATE_RE.match(end):
-        return None, '到期日格式应为 YYYY-MM-DD'
-    return {
-        'bank': str(data.get('bank') or '').strip(),
-        'order_no': str(data.get('order_no') or '').strip(),
-        'currency': str(data.get('currency') or 'HKD'),
-        'principal': fnum(data.get('principal')),
-        'period': str(data.get('period') or '').strip(),
-        'rate': fnum(data.get('rate')),
-        'start_date': start, 'end_date': end,
-        'note': str(data.get('note') or '').strip(),
-    }, None
+@app.get('/api/deposits/<int:did>/history')
+def deposit_history(did):
+    db = get_db()
+    try:
+        db.execute('BEGIN')
+        return jsonify(deposit_terms.history(db,did))
+    except ValueError as exc:
+        return bad(str(exc),404)
 
 
 @app.post('/api/deposits')
-def add_deposit():
-    data = request.get_json(force=True)
-    f, err = _deposit_fields(data)
-    if err:
-        return bad(err)
-    db = get_db()
-    cur = db.execute(
-        'INSERT INTO deposits(company_id,bank,order_no,currency,principal,'
-        'period,rate,start_date,end_date,note) VALUES(?,?,?,?,?,?,?,?,?,?)',
-        (data.get('company_id'), f['bank'], f['order_no'], f['currency'],
-         f['principal'], f['period'], f['rate'], f['start_date'],
-         f['end_date'], f['note']))
-    db.commit()
-    return jsonify({'id': cur.lastrowid})
-
-
 @app.put('/api/deposits/<int:did>')
-def upd_deposit(did):
+@app.post('/api/deposits/<int:did>/renew')
+def save_deposit(did=None):
     data = request.get_json(force=True)
-    f, err = _deposit_fields(data)
-    if err:
-        return bad(err)
+    if not isinstance(data,dict):
+        return bad('请填写存单信息')
     db = get_db()
-    db.execute(
-        'UPDATE deposits SET bank=?, order_no=?, currency=?, principal=?, '
-        'period=?, rate=?, start_date=?, end_date=?, note=? WHERE id=?',
-        (f['bank'], f['order_no'], f['currency'], f['principal'], f['period'],
-         f['rate'], f['start_date'], f['end_date'], f['note'], did))
-    db.commit()
-    return jsonify({'ok': True})
+    try:
+        with _write_lock, db:
+            db.execute('BEGIN IMMEDIATE')
+            record = deposit_terms.save(db,data,did,renew=bool(did and request.method=='POST'))
+        return jsonify(ok=True,**record)
+    except ValueError as exc:
+        return bad(str(exc))
 
 
 @app.delete('/api/deposits/<int:did>')
 def del_deposit(did):
     db = get_db()
-    db.execute('DELETE FROM deposits WHERE id=?', (did,))
-    db.commit()
+    with _write_lock, db:
+        db.execute('BEGIN IMMEDIATE')
+        d = deposit_terms.current(db,did) if db.execute('SELECT 1 FROM deposits WHERE id=?',(did,)).fetchone() else None
+        if not d:
+            return bad('存单已删除',404)
+        if (d['term_no']>1 or d['interest_account_id'] or request.args.get('version')) and request.args.get('version')!=deposit_terms.version(d):
+            return bad('存单已变更，请刷新后重新核对',409)
+        db.execute('DELETE FROM deposits WHERE id=?', (did,))
     return jsonify({'ok': True})
 
 
@@ -4523,6 +4504,18 @@ except Exception as _e:
     print('[agent] MCP 预热跳过:', _e)
 
 
+def deposit_clock():
+    # 浏览器关闭时也处理到期。通过与启动相同的请求上下文保留备份、结账保护和操作日志。
+    tick = threading.Event()
+    while True:
+        try:
+            with _write_lock, app.test_request_context('/api/bootstrap'):
+                deposit_terms.settle_due(get_db())
+        except Exception:
+            app.logger.exception('到期利息检查失败，将自动重试')
+        tick.wait(60)
+
+
 if __name__ == '__main__':
     if os.environ.get('NO_BROWSER') != '1':
         if port_open():
@@ -4532,4 +4525,5 @@ if __name__ == '__main__':
         threading.Timer(1.2, lambda: webbrowser.open(
             f'http://127.0.0.1:{PORT}')).start()
     print(f'日记账 BI 系统 已启动: http://127.0.0.1:{PORT}')
+    threading.Thread(target=deposit_clock,daemon=True,name='deposit-clock').start()
     app.run(host='127.0.0.1', port=PORT, debug=False)

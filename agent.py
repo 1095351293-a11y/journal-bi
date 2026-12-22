@@ -435,12 +435,14 @@ def t_company_summary(args):
 
 
 def t_list_deposits(args):
+    from deposit_terms import interest as term_interest
     cond, p = [], []
     if args.get('company_id'):
         cond.append('d.company_id=?')
         p.append(int(args['company_id']))
     where = ('WHERE ' + ' AND '.join(cond)) if cond else ''
-    rr = rows(f'SELECT d.*, c.name company_name FROM deposits d '
+    rr = rows('SELECT d.*, c.name company_name,t.term_no,t.entry_id,t.account_id interest_account_id,t.issue,t.posted_cents '
+              'FROM deposits d LEFT JOIN deposit_terms t ON t.deposit_id=d.id AND t.snapshot IS NULL '
               f'JOIN companies c ON c.id=d.company_id {where} '
               f'ORDER BY d.end_date, d.id', p)
     today = date.today()
@@ -457,15 +459,21 @@ def t_list_deposits(args):
                     - datetime.strptime(d['start_date'], '%Y-%m-%d').date()).days
         except (ValueError, TypeError):
             pass
-        interest = (d['principal'] * d['rate'] * days / 365) if days else 0
+        try:
+            interest = term_interest(d)/100
+        except ValueError:
+            interest = None
         out.append({
+            'deposit_id':d['id'],'company_id':d['company_id'],'term_no':d['term_no'] or 1,
+            'interest_account_id':d['interest_account_id'],'original_interest_entry_id':d['entry_id'],
+            'original_interest_amount':d['posted_cents']/100 if d['entry_id'] else None,'issue':d['issue'],
             'company': d['company_name'], 'bank': d['bank'],
             'order_no': d['order_no'], 'currency': d['currency'],
             'principal': money(d['principal']), 'rate': d['rate'],
             'start_date': d['start_date'], 'end_date': d['end_date'],
-            'days': days, 'interest_est': money(interest),
+            'days': days, 'interest_est': interest,
             'days_to_maturity': left,
-            'matured': (left is not None and left < 0),
+            'matured': (left is not None and left <= 0),
         })
         target = f'deposits:{d["company_id"]}'
         if len(links) < LINK_PER_TOOL and all(x['target'] != target for x in links):

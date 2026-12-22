@@ -665,3 +665,28 @@ body.agent-open #jrTable .desc-cell{min-width:136px}
 .ag-answer .ag-total-value{font-size:24px;font-weight:650;line-height:1.45;letter-spacing:-.4px}
 .ag-total-value small{font-size:14px;letter-spacing:0;color:#456180}
 .ag-total-note{font-size:12px;color:#86611f}
+
+/* 定期收息与续期 */
+.dep-table td:not(.dep-note){white-space:nowrap}
+.dep-table small,#depForm small{display:block;color:var(--muted);font-size:12px;line-height:1.55;margin-top:3px}
+.dep-table small{max-width:155px;white-space:normal;overflow-wrap:anywhere}
+.dep-table .dep-note{min-width:65px;max-width:230px;overflow-wrap:anywhere}
+.dep-table .dep-actions,.dep-table thead th:last-child{position:sticky;right:0;background:#fff;box-shadow:-1px 0 #e4ecf5}
+.dep-table thead th:last-child{z-index:3;background:#f8fafc}
+.dep-state{font:inherit;font-weight:600;color:#1961c2;cursor:pointer;background:none;border:none;padding:2px 0}
+.dep-state:hover{text-decoration:underline}
+.dep-state.posted,.dep-detail b{color:#087252}
+.dep-state.warn,#depForm small.red{color:#bc4b1c}
+.dep-summary{padding:12px 15px;background:#eef5ff;border-radius:10px;color:#264c7a;font-size:13px;line-height:1.8;margin-bottom:16px}
+.dep-summary .field{margin-top:8px}
+.dep-timeline{margin-left:6px;border-left:2px solid #d6e4fa;padding-left:18px;font-size:13px;line-height:1.95;font-variant-numeric:tabular-nums}
+.dep-timeline section{position:relative;padding:0 0 14px;overflow-wrap:anywhere}
+.dep-timeline section+section{border-top:1px solid #edf1f7;padding-top:13px}
+.dep-timeline header{display:flex;justify-content:space-between;flex-wrap:wrap;color:#405d7b}
+.dep-timeline header b{font-size:15px}
+.dep-timeline header b:before{content:'';position:absolute;left:-25px;margin-top:9px;border-radius:50%;background:#b6cbe9;width:12px;height:12px}
+.dep-timeline section:first-child header b{color:#195ece}
+.dep-timeline section:first-child header b:before{background:#2563eb}
+#depForm .field{min-width:0}
+#depForm .inp{width:100%;min-width:0}
+@media(max-width:640px){#depForm .form-grid{grid-template-columns:minmax(0,1fr)}.dep-table .dep-actions{position:static}}

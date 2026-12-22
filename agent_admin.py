@@ -509,11 +509,17 @@ def t_manage_deposit(args):
         if not row:
             return {'error': '找不到这笔定期存款，先 list_deposits 拿 id'}, []
         f = _dep_fields(args, row)
+        if db.execute('SELECT 1 FROM deposit_terms WHERE deposit_id=? AND (account_id IS NOT NULL OR term_no>1)',(did,)).fetchone():
+            return {'error':'该存单已设置收息或续期，请在定期存款页面核对后修改'}, []
         db.execute(
             'UPDATE deposits SET bank=?, order_no=?, currency=?, principal=?, '
-            'period=?, rate=?, start_date=?, end_date=?, note=? WHERE id=?',
+            'period=?, rate=?, start_date=?, end_date=?, note=? WHERE id=? '
+            'AND NOT EXISTS(SELECT 1 FROM deposit_terms WHERE deposit_id=deposits.id AND (account_id IS NOT NULL OR term_no>1))',
             (f['bank'], f['order_no'], f['currency'], f['principal'], f['period'],
              f['rate'], f['start_date'], f['end_date'], f['note'], did))
+        if not db.execute('SELECT changes()').fetchone()[0]:
+            db.rollback()
+            return {'error':'存单已变更，请重新查询'}, []
         db.commit()
         res = {'ok': True, 'id': did, 'message': f'定期存款 #{did} 已更新'}
         _audit('manage_deposit', 'update', args, res, sid)
@@ -528,7 +534,10 @@ def t_manage_deposit(args):
                   f"（{row['start_date']}~{row['end_date']}）记录会被删除")
         if not _approved(args):
             return _need_confirm('删除定期存款记录', impact, 'manage_deposit', args, sid), []
-        db.execute('DELETE FROM deposits WHERE id=?', (did,))
+        if not db.execute('DELETE FROM deposits WHERE id=? AND NOT EXISTS(SELECT 1 FROM deposit_terms '
+                          'WHERE deposit_id=deposits.id AND (account_id IS NOT NULL OR term_no>1))',(did,)).rowcount:
+            db.rollback()
+            return {'error':'存单已设置收息、续期或已删除，请在定期存款页面核对'}, []
         db.commit()
         res = {'ok': True, 'message': f'已删除定期存款 #{did}'}
         _audit('manage_deposit', 'delete', args, res, sid)
