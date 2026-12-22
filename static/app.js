@@ -7230,7 +7230,11 @@ async function renderPrint(){
   // 定位票据时以编辑器实际导入的清单为准，无需父窗口先串行请求一遍。
   if(!target && !JBP.tpls.length) await jbpLoadTpls();
   if(S.view!=='print'||location.hash!==renderHash)return;
-  if(JBP.target && !target && !JBP.src){ JBP.tplId=JBP.tplPin; JBP.why=''; }
+  if(!target && !JBP.src && JBP.tplPin){
+    /* 刷新后 tplPin 已从 localStorage 恢复，也要同步到下拉框实际使用的 tplId。 */
+    JBP.tplId=JBP.tplPin;
+    JBP.why='';
+  }
   JBP.ready=false; JBP.state=null; JBP.target=target;
   if(target){
     JBP.aiCtl?.abort();

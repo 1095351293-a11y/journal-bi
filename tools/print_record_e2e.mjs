@@ -118,6 +118,15 @@ try {
   }, TPL_NAME);
   await sleep(800);
 
+  /* 用户手选的模板必须在刷新后仍保持，不应回到第一套模板。 */
+  await page.reload({ waitUntil: 'networkidle2', timeout: 30000 });
+  await page.waitForSelector('.jbp-item', { timeout: 20000 });
+  await page.waitForFunction(
+    () => /已连接/.test(document.querySelector('#jbpConn')?.textContent || ''),
+    { timeout: 20000, polling: 300 }).catch(() => {});
+  const afterReloadTpl = await page.$eval('#jbpTpl', el => el.selectedOptions[0]?.textContent.trim() || '');
+  ok(afterReloadTpl === TPL_NAME, `刷新后仍保持模板 = ${TPL_NAME}（读到 ${afterReloadTpl}）`);
+
   const before = await snap();
   ok(!!before && before.tplName === TPL_NAME, `当前模板 = ${TPL_NAME}（读到 ${before && before.tplName}）`);
   log('改动前记录:', before.records.length, '当前:', before.recName);
