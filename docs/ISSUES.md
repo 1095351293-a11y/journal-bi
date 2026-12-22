@@ -19,6 +19,7 @@
 | 定期存款 | [仅在侧栏提醒未来 1 至 10 天到期的存单](#dec22-badge) | [`af08034`](https://github.com/1095351293-a11y/journal-bi/commit/af0803445e277d799dd4b9dff244ad7267d61822) |
 | 定期存款 | [自动收息、续期和历史流水](#dec22-deposit) | [`af08034`](https://github.com/1095351293-a11y/journal-bi/commit/af0803445e277d799dd4b9dff244ad7267d61822) |
 | 票据打印 | [确认打印和打印记录文案](#dec22-print-copy) | [`0886598`](https://github.com/1095351293-a11y/journal-bi/commit/0886598f0afe49f1c4e0eb6b72ba6426c86c1731) |
+| 票据打印 | [刷新后保留手选模板](#dec22-print-template-refresh) | [`a2d5f22`](https://github.com/1095351293-a11y/journal-bi/commit/a2d5f222b75e4052f484e32961dc8629592b7dfd) |
 
 <a name="dec22-print-copy"></a>
 
@@ -29,6 +30,17 @@
 - **涉及文件**  `static/ticket.js`、`static/app.js`、`static/index.html`。
 - **验证**  Node 脚本语法检查、银行对账回归和页面后端回归通过。无头浏览器界面测试本次启动阶段超时，未据此宣称通过。
 - **代码提交**  `0886598f0afe49f1c4e0eb6b72ba6426c86c1731`。
+
+<a name="dec22-print-template-refresh"></a>
+
+### 票据打印刷新后保留手选模板
+
+- **现象**  在“票据打印”里选择其他模板，刷新页面后下拉框又回到第一套模板。
+- **原因**  选择结果已经保存在浏览器，但刷新重建页面时没有把已保存的模板恢复到实际使用的模板变量。
+- **处理**  页面初始化时同步恢复已保存的模板，并加入刷新回归检查。
+- **涉及文件**  `static/app.js`、`static/index.html`、`tools/print_record_e2e.mjs`。
+- **验证**  Node 语法检查通过。完整浏览器回归本次没有运行，避免操作正式账本环境。
+- **代码提交**  `a2d5f222b75e4052f484e32961dc8629592b7dfd`。
 
 <a name="dec22-assistant"></a>
 
