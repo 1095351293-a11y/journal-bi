@@ -133,7 +133,16 @@ def match(db, cid, d):
     if cid in PLAN_COMPANIES:
         data = subjects.suggest(db,cid,[dict(text=text,party=party,direction=dr)])
     else:
-        data = dict(codes=[],items=[dict(code=None,reason='')])
+        # 未纳入月度报表的公司只用通用摘要词，不套用其他公司的规则或历史。
+        try:
+            codes = subjects.catalog()[1]
+        except (ValueError, FileNotFoundError):
+            codes = {}
+        code = subjects.fallback(text, dr)
+        if codes.get(code, {}).get('direction') != dr or codes[code]['hasChildren']:
+            code = None
+        data = dict(codes=list(codes.values()), generic=True,
+                    items=[dict(code=code, reason='通用关键词' if code else '待确认')])
     if not text:
         return data
     item = data['items'][0]

@@ -223,12 +223,14 @@ def register(api):
                         return result
                 return dict(reconcile(db,acc,m,rows,errors),account=acc['id'],month=m,months=months)
             if action in ('subjects','subject-ai','extras'):
-                if cid not in PLAN_COMPANIES:
-                    raise ValueError('该公司不在资金计划范围内')
                 if action=='subject-ai':
                     if not post:
                         return api.bad('请点击 AI 识别',405)
+                    if not db.execute('select 1 from companies where id=?',(cid,)).fetchone():
+                        raise ValueError('请选择有效的流水所属公司')
                     return subjects.recognize(db,cid,d)
+                if cid not in PLAN_COMPANIES:
+                    raise ValueError('该公司不在资金计划范围内')
                 if action=='subjects':
                     return subjects.suggest(db,cid,d.get('rows',[]))
                 period(m)

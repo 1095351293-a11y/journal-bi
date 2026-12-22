@@ -101,6 +101,11 @@ const EntryEditor={
       }
     };
     let start;
+    let emptyLabel='请选择项目';
+    const emptyState=label=>{
+      emptyLabel=label;
+      if(select.options[0])select.options[0].textContent=label;
+    };
     const options=()=>{
       const groups=new Map();
       for(const c of catalog.filter(c=>(both||c.direction===direction)&&!c.hasChildren)){
@@ -108,7 +113,7 @@ const EntryEditor={
         if(!groups.has(title))groups.set(title,[]);
         groups.get(title).push(c);
       }
-      select.innerHTML='<option value="">自动匹配</option>'+
+      select.innerHTML='<option value="">'+esc(emptyLabel)+'</option>'+
         [...groups].map(([title,choices])=>`<optgroup label="${esc(title)}">${choices.map(c=>
           `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</optgroup>`).join('')+
         '<option value="free">手动填写其他项目…</option>';
@@ -126,7 +131,15 @@ const EntryEditor={
       if(mode==='free'){select.value='free';status.textContent='手动填写';return}
       select.value=choice?String(choice.id):'';
       raw.value=choice?'【计划'+choice.id+'】'+choice.name:'';
-      status.textContent=source;
+      if(choice){
+        emptyState('重新按摘要匹配');status.textContent=source;
+      }else if(!fields.description.value.trim()){
+        emptyState('请选择项目');status.textContent='';
+      }else if(source==='不计入计划'){
+        emptyState('不计入计划');status.textContent='按公司规则不计入计划';
+      }else{
+        emptyState('未识别，请手动选择');status.textContent='未识别到资金计划项目';
+      }
     };
     const refresh=()=>{
       const text=fields.description.value.trim(),party=learner.flags().party?'':fields.party.value.trim();
@@ -153,7 +166,7 @@ const EntryEditor={
       clearTimeout(timer);timer=null;loading=null;
       if((switched&&mode!=='free')||(mode==='ai'&&text!==previousText)||(mode==='saved'&&text!==previousText&&saved.startsWith('【计划')))mode='auto';
       previousText=text;
-      const available=[2,10,11,12].includes(+company);
+      const available=!!company;
       if(mode==='auto'&&(available||switched))raw.value='';
       if(!available)mode='free';
       else if(switched&&mode==='free'&&!raw.value)mode='auto';
@@ -166,12 +179,13 @@ const EntryEditor={
         if(mode!=='auto')select.value=current;
       }
       if(mode!=='auto'&&catalog.length&&!switched)status.textContent=mode==='manual'?'手动选择':mode==='saved'?'已保存':mode==='ai'?'AI 识别':'手动填写';
-      if(mode==='auto'){select.value='';status.textContent=text?'匹配中…':''}
+      if(mode==='auto'){select.value='';emptyState(text?'正在匹配…':'请选择项目');status.textContent=text?'匹配中…':''}
       const query=async()=>{
         try{
           const data=await jpost('/api/desk/learn-match',{company,text,party,direction:dir,entry:entry.id||0,fillParty:learner.canFillParty(),preserve:!!entry.id&&text===entry.description});
           if(id!==revision||!form.isConnected)return;
           if(available){
+            if(!data.codes.length)throw Error('缺少项目目录');
             const current=select.value;
             catalog=data.codes;options();ai.disabled=!text||ai.textContent==='识别中…';
             const item=data.items[0];

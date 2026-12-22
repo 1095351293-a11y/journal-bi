@@ -90,11 +90,19 @@ def recognize(db, cid, data):
     direction = data.get('direction')
     if not text or len(text)>1000 or direction not in ('in','out'):
         raise ValueError('请检查摘要和收支方向')
-    result = suggest(db,cid,[dict(text=text,direction=direction)])
-    if result['items'][0]['reason']=='不计入计划':
-        raise ValueError('该笔按公司规则不计入资金计划')
+    from desk_plan import PLAN_COMPANIES
+    if cid in PLAN_COMPANIES:
+        result = suggest(db,cid,[dict(text=text,direction=direction)])
+        if result['items'][0]['reason']=='不计入计划':
+            raise ValueError('该笔按公司规则不计入资金计划')
+        codes = result['codes']
+    else:
+        # 日记账项目不等于月度报表资格。仅参考公共目录，不借用别家账本或规则。
+        codes = catalog()[1].values()
     choices = {x['id']:x['activity']+' / '+x['parent']+' / '+x['name']
-               for x in result['codes'] if x['direction']==direction and not x['hasChildren']}
+               for x in codes if x['direction']==direction and not x['hasChildren']}
+    if not choices:
+        raise ValueError('当前收支方向没有可用的资金计划子项目，请手动填写')
     cfg = _cfg()
     if not _usable(cfg):
         raise ValueError('请先在助手设置中配置 AI 模型，或手动选择项目')
