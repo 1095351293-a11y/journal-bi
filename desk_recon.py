@@ -43,7 +43,7 @@ def _sides(rows):
             -sum(x['value'] for x in rows if x['value'] < 0))
 
 
-def _groups(rows, entries, reviews):
+def _groups_legacy(rows, entries, reviews):
     # 人工配对按两边逐条校验，其他流水新增或修改不影响已核对的组。
     pools = {side:{_key(x):x for x in items} for side,items in [('bank',rows),('book',entries)]}
     paired, marks = [], {}
@@ -71,10 +71,66 @@ def _groups(rows, entries, reviews):
     return paired + rest
 
 
+def _groups(rows, entries, reviews):
+    """先应用非重复决定形成独立行，再复用既有的人工配对和差异核对。"""
+    splits = [r for r in reviews if r['kind']=='非重复拆分']
+    if not splits:
+        return _groups_legacy(rows, entries, reviews)
+    valid = {s:{_key(x) for x in xs} for s,xs in [('bank',rows),('book',entries)]}
+    tagged = {s:{} for s in valid}
+    for r in splits:
+        if all(set(r['keys'][s]) <= valid[s] for s in valid):
+            for s in valid:
+                for k in r['keys'][s]:
+                    tagged[s].setdefault(k, []).append(r)
+    pairs = [r for r in reviews if r['kind']=='人工匹配']
+    marks = {signature(r['keys']):r for r in reviews if r['kind'] not in ('人工匹配','非重复拆分')}
+    def split_refs(g):
+        return {r['id']:r for s in valid for x in g[s] for r in tagged[s].get(_key(x), [])}
+    groups = []
+    for g in _groups_legacy(rows, entries, pairs):
+        refs = split_refs(g)
+        if refs and g['kind'] not in ('人工匹配','冲账待核'):
+            # 若新流水是拆分行唯一且无歧义的对应方，保留自动匹配；
+            # 原分组内的两行从不凭相同金额擅自配对。
+            unique_new = g['kind']=='已匹配' and not all(
+                any(_key(x) in tagged[s] for x in g[s]) for s in valid)
+            if not unique_new:
+                rest = {s:[] for s in valid}
+                for side in valid:
+                    for x in g[side]:
+                        if _key(x) in tagged[side]:
+                            groups.append(dict(kind='仅银行' if side=='bank' else '仅账本',
+                                               bank=[x] if side=='bank' else [],book=[x] if side=='book' else []))
+                        else:
+                            rest[side].append(x)
+                groups.extend(match(rest['bank'],rest['book']))
+                continue
+        groups.append(g)
+    for g in groups:
+        refs = split_refs(g)
+        if refs:
+            g['splits'] = [dict(id=rid, at=r['at']) for rid,r in refs.items()]
+        keys = {s:sorted(_key(x) for x in g[s]) for s in valid}
+        mark = marks.get(signature(keys))
+        if mark and g['kind']==mark['original']:
+            g.update(kind=mark['kind'],review=mark)
+    return groups
+
+
+def _active_reviews(groups):
+    active = {}
+    for g in groups:
+        for r in [*g.get('splits',[]), *([g['review']] if 'review' in g else [])]:
+            active[r['id']] = r
+    return active
+
+
 def _result(db, account, month, data, book=None):
     obj = dict(book if book is not None else ledger(db, account, month))
     stamp = signature(obj)
-    groups = _groups(data['rows'], obj.pop('rows'), data['reviews'])
+    all_reviews = data['reviews'] + data.get('duplicateReviews', [])
+    groups = _groups(data['rows'], obj.pop('rows'), all_reviews)
     end = db.execute('select balance from desk_bank where account_id=? and month=?',
                      (account['id'],month)).fetchone()
     net = sum(x['value'] for x in data['rows'])
@@ -86,7 +142,7 @@ def _result(db, account, month, data, book=None):
                 banknet=net, booknet=booknet, end=end[0] if end else None,
                 adjusted=end[0]-net+booknet if end else None,
                 version=data['version'], savedAt=data['savedAt'], sign=data['sign'],
-                invalidated=len(data['reviews'])-sum('review' in g for g in groups))
+                invalidated=len(all_reviews)-len(_active_reviews(groups)))
 
 
 def restore(db, account, month):
@@ -126,7 +182,8 @@ def save(db, account, month, rows, errors, sign, replace):
     data = dict(identity=_account_key(account), rows=current, errors=errors,
                 months=months, skipped=skipped,
                 sign=sign or 'auto', savedAt=datetime.now().strftime('%Y-%m-%d %H:%M'),
-                reviews=old['reviews'] if old else [])
+                reviews=old['reviews'] if old else [],
+                duplicateReviews=old.get('duplicateReviews', []) if old else [])
     _write(db,account,month,data)
     return _result(db,account,month,data)
 
@@ -143,13 +200,17 @@ def review(db, account, month, d):
         db.execute('delete from desk_recon where account_id=? and month=?',(account['id'],month))
         return
     groups = current['groups']
-    reviews = [g['review'] for g in groups if 'review' in g]
+    active = _active_reviews(groups)
+    reviews = [r for r in data['reviews'] + data.get('duplicateReviews', []) if r['id'] in active]
     if op=='undo':
+        before = len(reviews)
         reviews = [r for r in reviews if r['id']!=d.get('id')]
-        if len(reviews)==len(data['reviews'])-current['invalidated']:
+        if len(reviews)==before:
             raise ValueError('找不到这条人工确认')
     else:
         pending = [g for g in groups if 'review' not in g and g['kind']!='已匹配']
+        if op not in ('duplicate','separate'):
+            pending = [g for g in pending if g['kind']!='疑似重复']
         picks = {}
         keys = {}
         for s in ('bank','book'):
@@ -163,7 +224,25 @@ def review(db, account, month, d):
             keys[s] = sorted(_key(x) for x in picks[s])
         original = next((g['kind'] for g in pending if all(
             sorted(_key(x) for x in g[s])==keys[s] for s in keys)), None)
-        if op=='pair':
+        extra = {}
+        if op in ('duplicate','separate'):
+            if original!='疑似重复':
+                raise ValueError('请选择一整组当前仍未判定的疑似重复流水')
+            kind = '非重复拆分' if op=='separate' else '已确认重复'
+            if op=='duplicate':
+                repeated = d.get('repeated')
+                if not isinstance(repeated,dict) or set(repeated)!=set(keys):
+                    raise ValueError('请指明哪一侧的哪些行重复')
+                for side, selected in repeated.items():
+                    available = {x['id'] for x in picks[side]}
+                    if (not isinstance(selected,list) or any(type(x)!=int for x in selected)
+                            or len(set(selected))!=len(selected) or not set(selected)<=available
+                            or (selected and set(selected)==available)):
+                        raise ValueError('被标为重复的一侧必须至少保留一条原始记录')
+                if not any(repeated.values()):
+                    raise ValueError('请至少标记一条重复行')
+                extra['repeated'] = repeated
+        elif op=='pair':
             if not all(picks.values()) or _sides(picks['bank'])!=_sides(picks['book']):
                 raise ValueError('人工匹配需要同时选择两侧流水，且收入、支出须分别一致')
             kind = '人工匹配'
@@ -177,6 +256,8 @@ def review(db, account, month, d):
         if len(note)>200:
             raise ValueError('核对说明不能超过 200 字')
         reviews.append(dict(id=uuid4().hex, keys=keys, kind=kind, original=original,
-                            note=note, at=datetime.now().strftime('%Y-%m-%d %H:%M')))
-    data['reviews'] = reviews
+                            note=note, at=datetime.now().strftime('%Y-%m-%d %H:%M'), **extra))
+    special = {'非重复拆分','已确认重复'}
+    data['reviews'] = [r for r in reviews if r['kind'] not in special]
+    data['duplicateReviews'] = [r for r in reviews if r['kind'] in special]
     _write(db,account,month,data)

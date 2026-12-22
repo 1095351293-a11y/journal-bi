@@ -103,7 +103,7 @@ const Reports={
     const r=this.recon.result;
     Desk.csv('银行调节表_'+this.recon.month,[[accById(this.recon.aid).name,this.recon.month,accById(this.recon.aid).currency],['账面期末','银行净发生','账本净发生','网银期末','调节后','余差'],
       [r.closing/100,r.banknet/100,r.booknet/100,r.end==null?'':r.end/100,r.adjusted==null?'':r.adjusted/100,r.adjusted==null?'':(r.adjusted-r.closing)/100],
-      ['状态','来源','编号','日期','摘要','对方','发生额'],...r.groups.flatMap(g=>['bank','book'].flatMap(k=>g[k].map(x=>[g.kind,k==='bank'?'银行':'账本',x.source||x.id,x.date,x.description,x.party,x.value/100]))),...r.errors.map(x=>['未解析',x])]);
+      ['状态','来源','编号','日期','摘要','对方','发生额','重复判定'],...r.groups.flatMap(g=>['bank','book'].flatMap(k=>g[k].map(x=>[g.kind,k==='bank'?'银行':'账本',x.source||x.id,x.date,x.description,x.party,x.value/100,g.review?.repeated?.[k]?.includes(x.id)?'重复行':g.review?.kind==='已确认重复'?'未标记为重复':g.splits?.length?'非重复，已拆分':'']))),...r.errors.map(x=>['未解析',x])]);
   },
   async supply(){
     const {aid,month,result}=this.recon;

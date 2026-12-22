@@ -118,6 +118,84 @@ def check(tmp):
     post('entries/batch', expected=409, entries=rows, bank_check=missing)
     post('entries/batch', expected=409, entries=rows, bank_check=dict(missing,version='expired'))
     assert load(month='2026-02') == result
+    # 与截图同型：同日同额两条银行手续费只对应一条账本；另测镜像及跨日。
+    scope3 = dict(jan, month='2026-03')
+    eid = entry('2026-03-22',4.5,'重复候选账本')
+    first = '交易日期,支出,摘要\n2026-03-22,4.50,手续费\n2026-03-22,4.50,手续费\n'
+    def saved3():
+        return load(month='2026-03')
+    def decide3(r, op, expected=200, **payload):
+        rr = c.post('/api/desk/bank-review', json=dict(scope3, version=r['version'],stamp=r['stamp'],op=op,**payload))
+        assert rr.status_code == expected or expected==400 and rr.status_code==409, (op,rr.status_code,rr.json)
+    raw = upload(first, month='2026-03')
+    orig = raw['groups'][0]
+    bids = [x['id'] for x in orig['bank']]
+    full = dict(book=[eid],bank=bids)
+    assert orig['kind']=='疑似重复' and len(bids)==2
+    for kw in [{}, {'bank':[], 'book':[]}, {'bank':bids,'book':[]},
+               {'bank':[], 'book':[eid]}, {'bank':[999], 'book':[]},
+               {'bank':[True], 'book':[]}, {'bank':[bids[0],bids[0]], 'book':[]}]:
+        decide3(raw,'duplicate',400,**full,repeated=kw)
+    decide3(raw,'separate',400,book=[eid],bank=[bids[0]])
+    decide3(raw,'pair',400,book=[eid],bank=[bids[0]])
+    decide3(raw,'checked',400,**full)
+    assert saved3()==raw
+    decide3(raw,'duplicate',**full,repeated={'bank':[bids[1]],'book':[]},note='原单核实')
+    confirmed = saved3()
+    assert confirmed['counts']=={'已确认重复':1} and confirmed['pending']==confirmed['invalidated']==0
+    assert confirmed['groups'][0]['review']['repeated']['bank']==[bids[1]]
+    assert (confirmed['banknet'],confirmed['booknet'])==(-900,-450)
+    assert upload(first,month='2026-03')==confirmed
+    decide3(raw,'separate',400,**full)
+    decide3(confirmed,'undo',id=confirmed['groups'][0]['review']['id'])
+    assert saved3()['counts']=={'疑似重复':1}
+    decide3(saved3(),'separate',**full)
+    separate = saved3()
+    assert separate['counts']=={'仅账本':1,'仅银行':2} and separate['pending']==3
+    assert separate['invalidated']==0 and all(g.get('splits') for g in separate['groups'])
+    split_id = separate['groups'][0]['splits'][0]['id']
+    assert all(g['splits'][0]['id']==split_id for g in separate['groups'])
+    decide3(separate,'pair',book=[eid],bank=[bids[1]])
+    chosen = saved3()
+    assert chosen['counts']=={'人工匹配':1,'仅银行':1} and chosen['pending']==1 and chosen['invalidated']==0
+    only = next(g for g in chosen['groups'] if g['kind']=='仅银行')
+    assert only['bank'][0]['id']==bids[0] and not only.get('review')
+    reviewed = next(g for g in chosen['groups'] if g['kind']=='人工匹配')['review']
+    decide3(chosen,'undo',id=reviewed['id'])
+    assert saved3()['counts']==separate['counts'] and saved3()['invalidated']==0
+    decide3(saved3(),'undo',id=split_id)
+    assert saved3()['counts']=={'疑似重复':1}
+    decide3(saved3(),'separate',**full)
+    decide3(saved3(),'pair',book=[eid],bank=[bids[1]])
+    prechange=saved3()
+    new_id=entry('2026-03-22',4.5,'新入账的另一笔手续费')
+    fresh=saved3()
+    assert fresh['counts']=={'人工匹配':1,'已匹配':1} and fresh['pending']==fresh['invalidated']==0
+    assert fresh['banknet']==fresh['booknet']==-900
+    assert next(g for g in fresh['groups'] if g['kind']=='已匹配')['book'][0]['id']==new_id
+    decide3(prechange,'undo',400,id=reviewed['id'])
+    assert c.delete(f'/api/entries/{eid}').status_code==200
+    assert saved3()['invalidated']==2 and saved3()['counts']=={'疑似重复':1}
+    # 没有账本对应项，不能从疑似组中无意排除全部银行流水。
+    scope3['month']='2026-04'
+    raw=upload(first.replace('2026-03','2026-04'),month='2026-04')
+    onlybank=[x['id'] for x in raw['groups'][0]['bank']]
+    decide3(raw,'duplicate',book=[],bank=onlybank,repeated={'bank':[onlybank[1]],'book':[]})
+    r=load(month='2026-04')
+    assert r['pending']==0 and (r['banknet'],r['booknet'])==(-900,0)
+    # 镜像：同额两条账本对一条银行，含跨日候选。
+    scope3['month']='2026-05'
+    b1=entry('2026-05-21',4.5,'甲')
+    b2=entry('2026-05-23',4.5,'乙')
+    raw=upload('交易日期,支出,摘要\n2026-05-22,4.50,手续费\n',month='2026-05')
+    g=raw['groups'][0]; assert g['kind']=='疑似重复'
+    onebank=[x['id'] for x in g['bank']]
+    decide3(raw,'duplicate',book=[b1,b2],bank=onebank,repeated={'bank':[],'book':[b2]})
+    r=load(month='2026-05')
+    assert r['counts']=={'已确认重复':1} and r['booknet']==-900 and r['banknet']==-450
+    decide3(r,'undo',id=r['groups'][0]['review']['id'])
+    decide3(load(month='2026-05'),'separate',book=[b1,b2],bank=onebank)
+    assert load(month='2026-05')['counts']=={'仅账本':2,'仅银行':1}
 
 
 if __name__ == '__main__':

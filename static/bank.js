@@ -91,7 +91,8 @@ const Bank={
       status.textContent=(id!==aid||month!==r.month?'已自动切换到账单对应范围 · ':'')+
         compById(accById(id).company_id).name+' · '+accById(id).name+' · '+r.month+' · 流水已保存于本机 '+r.savedAt+
         (r.months.length>1?' · 文件月份 '+r.months.join(' / '):'');
-      this.drafts=r.groups.filter(g=>g.kind==='仅银行').map(g=>g.bank[0]).filter(x=>!source.confirmed.has(x.id));
+      const openAmounts=new Set(r.groups.filter(g=>!g.review&&g.kind!=='已匹配').flatMap(g=>g.book.map(x=>x.value)));
+      this.drafts=r.groups.filter(g=>g.kind==='仅银行'&&(!g.splits||!openAmounts.has(g.bank[0].value))).map(g=>g.bank[0]).filter(x=>!source.confirmed.has(x.id));
       result.innerHTML=this.summary(r)+this.grid(r.groups,true)+this.cards();
       $('#matchFilter').onchange=e=>$$('.bankRow[data-kind]',result).forEach(row=>{
         const v=e.target.value;
@@ -116,6 +117,9 @@ const Bank={
       if(source&&detect){source.sign=sign;source.attemptedMonth=month;this.files.set(aid,source)}
     }
   },
+  groupLabel(g){
+    return g.kind==='已匹配'?'已对账':g.splits&&g.kind==='仅银行'?'银行待配对':g.splits&&g.kind==='仅账本'?'账本待配对':g.kind;
+  },
   summary(r){
     const records=r.groups.flatMap(g=>g.bank),pdf=records.some(x=>x.source),num=Reports.num,b=Desk.btn;
     const boc=records.find(x=>x.template==='boc');
@@ -127,7 +131,7 @@ const Bank={
     const done=r.groups.filter(g=>g.kind==='已匹配'||g.kind==='人工匹配').length;
     const other=r.groups.length-done-r.pending;
     return `<div class="panel bankHead"><div class="dline"><h3>核对结果 · ${esc(accById(r.account).currency)}</h3><div class="reviewCounts"><b>已对账 ${done} 组</b><span>待核 ${r.pending} 组</span>${other?`<span>已核未配对 ${other} 组</span>`:''}</div>
-      <div class="dbar"><select class="inp" id="matchFilter" aria-label="匹配结果"><option value="">全部 ${r.groups.length} 组</option><option value="pending">所有待核 · ${r.pending}</option>${Object.entries(r.counts).map(([k,v])=>`<option value="${k}">${k==='已匹配'?'已对账（自动）':k} · ${v}</option>`).join('')}</select>
+      <div class="dbar"><select class="inp" id="matchFilter" aria-label="匹配结果"><option value="">全部 ${r.groups.length} 组</option><option value="pending">所有待核 · ${r.pending}</option>${Object.entries(r.counts).map(([k,v])=>`<option value="${k}">${k==='已匹配'?'已对账（自动）':[...new Set(r.groups.filter(g=>g.kind===k).map(g=>this.groupLabel(g)))].join(' / ')} · ${v}</option>`).join('')}</select>
       ${this.drafts.length?b('核对补录卡片 · '+this.drafts.length,'b.focus','',true):''}${b('导出调节表','r.bankCSV') }${b('助手分析差异','a.diff')}</div></div>
       <div class="kpis">${[['账本期初',r.opening],['账本净发生',r.booknet],['银行净发生',r.banknet],['净差额',r.banknet-r.booknet],['账本期末',r.closing]].map(([k,v])=>`<span>${k}<b>${num(v)}</b></span>`).join('')}</div>
       ${r.invalidated?'<p class="red">原明细已变化，'+r.invalidated+' 组人工确认已失效，请按当前明细核对。</p>':''}
@@ -139,9 +143,9 @@ const Bank={
   grid(groups,paired){
     const count=k=>groups.reduce((n,g)=>n+g[k].length,0);
     const title=(side,name,icon)=>`<div class="${side}Side"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icon}"/></svg>${name}<span>${count(side)} 笔</span></div>`;
-    const cell=(xs,book)=>xs.map(x=>`<div class="bankItem"><span>${esc(x.date.slice(5))}<small>${book?Desk.btn('#'+x.id,'r.peek',x.id):esc(x.source||'第 '+x.id+' 行')}</small></span>
+    const cell=(xs,book,g)=>xs.map(x=>`<div class="bankItem"><span>${esc(x.date.slice(5))}<small>${book?Desk.btn('#'+x.id,'r.peek',x.id):esc(x.source||'第 '+x.id+' 行')}</small></span>
       <span>${esc(x.description||'无摘要')}<small>${esc(x.party)}</small></span>
-      <strong class="${x.value<0?'red':'green'}">${Reports.num(x.value)}</strong></div>`).join('')||`<span class="muted">${!paired?'等待上传流水':book?'暂无对应账目':'暂无对应流水'}</span>`;
+      <strong class="${x.value<0?'red':'green'}">${Reports.num(x.value)}${g.review?.repeated?.[book?'book':'bank']?.includes(x.id)?'<small>已标记重复</small>':''}</strong></div>`).join('')||`<span class="muted">${!paired?'等待上传流水':book?'暂无对应账目':'暂无对应流水'}</span>`;
     const day=g=>(g.book[0]||g.bank[0]).date;
     const b=Desk.btn;
     return `<div class="pairScroll"><div class="pairTable"><div class="bankRow pairTitles">
@@ -153,14 +157,15 @@ const Bank={
       const matched=['已匹配','人工匹配'].includes(g.kind);
       const pending=paired&&!matched&&!g.review;
       return `<div class="bankRow" data-kind="${g.kind}" data-pending="${pending}">
-        <section class="bookSide">${cell(g.book,true)}</section>
-        <aside><span class="bankBadge ${matched?'done':g.review?'checked':pending?'todo':''}">${g.kind==='已匹配'?'已对账':g.kind}</span>
+        <section class="bookSide">${cell(g.book,true,g)}</section>
+        <aside><span class="bankBadge ${matched?'done':g.review?'checked':pending?'todo':''}">${this.groupLabel(g)}</span>
         ${paired&&diff?`<small>差额 ${Reports.num(diff)}</small>`:''}
         ${g.review?`<small>${esc(g.review.at)}${g.review.note?'<br>'+esc(g.review.note):''}</small>${b('撤销确认','b.undoReview',i)}`:''}
-        ${pending?b('人工核对','b.review',i):''}
+        ${g.splits?.map(mark=>`<small>非重复 · 已拆分</small>${b('撤销拆分','b.undoSplit',mark.id)}`).join('')||''}
+        ${pending?(g.kind==='疑似重复'?b('确认重复','b.duplicate',i)+b('不是重复，拆分','b.separate',i):b('人工核对','b.review',i)):''}
         ${g.kind==='仅账本'?b(g.book[0].value<0?'确认已付':'确认已收','b.confirmPayment',i):''}
         ${g.kind==='仅银行'&&this.drafts.includes(g.bank[0])?b('查看补录','b.focus',g.bank[0].id):''}</aside>
-        <section class="bankSide">${cell(g.bank,false)}</section></div>`;
+        <section class="bankSide">${cell(g.bank,false,g)}</section></div>`;
     }).join('')||'<p class="bankEmpty">本月没有可显示的流水</p>'}</div></div>`;
   },
   async decide(state,action){
@@ -187,10 +192,37 @@ const Bank={
     const state=Reports.recon,g=state.result.groups[i];
     if(confirm('撤销这组人工确认并恢复系统匹配？不会修改日记账。'))await this.decide(state,{op:'undo',id:g.review.id});
   },
+  async separate(i){
+    const state=Reports.recon,g=state.result.groups[i];
+    if(!confirm('这组流水不是重复，要逐笔分开核对吗？不会自动决定哪笔与哪笔相配，也不会更改账本或银行金额。'))return;
+    await this.decide(state,{op:'separate',bank:g.bank.map(x=>x.id),book:g.book.map(x=>x.id)});
+  },
+  async undoSplit(id){
+    const state=Reports.recon;
+    if(confirm('撤销“不是重复”的判定，恢复系统分组？已独立确认的配对不会被撤销，账本金额不变。'))await this.decide(state,{op:'undo',id});
+  },
+  duplicate(i){
+    const state=Reports.recon,g=state.result.groups[i];
+    const side=(k,name)=>`<div class="${k}Side"><h4>${name}</h4>
+      ${g[k].map(x=>`<label><input type="checkbox" data-side="${k}" value="${x.id}" ${g[k].length<2?'disabled':''}>
+      <span>${esc(x.date)} · ${esc(k==='book'?'#'+x.id:x.source||'第 '+x.id+' 行')}<br>${esc(x.description)} <small>${esc(x.party)}</small></span><b>${Reports.num(x.value)}</b></label>`).join('')||'<p>无</p>'}</div>`;
+    const dlg=Desk.box('确认重复',`<form class="bankReview"><p>只勾选多出来的重复行；每一侧至少留一条未勾选的原记录。仅作标记，不删除流水，不扣减发生额或差额。</p><section>${side('book','我的日记账')}${side('bank','银行流水')}</section><input class="inp" name="note" maxlength="200" aria-label="判定说明" placeholder="判定说明（选填）"><footer><button class="btn primary" type="submit" disabled>保存重复判定</button></footer></form>`);
+    const form=$('form',dlg),button=$('button[type=submit]',form);
+    const ids=k=>$$('input[data-side="'+k+'"]:checked',form).map(el=>+el.value);
+    form.onchange=()=>{const a=ids('book'),b=ids('bank');button.disabled=!(a.length||b.length)||(a.length>0&&a.length===g.book.length)||(b.length>0&&b.length===g.bank.length)};
+    form.onsubmit=async e=>{
+      e.preventDefault();if(form.dataset.busy||button.disabled)return;
+      form.dataset.busy='1';
+      try{
+        await this.decide(state,{op:'duplicate',bank:g.bank.map(x=>x.id),book:g.book.map(x=>x.id),repeated:{bank:ids('bank'),book:ids('book')},note:form.elements.note.value});
+        dlg.close();
+      }catch(err){alert(err.message)}finally{delete form.dataset.busy}
+    };
+  },
   confirmPayment(i){this.review(i,null,true)},
   review(i,button,payment=false){
     const state=Reports.recon,r=state.result,g=r.groups[i];
-    const pending=r.groups.filter(x=>!x.review&&x.kind!=='已匹配');
+    const pending=r.groups.filter(x=>!x.review&&!['已匹配','疑似重复'].includes(x.kind));
     const label=payment?(g.book[0].value<0?'确认已付':'确认已收'):'人工核对';
     const side=(k,name)=>`<div class="${k}Side"><h4>${name}</h4>
       ${[g,...(payment?[]:pending.filter(x=>x!==g))].flatMap(x=>x[k]).map(x=>
