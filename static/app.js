@@ -3945,7 +3945,7 @@ function agSlimMsgs(msgs){
       superseded: p.superseded || [],
     })),
     route: m.route, turns: m.turns, ms: m.ms, atts: m.atts,
-    model: m.model, ts: m.ts,
+    model: m.model, ts: m.ts, bookingScope: m.bookingScope,
   }));
 }
 function agentLoadSessions(){
@@ -4414,19 +4414,11 @@ function agentMsgHTML(m, idx){
     return `<div class="ag-msg user"><div class="ag-bubble">${m.quote?`<span class="ag-quoted">${esc(m.quote)}</span>`:''}${esc(m.content).replace(/\n/g,'<br>')}${atts}</div></div>`;
   }
   const text = m.content || '', ps = m.proposals || [];
-  const request = S.agent.msgs[idx-1]?.content || '';
-  const detailed = /详细|解释|逐笔|全部列|列出|明细|展开|表格|分析|清单|列表|原因/.test(request);
   const failed = (m.steps||[]).filter(s=>s.ok===false).length;
-  const important = m.error || failed || /失败|异常|注意|未完成|无法|未写入|警告|⚠/.test(text);
   let body = m.error ? `<div class="ag-err">${esc(text)}</div>` : mdToHtml(text.replace(/\b(MOP|CNY|HKD|USD|EUR|GBP|JPY) +(?=[+-]?\d)/g,'$1\u00a0'));
   const total = !m.error && m.evidence?.length && text.match(/^([^。\n]+? [0-9]+ 笔)，合计 ([A-Z]{3}) ([\d,]+\.\d{2})。(.*)$/);
   if(total){
     body=`<div class="ag-total-caption">${esc(total[1])}</div><div class="ag-total-value"><small>${esc(total[2])}</small> ${esc(total[3])}</div>${total[4]?`<div class="ag-total-note">${esc(total[4])}</div>`:''}`;
-  }
-  if(!detailed && !important && (text.length>200 || text.split('\n').filter(Boolean).length>6)){
-    const lead = text.split(/\n|(?<=。)/)[0].replace(/^[#\s]+/,'').replace(/\*\*/g,'').trim();
-    const preview = lead.slice(0,100) + (lead.length>100?'…':'');
-    body = `<details class="ag-long"><summary><span>${esc(preview)}</span></summary>${body}</details>`;
   }
   if(ps.length && ps.every(p=>p.receipt) && /^已(?:记账|修改|写入|合并|导入) \d+ 笔。?$/.test(text))body='';
   const links = agentLinksHTML(m);
@@ -5125,9 +5117,14 @@ async function agentSend(text){
   if(input) input.value = '';
   slashHide();
   S.agent.atts = []; agentPaintAtts();
+  const page = Assist.context();
+  const bookingScope = JSON.stringify([page.company,page.account,new Date().toDateString()]);
   const history = S.agent.msgs
     .filter(m => !m.streaming && ((!m.error && m.content) || m.proposals?.some(p=>p.receipt)))
-    .slice(-20).map(m => ({role: m.role, content: agHistoryText(m)}));
+    .slice(-20).map(m => ({role: m.role, content: agHistoryText(m),
+      closed: !!(m.wrote || m.proposals?.length),
+      boundary: !!(m.atts?.length || m.quote || (m.bookingScope && m.bookingScope!==bookingScope) ||
+        (m.ts && new Date(m.ts).toDateString()!==new Date().toDateString()))}));
   // 被引用的内容只放在助手历史中，避免把旧的写入请求当作本轮指令。
   if(quoted && quoted!==S.agent.msgs.at(-1)){
     const ref='引用的历史回答（仅供定位，金额和状态需重新核实）\n'+quote;
@@ -5142,7 +5139,7 @@ async function agentSend(text){
   }));
   atts.forEach(a => { if(a.fid) sessFids.push(a.fid); });
   const sessionAtts = Array.from(new Set(sessFids)).slice(-20);
-  S.agent.msgs.push({role:'user', quote, content: msg || '（见附件）',
+  S.agent.msgs.push({role:'user', quote, bookingScope, content: msg || '（见附件）',
                      atts: atts.length ? atts : undefined, ts: Date.now()});
   const live = {role:'assistant', content:'', steps:[], route:null,
                 proposals:[], phase:'正在理解问题…', streaming:true, ts: Date.now()};
@@ -5161,8 +5158,8 @@ async function agentSend(text){
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
         message: msg || '请看我上传的附件，说明关键内容',
-        page:Assist.context(), history, sid: agentSid(),
-        company_id: Assist.context().company,          // 界面当前公司：'all' 或公司 id，让 agent 和界面看到同一家
+        page, history, sid: agentSid(),
+        company_id: page.company,
         attachments: atts.map(a => a.fid),
         session_atts: sessionAtts,
       }),

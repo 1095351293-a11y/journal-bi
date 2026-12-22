@@ -90,12 +90,14 @@ def main():
                             [('query_entries',dict(direction='out',sort_by='amount'))])
             proof = next(e['card'] for e in events if e['t']=='evidence')
             assert proof['args']['account_id']==10 and proof['result']['sum_out']==1010
-            for q, args in [('只查余额不要记账',entry),('记一笔','{"amount":'),('新增一笔',dict(entry,direction=''))]:
+            msg, ev = run('记一笔文具费',[('propose_entry',entry)])
+            assert '金额' in msg and not any(e['t'] in ('receipt','proposal') for e in ev)
+            for q, args in [('只查余额不要记账',entry),('记一笔文具费16.5元','{"amount":'),('新增一笔',dict(entry,direction=''))]:
                 _, ev = run(q,[('propose_entry',args)])
                 assert any(e.get('ok') is False for e in ev) and not any(e['t']=='receipt' for e in ev)
             assert not write.w_propose_entry(dict(entry,account_id=None,account='基本户'))[0].get('ok')
             assert not core.route_intent('只核对，不要记账',has_atts=True).get('write')
-            msg, ev = run('记一笔文具费',[('propose_entry',entry)]*2, '已记账。' * 80)
+            msg, ev = run('记一笔文具费16.5元',[('propose_entry',entry)]*2, '已记账。' * 80)
             cards = [e['card'] for e in ev if e['t']=='receipt']
             assert len(cards)==1 and msg=='已记账 1 笔。', (ev,msg)
             assert db.execute('SELECT COUNT(*) FROM entries').fetchone()[0]==7
@@ -109,7 +111,7 @@ def main():
                 assert res['pending_approval'] and not db.execute("SELECT id FROM tags WHERE name='模拟标签'").fetchone()
                 assert write.apply_proposal(res['pid'],ack=True)[0]['ok']
                 assert db.execute("SELECT id FROM tags WHERE name='模拟标签'").fetchone()
-                msg, ev = run('记一笔停车费',[('propose_entry',dict(entry,description='停车费'))], '已写入')
+                msg, ev = run('记一笔停车费16.5元',[('propose_entry',dict(entry,description='停车费'))], '已写入')
                 draft = next(e['proposal'] for e in ev if e['t']=='proposal')
                 assert '已写入' not in msg and not any(e['t']=='receipt' for e in ev)
                 payload, status = write.apply_proposal(draft['pid'],edits={'0':dict(amount=18,direction='out')})

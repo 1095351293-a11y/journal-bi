@@ -44,7 +44,7 @@ try {
   await p.waitForSelector('.ag-receipt.undone');
   assert.ok(!await p.$('.ag-receipt [data-action="receipt-open"]'));
   await p.evaluate(()=>jpost('/api/agent/mode',{mode:'ask'}));
-  await send('记一笔回款');
+  await send('记一笔回款 2689.30');
   await p.waitForSelector('[data-action="prop-confirm"]');
   await p.click('[data-action="prop-confirm"]');
   await p.waitForSelector('.ag-receipt:not(.undone)');
@@ -85,9 +85,9 @@ try {
   assert.equal(await p.$eval('#entryForm [name=description]',n=>n.value),'合同回款');
   await p.click('#entryForm [data-action="modal-close"]');
   await send('长文测试');
-  await p.waitForSelector('.ag-long:not([open])');
-  await p.click('.ag-long>summary');
-  await p.waitForSelector('.ag-long[open]');
+  assert.equal(await p.$('.ag-long'),null);
+  assert.equal(await p.$$eval('.ag-msg.ai .ag-prose',nodes=>nodes.at(-1).innerText.trim()),
+    '结论在前面。'+'详细内容。'.repeat(80));
   await send('查账本概况');
   assert.ok(await p.evaluate(()=>S.agent.msgs.at(-1).evidence?.[0]?.name==='data_overview'));
   await p.click('[data-action="agent-follow"]');

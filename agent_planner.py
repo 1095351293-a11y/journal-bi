@@ -353,13 +353,40 @@ class Turn:
     needs_data: bool
     local: FlowPlan = None
     prompt: str = ''
+    booking: dict = None
 
 
-def prepare(question, route, page, company_id, prior, atts, pending, history, force):
+def prepare(question, route, page, company_id, prior, atts, pending, history, force, booking=None):
     """明确任务走专用计划。非标准表达仍由模型在授权范围内组合工具。"""
     import agent_core as core
     if route['mode']=='direct':
         return Turn(set(),False,False)
+    if booking and booking['status'] and booking.get('amount'):
+        route.update(mode='agent',label='核对这笔流水',read_only=True,write=False)
+        return Turn({'query_entries'},False,True,booking=booking)
+    if booking and not booking['status'] and not route.get('read_only'):
+        import agent_booking
+        subject = booking['parts'][0]
+        if not booking.get('semantic') and not booking.get('amount') and not agent_booking.has_amount(subject):
+            route.update(mode='direct',tools=[],write=False,reply='这笔金额是多少？可以直接发数字。')
+            return Turn(set(),False,False)
+        if (not booking.get('semantic') and booking.get('amount') and not booking.get('direction') and
+                not re.search('收|付|支出|进账|到账|转入|转出',subject)):
+            route.update(mode='direct',tools=[],write=False,
+                         reply=f"金额 {booking['amount']:,.2f}。这笔是收入还是支出？"+
+                         ('' if booking.get('date') else '哪天入账？'))
+            return Turn(set(),False,False)
+        route.update(mode='agent',label='新增一笔流水',write=True)
+        prompt = ('结合未完成的单笔记账任务理解最新补充。业务所属月份保留在摘要中，到账日才是记账日期。'
+                  '先核实账户、日期、收支和金额，查重后只新增这一笔。不能从旧流水猜金额。'
+                  '信息不够只问缺少的字段，不复问已给信息，不做月度汇总。')
+        if booking.get('semantic'):
+            prompt += ('先判断这句话是否仍在补充同一笔，换话题就按新问题回答，取消或查询禁止起草。'
+                       '提取原话中的账户、实际金额、收付和日期，保留已给字段。无法确定只问缺项。'
+                       '本轮仅能提交一笔待确认草稿，不能直接入账。')
+        if booking.get('date'):
+            prompt += '记账日期为'+booking['date']+'。'
+        return Turn(READ|{'propose_entry','list_tags'},True,False,prompt=prompt,booking=booking)
     if not force and not atts:
         plan = local_plan(question,page,company_id,prior)
         if plan:
@@ -374,7 +401,13 @@ def prepare(question, route, page, company_id, prior, atts, pending, history, fo
     query = bool(core._RE_QUERY.search(clean) or core._RE_DATA.search(question)
                  or re.search('查|花了|开销|流水|收支|付款|收款|账本|本周|这周|上周|昨天|今天|总共|入账|记账|哪一笔|那笔|这笔',question))
     # 指令补充必须有待处理的动作。不能因为“短”或者“有历史”就交给全套写工具。
-    last = next((str(x.get('content','')) for x in reversed(history or []) if x.get('role')=='user'),'')
+    last = ''
+    for msg in reversed(history or []):
+        if msg.get('closed') or msg.get('boundary') or '历史回执' in str(msg.get('content','')):
+            break
+        if msg.get('role')=='user':
+            last = str(msg.get('content',''))
+            break
     last_action = re.sub(r'[已未](?:经)?(?:记账|入账)|入账日期|记账日期|刚才那[个笔]','',last)
     prior_write = bool((core._RE_ACTION.search(last_action) or core._RE_WRITE.search(last_action))
                        and not re.search('不要|只查|只读|怎么|如何|是否|有没有|了吗|记住',last))

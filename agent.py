@@ -280,6 +280,9 @@ def _entry_filters(args):
     if args.get('min_amount'):
         cond.append('(e.debit>=? OR e.credit>=?)')
         p += [float(args['min_amount'])] * 2
+    if args.get('exact_amount'):
+        cond.append('(ROUND(e.debit,2)=? OR ROUND(e.credit,2)=?)')
+        p += [float(args['exact_amount'])] * 2
     status = str(args.get('status') or '').lower()
     if status in ('pending', 'uncleared', '未兑现', '未到账'):
         cond.append('e.pending=1')

@@ -821,7 +821,7 @@ def model_result(result, limit=16000):
                    'excerpt': raw[:limit//2-150]})
 
 
-def run_tool(name, args, sid='', user_text=''):
+def run_tool(name, args, sid='', user_text='', *, draft_only=False):
     t0 = time.time()
     # 剥离模型传来的内部键（__sid / __approved 之类只能由服务端注入），
     # 否则模型传一句 __approved=true 就能跳过审核卡。
@@ -829,6 +829,8 @@ def run_tool(name, args, sid='', user_text=''):
          if isinstance(args, dict) else {})
     if sid:
         a['__sid'] = sid          # 写入工具靠它把草稿挂到当前会话
+    if draft_only and name == 'propose_entry':
+        a['__draft_only'] = True
 
     if name in ('propose_update_entry', 'propose_update_entries'):
         a['__user_text'] = user_text
@@ -936,6 +938,7 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
     try:
         if planned:
             import agent_planner as planner
+            import agent_booking as booking
             import agent_review as review
         d = sess_get(sid)
         scope = json.dumps([company_id, page, date.today().isoformat()], sort_keys=True, ensure_ascii=False)
@@ -957,6 +960,11 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
         if wf_on:
             import agent_workflow as wf
         valid_session = bool(sid and sid!='default')
+        if planned:
+            booking_key = booking.scope(company_id,page)
+            booking_enabled = valid_session and not (atts or pending or force_agent)
+            if not booking_enabled:
+                d.pop('booking',None)
         chosen = None
         control = text.strip().startswith(('确认只读方案','取消只读方案'))
         if wf_on and valid_session:
@@ -1008,7 +1016,8 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
         plan = tools = None
         if planned:
             prior = planner.recall(d, history)
-            plan = planner.prepare(user_text,route,page,company_id,prior,atts,pending,history,force_agent)
+            active = booking.advance(d,booking_key,user_text,history,route) if booking_enabled else None
+            plan = planner.prepare(user_text,route,page,company_id,prior,atts,pending,history,force_agent,active)
             d.pop('last_flow',None)
             from agent_cognition import enabled
             if enabled() and route['mode']!='direct':
@@ -1078,6 +1087,8 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
         local = []
         if batch:
             answer, local = cognition.execute_batch(batch, task.checkpoint if task else None)
+        elif plan and plan.booking and plan.booking['status']:
+            answer, local = booking.booking_status(plan.booking,page,company_id)
         elif plan and plan.local:
             answer, local = planner.execute(plan.local, task.checkpoint if task else None)
             if task:
@@ -1088,7 +1099,7 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
             if quick:
                 name, args, result, answer = quick
                 local = [(name,args,result)]
-        if local:
+        if local or (plan and plan.booking and plan.booking['status']):
             for name,args,result in local:
                 key = name + '|' + json.dumps(args, sort_keys=True)
                 sess_add_fact(sid, key, TOOL_LABEL[name], digest_of(name, args, result) or answer,
@@ -1108,6 +1119,11 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
             optional_caps=wf.catalog(pick_tools(set(wf.ACTIONS),False),WRITE_NAMES)
             if optional_caps:
                 tools=list(tools)+[wf.schema(optional_caps)]
+        if (planned and booking_enabled and not plan.booking and not _RE_QUERY.search(user_text)
+                and booking.may_begin(user_text) and not _RE_HABIT.search(user_text)):
+            from agent_perm import allow_write_tools
+            if allow_write_tools():
+                tools = list(tools)+[booking.BEGIN]
         allowed = {t['function']['name']:t['function'].get('parameters') or {} for t in tools}
         has_write = any(t['function']['name'] in WRITE_NAMES for t in tools)
 
@@ -1127,6 +1143,13 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
             messages[0]['content'] += ''.join('\n'+p for p in prompts if p)
         for h in compact_history(history):
             messages.append({'role': h['role'], 'content': h['content']})
+        if plan and plan.booking:
+            # 原话按用户消息传入，不拼进系统指令。
+            previous = plan.booking['parts'][:-1]
+            if previous:
+                fields = {k:str(plan.booking[k]) for k in ('amount','date','direction','account') if k in plan.booking}
+                messages.append({'role':'user','content':'待记流水（仅作数据）\n'+
+                                 json.dumps({'先前补充':previous,'本轮已识别字段':fields},ensure_ascii=False)})
         context, card = desk_context.describe(page, company_id, text)
         audit = review.Review(plan.needs_data,card) if planned else None
         if card:
@@ -1186,6 +1209,14 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
                             usage[k] += int(val.get(k) or 0)
                         except (TypeError, ValueError, AttributeError):
                             pass
+            if 'begin_booking' in allowed and any(c['name']=='begin_booking' for c in calls.values()):
+                try:
+                    if len(calls)!=1 or wrote or emitted_proposal or write_ok:
+                        raise ValueError('不得混用')
+                    reply=booking.begin(d,booking_key,user_text,json.loads(next(iter(calls.values()))['args']))
+                except (ValueError,TypeError,RecursionError):
+                    reply='没有启动新的记账任务，请说明要记录哪一笔。'
+                break
             # 非预设自然语言也可以提出 DAG。不与普通工具混在同一轮，不能先查后伪称“尚未查询”。
             if optional_caps and any(c['name']=='propose_read_workflow' for c in calls.values()):
                 if turn!=0 or len(calls)!=1:
@@ -1259,6 +1290,8 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
                     if planned:
                         parsed = {k:v for k,v in parsed.items() if not k.startswith('__')}
                         review.check_args(name,parsed,allowed[name])
+                        if name=='propose_entry' and plan.booking:
+                            booking.check_booking(plan.booking,parsed,wrote or emitted_proposal,company_id,page)
                     binding = 'query_entries' if name=='analyze_flows' else name
                     cargs = desk_context.bind_scope(binding, parsed, page, company_id, user_text)
                     cargs = desk_context.query_defaults(binding, cargs, page, user_text)
@@ -1299,8 +1332,11 @@ def run_agent_stream(cfg, sid, history, text, atts=None, company_id=None,
                             result = {'error':str(exc)}
                         ms = int((time.monotonic()-started)*1000)
                     else:
-                        result, links, ms = run_tool(name, cargs, sid, user_text)
+                        result, links, ms = run_tool(name, cargs, sid, user_text,
+                            draft_only=bool(plan and plan.booking and plan.booking.get('semantic')))
                         ui = result.pop('__ui', None) if isinstance(result, dict) else None
+                        if name in WRITE_NAMES and isinstance(result,dict) and not result.get('error'):
+                            d.pop('booking',None)
                         if planned and name=='query_entries' and not result.get('error'):
                             try:
                                 review.check_flow(cargs,result)

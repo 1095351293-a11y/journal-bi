@@ -610,15 +610,11 @@ body.agent-open #jrTable .desc-cell{min-width:136px}
 }
 
 .ag-audit{margin-top:8px;font-size:13px}
-.ag-audit>summary,.ag-long>summary{cursor:pointer}
-.ag-audit>summary,.ag-long>summary:after,.ag-progress{color:var(--muted);font-size:12px}
-.ag-audit>summary:hover,.ag-long>summary:hover:after{color:var(--primary)}
+.ag-audit>summary{cursor:pointer}
+.ag-audit>summary,.ag-progress{color:var(--muted);font-size:12px}
+.ag-audit>summary:hover{color:var(--primary)}
 .ag-audit .evidence{margin:6px 0}
 .ag-audit .evidence pre{white-space:pre-wrap;overflow-wrap:anywhere}
-.ag-long>summary{list-style:none}
-.ag-long>summary:after{content:'展开全文 ↓';display:block;margin-top:6px}
-.ag-long[open]>summary:after{content:'收起全文 ↑';margin-bottom:6px}
-.ag-long[open]>summary span{display:none}
 .ag-progress{display:flex;gap:8px;align-items:center}
 
 /* 已完成的助手回答 */

@@ -129,7 +129,76 @@ def main():
             assert seen[0]&agent.WRITE_NAMES=={'propose_entry'} and len(cards(ev,'receipt'))==1 and text=='已记账 1 笔。'
             assert db.execute('SELECT COUNT(*) FROM entries').fetchone()[0]==7
             assert agent_write.undo_write(cards(ev,'receipt')[0]['result']['wid'])[1]==200
+            # 连续补字段，中间停止生成仍保留用户输入，不能把业务月份当记账日。
+            u = lambda s: dict(role='user',content=s)
+            a = lambda s: dict(role='assistant',content=s)
+            start = '记示例园区4月电费'
+            h = [u(start),a('_（已停止生成）_')]
+            assert '金额' in run(start,history=[a('历史回执')])[0] and not seen
+            assert '收入还是支出' in run('1234.56',history=h)[0] and not seen
+            h += [u('1234.56'),a('这轮只能查询。')]
+            day = '就是今天到账'
+            follow = h+[u(day),a('本轮未完成，请缩小范围后重试。')]
+            text,ev = run('记账了吗',history=follow)
+            assert not seen and '未查到' in text and cards(ev)[0]['args']['exact_amount']==1234.56
+            charge = dict(entry,amount=1234.56,direction='in',description='示例园区4月电费')
+            for bad in [dict(amount=9),dict(direction='out'),dict(date=prev['date_from']),dict(pending=True),
+                        dict(account_id=11),dict(account_id=20)]:
+                text,ev = run(day,[('propose_entry',dict(charge,**bad)),'已记账。'],history=h)
+                assert '未写入' in text and not cards(ev,'receipt'),text
+            post = [('propose_entry',charge),'已记账。']
+            text,ev = run(day,post,history=h)
+            assert seen[0]&agent.WRITE_NAMES=={'propose_entry'} and len(cards(ev,'receipt'))==1,(text,seen)
+            wid = cards(ev,'receipt')[0]['result']['wid']
+            text,ev = run(day,post,history=h)
+            assert '避免重复' in text and not cards(ev,'receipt'),text
+            text,ev = run('记账了吗',history=follow)
+            assert not seen and '已入账' in text and '示例园区4月电费' in text and cards(ev)[0]['result']['total']==1
+            text,ev = run('记账了吗',history=follow+[u('用基本户'),a('历史回执')])
+            assert not seen and '已入账' in text and cards(ev)[0]['args']['account_id']==10
+            assert agent_write.undo_write(wid)[1]==200
+            for prior in [h+[u('取消')],h+[u('查一下余额')],h+[a('历史回执')],h+[dict(a('完成'),closed=True)],
+                          [dict(u(start),boundary=True)], [u('记住以后水电费走基本户')],[]]:
+                run('1234.56',['需要什么帮助？'],history=prior)
+                assert not seen[0]&agent.WRITE_NAMES,prior
+            run('只查余额，不要记账',['请提供范围？'],history=h)
+            assert not seen[0]&agent.WRITE_NAMES
+            # 服务器侧会话延续，客户端只回传很短的历史也能接上。
+            run(start,sid='open')
+            run('1,234.56',sid='open')
+            text,_=run('取消',sid='open')
+            assert '取消' in text and 'booking' not in core.sess_get('open')
+            run(start,sid='switch')
+            run('1234.56',['需要记哪一笔？'],scope=dict(page,account=11),sid='switch')
+            assert not seen[0]&agent.WRITE_NAMES and 'booking' not in core.sess_get('switch')
+            run(start,sid='resume')
+            run('1234.56',sid='resume')
+            text,ev=run(day,post,history=[u('1234.56')],sid='resume')
+            assert cards(ev,'receipt') and 'booking' not in core.sess_get('resume')
+            assert agent_write.undo_write(cards(ev,'receipt')[0]['result']['wid'])[1]==200
+            # 模型能提出未完成任务，但不能借机执行写入。自然语言补充仅出草稿。
+            begin=('begin_booking',dict(missing=['金额','收支方向']))
+            free='把这回展会的场地费放到账上'
+            text,_=run(free,[begin],sid='free')
+            assert '金额' in text and '尚未写入' in text and 'begin_booking' in seen[0],text
+            run('1234.56',['哪天收到或付的？'],sid='free')
+            assert 'booking' in core.sess_get('free')
+            run('1234.56',['请提供业务内容。'],sid='separate')
+            assert not seen[0]&agent.WRITE_NAMES
+            text,ev=run('今天对方把这笔钱打进来了，用基本户',post,sid='free')
+            assert any(e['t']=='proposal' for e in ev) and not cards(ev,'receipt'),(text,ev)
+            assert 'booking' not in core.sess_get('free')
+            assert db.execute('SELECT COUNT(*) FROM entries WHERE debit=1234.56').fetchone()[0]==0
+            text,ev=run(free,[('begin_booking',dict(missing=['金额'],account_id=10))],sid='bad')
+            assert 'booking' not in core.sess_get('bad') and not cards(ev,'receipt')
+            run(start,sid='mixed')
+            text,ev=run('今天打进来的是 52 元',post,sid='mixed')
+            assert '未写入' in text and not cards(ev,'receipt') and not any(e['t']=='proposal' for e in ev)
             with patch.object(agent_perm,'current_mode',return_value='readonly'):
+                run(free,['只读。'],sid='read')
+                assert 'begin_booking' not in seen[0] and not seen[0]&agent.WRITE_NAMES
+                run(day,['请核对。'],history=h)
+                assert not seen[0]&agent.WRITE_NAMES
                 text,ev = run('记一笔办公费12元',[call,'操作成功。'])
                 assert not seen[0]&agent.WRITE_NAMES and not cards(ev,'receipt') and '未写入' in text
             agent_memory.remember('common','供应商甲','测试甲')

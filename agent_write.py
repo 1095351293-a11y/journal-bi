@@ -499,6 +499,8 @@ def w_propose_entry(args):
            'note': '草稿已推给用户，等他点「确认写入」才落库。'
                    '回复里用一句话说明你要记什么、有没有疑点即可，不要复述整张表。'}
     res['__ui'] = {'proposal': _ui(p)}
+    if args.get('__draft_only'):
+        return res, []
     return _auto_apply(p, res), []
 
 
