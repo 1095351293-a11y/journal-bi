@@ -295,6 +295,11 @@ body.agent-open #modalOverlay:has(#entryForm[data-from-receipt]){padding-right:1
 .compactEntry .ent-mode-btn.on{background:#e5efff;color:#185bc9;box-shadow:inset 0 0 0 1px #a9cbfc;border-radius:8px}
 .compactEntry #nfGroup,.compactEntry .entryAmounts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px 16px}
 .compactEntry .field{min-width:0}
+.compactEntry .partyField{position:relative}
+.compactEntry .partyChoices{position:absolute;z-index:8;left:0;right:0;max-height:190px;overflow:auto;overscroll-behavior:contain;padding:4px;border:1px solid #cbd9eb;border-radius:9px;background:white;box-shadow:0 8px 22px #142f5324}
+.compactEntry .item-line .partyChoices{left:auto;width:min(330px,100%)}
+.compactEntry .partyChoices [role=option]{padding:8px 10px;line-height:1.45;color:#203956;font-size:14px;cursor:pointer;border-radius:6px;overflow-wrap:anywhere}
+.compactEntry .partyChoices [role=option]:hover,.compactEntry .partyChoices [aria-selected=true]{background:#e7f1ff;color:#154eac}
 .compactEntry .field>label{font-size:13px;color:#405975;font-weight:500;margin-bottom:5px}
 .compactEntry .field>.inp,.compactEntry .projectControls .inp,.entryAccountName{height:37px;font-size:14px;border-color:#d5dfeb}
 .compactEntry .field>textarea.inp{height:auto;width:100%}

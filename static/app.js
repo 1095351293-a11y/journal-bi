@@ -2933,7 +2933,7 @@ async function reloadJournal(focusId){
   const scTop = wrap ? wrap.scrollTop : 0;
   const winTop = window.scrollY || document.documentElement.scrollTop || 0;
   S.jr.loaded = false;
-  await refreshBootstrap();
+  await Promise.all([refreshBootstrap(),loadPartyOptions()]);
   if(S.view==='journal'){
     await renderJournal();
     const restore = ()=>{

@@ -75,7 +75,85 @@ const EntryEditor={
       const details=ev.target.closest('details');
       if(details)details.open=true;
     },true);
+    this.partyChoices(form);
     if(!entry.transfer_id)this.project(form,account,entry);
+  },
+  partyChoices(form){
+    // S.parties 来自 /api/parties，启动及保存后更新。使用完整档案做包含匹配。
+    const selector='input[name="party"],input[data-k="party"]';
+    const list=document.createElement('div');
+    list.id='entryPartyChoices';list.className='partyChoices';list.role='listbox';
+    list.setAttribute('aria-label','对方单位候选');
+    let input,choices=[],index=-1,picking=false;
+    const normalize=s=>s.normalize('NFKC').replace(/\s+/g,'').toLowerCase();
+    const hide=()=>{
+      list.remove();
+      input?.setAttribute('aria-expanded','false');
+      input?.removeAttribute('aria-activedescendant');
+      index=-1;
+    };
+    const pick=i=>{
+      if(!choices[i])return;
+      hide();input.value=choices[i].name;
+      picking=true;
+      try{input.dispatchEvent(new Event('input',{bubbles:true}))}finally{picking=false}
+    };
+    const search=()=>{
+      hide();
+      const q=normalize(input.value);
+      if(!q||document.activeElement!==input)return;
+      choices=S.parties.map(p=>({...p,key:normalize(p.name)})).filter(p=>p.key.includes(q))
+        .sort((a,b)=>Number(b.key===q)-Number(a.key===q)||Number(b.key.startsWith(q))-Number(a.key.startsWith(q))||
+          b.usage_count-a.usage_count||a.name.localeCompare(b.name,'zh'));
+      if(!choices.length)return;
+      list.replaceChildren();
+      for(const [i,p] of choices.entries()){
+        const option=document.createElement('div');
+        option.id='partyChoice'+i;option.role='option';option.textContent=p.name;
+        option.onclick=()=>pick(i);
+        list.append(option);
+      }
+      const parent=input.parentElement;
+      parent.classList.add('partyField');
+      const rect=input.getBoundingClientRect(),box=form.closest('#modalBox').getBoundingClientRect();
+      const up=box.bottom-rect.bottom<225&&rect.top-box.top>200;
+      list.style.top=up?'auto':(input.offsetTop+input.offsetHeight+4)+'px';
+      list.style.bottom=up?(parent.clientHeight-input.offsetTop+4)+'px':'auto';
+      parent.append(list);list.scrollTop=0;
+      input.setAttribute('aria-expanded','true');
+    };
+    list.onmousedown=e=>e.preventDefault();
+    form.elements.party.removeAttribute('list');
+    form.elements.party.placeholder='输入一个字查找对方单位';
+    form.addEventListener('focusin',e=>{
+      if(!e.target.matches(selector))return;
+      input=e.target;
+      input.autocomplete='off';input.role='combobox';
+      input.setAttribute('aria-label','对方单位');
+      input.setAttribute('aria-autocomplete','list');
+      input.setAttribute('aria-controls',list.id);
+      search();
+    });
+    form.addEventListener('focusout',e=>{if(e.target===input)hide()});
+    form.addEventListener('input',e=>{
+      if(e.target!==input||picking)return;
+      if(e.isComposing)hide();else search();
+    });
+    form.addEventListener('compositionend',e=>{if(e.target===input)search()});
+    form.addEventListener('keydown',e=>{
+      if(e.target!==input||e.isComposing||e.keyCode===229)return;
+      if(!list.isConnected&&e.key==='ArrowDown')search();
+      if(!list.isConnected||!['ArrowDown','ArrowUp','Enter','Escape'].includes(e.key))return;
+      e.preventDefault();e.stopPropagation();
+      if(e.key==='Escape')return hide();
+      if(e.key==='Enter')return index<0?hide():pick(index);
+      list.children[index]?.setAttribute('aria-selected','false');
+      index=e.key==='ArrowDown'?(index+1)%choices.length:(index<=0?choices.length:index)-1;
+      const current=list.children[index];
+      current.setAttribute('aria-selected','true');
+      input.setAttribute('aria-activedescendant',current.id);
+      current.scrollIntoView({block:'nearest'});
+    });
   },
   project(form,account,entry){
     const fields=form.elements,raw=fields.project,wrap=raw.parentElement;
@@ -90,6 +168,9 @@ const EntryEditor={
     const select=$('select',controls),ai=$('button',controls);
     let revision=0,timer,latest='',catalog=[],mode=raw.value?'saved':'auto',direction='',cid=0,loading;
     const saved=raw.value;
+    // 复制新建时先保留来源项目。首次改动业务字段后解除继承，手选项目仍受保护。
+    let inherited=!entry.id&&!!saved;
+    raw.addEventListener('input',()=>{inherited=false});
     const learner=form.learning=Learning.attach(form,entry,select);
     form.learningFlags=()=>({...learner.flags(),project:mode==='auto'||mode==='ai'});
     let previousText=fields.description.value.trim(),both=false;
@@ -123,12 +204,12 @@ const EntryEditor={
       if(mode==='saved'){
         const found=raw.value.match(/^【计划(\d+)】/);
         if(found&&catalog.some(c=>c.id===+found[1]&&c.direction===direction&&!c.hasChildren)){
-          select.value=found[1];raw.hidden=true;status.textContent='已保存';return;
+          select.value=found[1];raw.hidden=true;status.textContent=inherited?'沿用原流水':'已保存';return;
         }
         mode='free';
       }
       raw.hidden=mode!=='free';
-      if(mode==='free'){select.value='free';status.textContent='手动填写';return}
+      if(mode==='free'){select.value='free';status.textContent=inherited?'沿用原流水':'手动填写';return}
       select.value=choice?String(choice.id):'';
       raw.value=choice?'【计划'+choice.id+'】'+choice.name:'';
       if(choice){
@@ -141,7 +222,10 @@ const EntryEditor={
         emptyState('未识别，请手动选择');status.textContent='未识别到资金计划项目';
       }
     };
-    const refresh=()=>{
+    const refresh=event=>{
+      if(inherited&&event){
+        inherited=false;mode='auto';latest='';
+      }
       const text=fields.description.value.trim(),party=learner.flags().party?'':fields.party.value.trim();
       const company=accById(+fields.account_id?.value||account.id)?.company_id;
       const noAmount=!+fields.debit.value&&!+fields.credit.value;
@@ -204,6 +288,7 @@ const EntryEditor={
     };
     form.rematch=()=>{latest='';refresh()};
     select.onchange=()=>{
+      inherited=false;
       clearTimeout(timer);timer=null;loading=null;++revision;
       ai.disabled=!fields.description.value.trim();ai.textContent='AI 识别';
       if(!select.value){mode='auto';latest='';refresh();return}
@@ -234,7 +319,7 @@ const EntryEditor={
       try{
         const result=await jpost('/api/desk/subject-ai',{company:cid,text,direction});
         if(!form.isConnected||id!==revision)return;
-        mode='ai';show(result.code,'AI 识别');learner.dismissProject();
+        inherited=false;mode='ai';show(result.code,'AI 识别');learner.dismissProject();
       }catch(e){
         if(id===revision)status.textContent=e.message;
       }finally{

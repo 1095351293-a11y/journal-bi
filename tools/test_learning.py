@@ -109,6 +109,13 @@ class LearningTest(unittest.TestCase):
         self.assertNotIn('project',self.query(13)['fields'])
         self.assertTrue(self.query(13)['fields']['pay_method']['auto'])
 
+    def test_entry_outside_monthly_report(self):
+        data=self.query(13,text='付办公费')
+        self.assertTrue(data['generic'])
+        self.assertEqual(data['items'][0]['code'],52)
+        self.assertIsNone(self.query(13,text='付办公费',direction='in')['items'][0]['code'])
+        self.assertIsNone(self.query(13,text='办公费和物业费')['items'][0]['code'])
+
     def test_party_rule_and_tags(self):
         self.save()
         self.db.executemany('insert into entry_tags values(?,9)',[(1,),(2,),(3,)])
