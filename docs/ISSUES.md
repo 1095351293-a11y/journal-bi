@@ -14,7 +14,7 @@
 | 全量导出 | [多公司合并成同一个 Excel](#dec28-multi-book) | [`be3d8ef`](https://github.com/1095351293-a11y/journal-bi/commit/be3d8ef) |
 | 网页版导出 | [改成与系统日记账一致的简化版](#dec28-web-layout) | [`be3d8ef`](https://github.com/1095351293-a11y/journal-bi/commit/be3d8ef) |
 | 网页版导出 | [补公司选择、去掉未兑现、修好明细展开](#dec28-web-fix) | [`647edc2`](https://github.com/1095351293-a11y/journal-bi/commit/647edc2) |
-| 日记账 | [账户选择器悬浮展开](#dec28-hover-acc) | 本次 |
+| 日记账 | [账户选择器悬浮展开](#dec28-hover-acc) | [`b399955`](https://github.com/1095351293-a11y/journal-bi/commit/b399955) |
 
 <a name="dec28-multi-book"></a>
 
@@ -38,7 +38,7 @@
 - **涉及文件**  `static/app.js`（`jrPickOpen`/`jrPickPinned`/`jrPickHover`、鼠标事件、`apick-toggle`、Esc 分支）、`static/style.css`、`static/index.html`（app.js 3.11.10→3.11.12，style.css 2.27.5→2.27.6）。
 - **验证**  8766 隔离副本（真实库副本，非真实库）+ 无头 Edge：初始收起 → 悬浮按钮展开 → 面板内移动保持展开 → 移出 160ms 收起 → 点击钉住后移开仍展开 → 点面板内第二项切换账户并收起 → 悬浮后 Esc 收起；控制台 0 报错，截图已核对。真实库未写。
 - **回退**  还原 `static/app.js` 的 `jrPickHover` 鼠标监听与 `apick-toggle` 分支为 `jrPickOpen = !jrPickOpen`，去掉 CSS 的 `.apick:hover` 行即可。
-- **代码提交**  本次。
+- **代码提交**  `b399955`。
 
 <a name="dec28-web-fix"></a>
 
