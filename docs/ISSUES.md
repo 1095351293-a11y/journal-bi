@@ -13,7 +13,7 @@
 | 日记账导出 | [导出时合并过的流水不再拆成多行](#dec28-merge-export) | [`8e78b36`](https://github.com/1095351293-a11y/journal-bi/commit/8e78b36) |
 | 全量导出 | [多公司合并成同一个 Excel](#dec28-multi-book) | [`be3d8ef`](https://github.com/1095351293-a11y/journal-bi/commit/be3d8ef) |
 | 网页版导出 | [改成与系统日记账一致的简化版](#dec28-web-layout) | [`be3d8ef`](https://github.com/1095351293-a11y/journal-bi/commit/be3d8ef) |
-| 网页版导出 | [补公司选择、去掉未兑现、修好明细展开](#dec28-web-fix) | 本次 |
+| 网页版导出 | [补公司选择、去掉未兑现、修好明细展开](#dec28-web-fix) | [`647edc2`](https://github.com/1095351293-a11y/journal-bi/commit/647edc2) |
 
 <a name="dec28-multi-book"></a>
 
@@ -37,7 +37,7 @@
 - **涉及文件**  `html_export.py`、`app.py`（`/api/export/html` 取数）。
 - **验证**  临时库副本导出 6 家公司全年、广州办事处 11 月、空期间三份文件；无头 Edge：公司下拉 6 项可切换、切公司后账户/月份跟着变、未兑现段 0 行、11 月 5 笔合并流水点开有 2 条明细，控制台 0 报错。真实库未写。
 - **回退**  退回 `be3d8ef` 的 `html_export.py` 与 `app.py` 即可（公司下拉与展开修复都在这次）。
-- **代码提交**  本次。
+- **代码提交**  `647edc2`。
 
 <a name="dec28-web-layout"></a>
 
