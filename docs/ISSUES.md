@@ -14,6 +14,7 @@
 | 全量导出 | [多公司合并成同一个 Excel](#dec28-multi-book) | [`be3d8ef`](https://github.com/1095351293-a11y/journal-bi/commit/be3d8ef) |
 | 网页版导出 | [改成与系统日记账一致的简化版](#dec28-web-layout) | [`be3d8ef`](https://github.com/1095351293-a11y/journal-bi/commit/be3d8ef) |
 | 网页版导出 | [补公司选择、去掉未兑现、修好明细展开](#dec28-web-fix) | [`647edc2`](https://github.com/1095351293-a11y/journal-bi/commit/647edc2) |
+| 日记账 | [账户选择器悬浮展开](#dec28-hover-acc) | 本次 |
 
 <a name="dec28-multi-book"></a>
 
@@ -26,6 +27,18 @@
 - **验证**  临时库副本 + `test_client`：公司 10+13、全部 6 家、跨年、仅勾 1 家、空期间、`dep=0` 均 200；合并工作簿里公司页与单公司导出的「日记账」页逐格一致（含期末余额）；总目录/公司目录超链接指向正确。真实库未写，副本已清理。
 - **回退**  还原 `app.py` 全量导出分支为逐公司 `Workbook()` + zip 即可，不动数据库。
 - **代码提交**  `be3d8ef`。
+
+<a name="dec28-hover-acc"></a>
+
+### 日记账：账户选择器支持悬浮展开
+
+- **现象**  账户下拉要点击才展开；用户希望鼠标移上去就浮现出账户列表（截图里那个面板）。
+- **原因**  选择器只有 `apick-toggle` 点击逻辑（`jrPickOpen = !jrPickOpen`），没有任何 hover 触发。
+- **解决**  ① 鼠标移入 `#jrAccPick`（按钮或面板）→ 展开面板；移出 → 延时 160ms 收起；面板内部移动不收起；② 点击按钮改为「钉住」打开（点外面 / 选完账户 / Esc / 切公司 才收起），避免 hover 刚打开点一下又关掉；③ Esc 优先收起选择器，并做 400ms 的 hover 屏蔽防止鼠标原地把面板又拉起来；④ CSS 加 `.apick:hover .apick-panel{display:block}` 兜底（hover 样式层，不影响 JS 状态）。所有状态只在日记账视图生效，且不碰本地数据、不读取任何账户资料。
+- **涉及文件**  `static/app.js`（`jrPickOpen`/`jrPickPinned`/`jrPickHover`、鼠标事件、`apick-toggle`、Esc 分支）、`static/style.css`、`static/index.html`（app.js 3.11.10→3.11.12，style.css 2.27.5→2.27.6）。
+- **验证**  8766 隔离副本（真实库副本，非真实库）+ 无头 Edge：初始收起 → 悬浮按钮展开 → 面板内移动保持展开 → 移出 160ms 收起 → 点击钉住后移开仍展开 → 点面板内第二项切换账户并收起 → 悬浮后 Esc 收起；控制台 0 报错，截图已核对。真实库未写。
+- **回退**  还原 `static/app.js` 的 `jrPickHover` 鼠标监听与 `apick-toggle` 分支为 `jrPickOpen = !jrPickOpen`，去掉 CSS 的 `.apick:hover` 行即可。
+- **代码提交**  本次。
 
 <a name="dec28-web-fix"></a>
 

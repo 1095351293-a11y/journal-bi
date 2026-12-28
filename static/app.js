@@ -80,6 +80,10 @@ const coName   = () => isAllCo() ? '全部公司' : (compById(S.company)?.name |
 const coParam  = () => isAllCo() ? '' : ('company_id=' + S.company);
 /* 日记账账户选择器：面板开合 + 按公司收起的分组 */
 let jrPickOpen = false;
+/* 悬浮展开账户选择器：鼠标移入按钮/面板就展开，移出延时收起；点击仍是固定开合 */
+let jrPickHoverT = 0;
+let jrPickPinned = false;   // 点击「钉住」：面板保持打开，直到再点或点外面
+let jrPickLastXY = null;    // 最近一次鼠标位置：防止面板盖住刚点过的元素导致 repeated hover 抖动
 let jrCollapsedCo = new Set();
 /* 「银行 / 现金」分段的收起状态（key = 公司或单公司前缀 + :bank/:cash） */
 let jrCollapsedKind = new Set();
@@ -215,6 +219,12 @@ document.addEventListener('keydown', e=>{
     e.preventDefault(); agentToggle(); return;
   }
   if(e.key === 'Escape'){
+    if(typeof jrPickOpen !== 'undefined' && jrPickOpen){
+      jrPickOpen = false; jrPickPinned = false;
+      jrPickHover.blockedAt = Date.now();
+      if(typeof paintJrPick === 'function') paintJrPick();
+      return;
+    }
     if(!overlay.classList.contains('hidden')){ closeModal(); return; }
     if(SL && SL.open){ slashHide(); return; }
     try{ if(agentCapIsOpen()){ agentCapClose(); return; } }catch(_){}
@@ -737,6 +747,7 @@ function bindStatic(){
     Desk.depart(S.view);
     S.company = all ? 'all' : (Number(v)||null);
     jrPickOpen = false;
+    jrPickPinned = false;
     // 切到具体公司且当前账户不属于它 → 清空，账户在 renderJournal 里按
     // 「这家公司上次看的账户」恢复（没记录才退回第一个银行账户）
     if(!all && S.view==='journal' && accById(S.jr.accId)?.company_id !== S.company){
@@ -750,6 +761,7 @@ function bindStatic(){
     if(!document.contains(e.target)) return;   // 面板刚被重绘，忽略这次冒泡
     if(e.target.closest('#jrAccPick')) return;
     jrPickOpen = false;
+    jrPickPinned = false;
     paintJrPick();
   });
   $('#globalSearch').addEventListener('keydown', e=>{
@@ -1281,7 +1293,7 @@ function jrPickHTML(){
       </div>`;
     }).join('') || '<div class="apick-empty">还没有账户</div>';
   }
-  return `<div class="apick" id="jrAccPick">
+  return `<div class="apick${jrPickOpen?' open':''}" id="jrAccPick">
     ${head}
     <div class="apick-panel${jrPickOpen?'':' hidden'}">${body}</div>
   </div>`;
@@ -1290,6 +1302,39 @@ function paintJrPick(){
   const box = $('#jrAccPick');
   if(box) box.outerHTML = jrPickHTML();
 }
+/* 悬浮账户选择器：鼠标进入按钮/面板 → 展开；离开延时 160ms 收起；点击钉住时不会自动收起 */
+function jrPickHover(open){
+  clearTimeout(jrPickHoverT);
+  if(open){
+    if(jrPickOpen) return;
+    if(Date.now() - (jrPickHover.blockedAt || 0) < 400) return;   // Esc 刚关掉，别被鼠标立刻重开
+    jrPickOpen = true;
+    paintJrPick();
+    return;
+  }
+  if(jrPickPinned) return;      // 点开的面板由点击/点外面负责收起
+  jrPickHoverT = setTimeout(()=>{
+    if(jrPickPinned || !jrPickOpen) return;
+    jrPickOpen = false;
+    paintJrPick();
+  }, 160);
+}
+document.addEventListener('mouseover', e=>{
+  if(S.view !== 'journal') return;
+  const box = e.target.closest && e.target.closest('#jrAccPick');
+  if(!box) return;
+  if(jrPickLastXY && e.clientX === jrPickLastXY[0] && e.clientY === jrPickLastXY[1]) return;
+  jrPickHover(true);
+});
+document.addEventListener('mouseout', e=>{
+  if(S.view !== 'journal') return;
+  const box = e.target.closest && e.target.closest('#jrAccPick');
+  if(!box) return;
+  const to = e.relatedTarget;
+  if(to && box.contains(to)) return;   // 还在选择器内部（面板→按钮）不收起
+  jrPickLastXY = [e.clientX, e.clientY];
+  jrPickHover(false);
+});
 
 /* 日记账顶部的「当前账户」条：公司 · 账户名 · 币别 · 账号（可一键复制） */
 function jrAccBar(a){
@@ -6359,7 +6404,7 @@ document.addEventListener('click', async e=>{
         toggleJrSec(sec);
         break;
       }
-      case 'apick-toggle': jrPickOpen = !jrPickOpen; paintJrPick(); break;
+      case 'apick-toggle': jrPickOpen = true; jrPickPinned = true; clearTimeout(jrPickHoverT); paintJrPick(); break;
       case 'apick-co': {
         const co = +el.dataset.co;
         if(jrCollapsedCo.has(co)) jrCollapsedCo.delete(co); else jrCollapsedCo.add(co);
@@ -6387,6 +6432,7 @@ document.addEventListener('click', async e=>{
         S.jr.entries = [];
         S.jr.loaded = false;
         jrPickOpen = false;
+        jrPickPinned = false;
         renderJournal();
         break;
       }

@@ -687,6 +687,7 @@ body.agent-open .agent-fab{opacity:0;pointer-events:none;transform:scale(.8)}
 .apick-co{font-size:10px;color:var(--muted);line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .apick-nm{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .apick-arw{flex:0 0 auto;color:var(--muted);font-size:11px}
+.apick:hover .apick-panel{display:block}
 .apick-panel{position:absolute;z-index:60;top:calc(100% + 4px);left:0;
   min-width:100%;max-width:520px;width:max-content;
   background:var(--card);border:1px solid var(--line);border-radius:10px;
