@@ -10,6 +10,19 @@
 | 模块 | 问题与处理 | 代码提交 |
 |---|---|---|
 | 银行对账 | [新增广发银行流水模板](#dec28-cgb) | [`fe9511d`](https://github.com/1095351293-a11y/journal-bi/commit/fe9511d) |
+| 日记账导出 | [导出时合并过的流水不再拆成多行](#dec28-merge-export) | 本次 |
+
+<a name="dec28-merge-export"></a>
+
+### 日记账导出：合并过的流水不再按明细拆成多行
+
+- **现象**  合并流水（一笔下面挂多条小明细）导出 Excel 时被拆成多行，序号 ①②③… 每行一个明细；用户要求「导出的时候合并的账不要分开」。
+- **原因**  导出账页对带 ≥2 条明细的流水按明细展开：`write_multi_account_block` 的 `_expand()` 把多笔明细拆成多行；`write_account_block`/`emit_booked` 也逐行展开并打序号。
+- **解决**  导出时合并流水保持整笔一行：金额仍取父行合计，摘要后加「（明细：A x.xx；B y.yy）」列出构成（总宽不超过估算列宽，最多 5 行）；不再输出 ①②③ 子行。旧版逐笔展开路径仍留在 `write_account_block` 里，可回退。界面与助手提示文案同步改成「导出仍合并为一笔，小明细列在摘要括号里」。
+- **涉及文件**  `app.py`（`write_multi_account_block`、`write_account_block`）、`agent_write.py`（合并/明细提示文案）、`static/app.js`（合并弹窗、多笔合记、调拨明细提示）、`static/index.html`（app.js 3.11.7→3.11.8）、`tools/test_merge.py`（回归断言改为「合并行 1 行 + 明细在括号里」）。
+- **验证**  临时库副本 + `test_client` 导出：18 笔合并流水各只出现 1 行且金额=父金额；单账户导出 5 个账户借贷合计与期末和库一致；全量导出横向账页按公司×月份核对合并行数=库中笔数，各公司期末余额与库一致（公司 2 因期初口径差异属既有）。无头 Edge（8766 隔离实例）：广发 11 月日记账 13 行、5 个合并徽标可展开 2 条明细，点导出拿到 xlsx 5 行合并流水，控制台 0 报错。`tools/test_merge.py` 通过。测试副本与截图已清理，真实库未写。
+- **回退**  把 `write_multi_account_block` 的 `_expand()` 改回 `return its if len(its) >= 2 else [None]` 并把 `it_merged` 分支去掉即可；不动数据库。
+- **代码提交**  本次。
 
 <a name="dec28-cgb"></a>
 

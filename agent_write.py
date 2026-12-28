@@ -413,7 +413,7 @@ def _build_item(args, idx=0, default_year=None, force_account=None):
         # 只给了明细没给总额：按明细合计记账
         amount = round(sum(x['amount'] for x in subs), 2)
         warns.append(f'第 {idx + 1} 行按 {len(subs)} 笔明细合计 '
-                     f'{amount:,.2f} 记账，导出时会按小笔逐行展开')
+                     f'{amount:,.2f} 记账，导出时仍合并为一笔')
     debit = abs(_num(args.get('debit')))
     credit = abs(_num(args.get('credit')))
     direction = str(args.get('direction') or '').strip().lower()
@@ -917,7 +917,7 @@ def w_propose_merge(args):
                      f'{total:,.2f}：' + '；'.join(_fmt_item(i) for i in items)[:400]),
            'warnings': warns,
            'note': ('草稿已推给用户。合并后账上只留一笔合计，每笔原样成为小明细，'
-                    '导出时按小笔逐行展开；原几笔会被删除（附件改挂到合并后的这一笔）。'
+                    '导出时仍合并为一笔；原几笔会被删除（附件改挂到合并后的这一笔）。'
                     '回复里说清合并哪几笔、合计多少即可。')}
     res['__ui'] = {'proposal': _ui(p)}
     return _auto_apply(p, res), []
@@ -972,6 +972,8 @@ def _read_table(path, ext, sheet=None):
     ext = (ext or '').lower()
     # 先按内容认（扩展名经常在骗人），认不出来再按扩展名走
     kind = sniff_table(path)
+    if ext in ('xls','xlsx') and kind in ('xls','xlsx'):
+        ext = kind
     if kind == 'spreadsheetml':
         return read_spreadsheetml(path, sheet)
     if kind == 'html':
@@ -1001,15 +1003,23 @@ def _read_table(path, ext, sheet=None):
         return [r for r in csv.reader(io.StringIO(text), delimiter=delim)]
     if ext == 'xlsx':
         from openpyxl import load_workbook
-        wb = load_workbook(path, data_only=True, read_only=True)
-        ws = wb[sheet] if sheet and sheet in wb.sheetnames else wb.worksheets[0]
-        return [list(r) for r in ws.iter_rows(values_only=True)]
+        # Windows 上上传请求结束时要立即清理临时文件，不能等待垃圾回收。
+        with open(path, 'rb') as stream:
+            wb = load_workbook(stream, data_only=True, read_only=True)
+            try:
+                ws = wb[sheet] if sheet and sheet in wb.sheetnames else wb.worksheets[0]
+                return [list(r) for r in ws.iter_rows(values_only=True)]
+            finally:
+                wb.close()
     if ext == 'xls':
         import xlrd
-        bk = xlrd.open_workbook(path)
-        sh = (bk.sheet_by_name(sheet) if sheet and sheet in bk.sheet_names()
-              else bk.sheet_by_index(0))
-        return [sh.row_values(i) for i in range(sh.nrows)]
+        try:
+            with xlrd.open_workbook(path) as bk:
+                sh = (bk.sheet_by_name(sheet) if sheet and sheet in bk.sheet_names()
+                      else bk.sheet_by_index(0))
+                return [sh.row_values(i) for i in range(sh.nrows)]
+        except xlrd.biffh.XLRDError as exc:
+            raise ValueError('无法读取 Excel，请检查文件是否加密、损坏，或用 Excel 另存为工作簿') from exc
     raise ValueError('批量导入只支持 Excel(.xlsx/.xls/Excel XML) 与 CSV/TSV/HTML 表格')
 
 
@@ -1836,7 +1846,7 @@ DEFS = [
             'items': {'type': 'array', 'description':
                       '多笔合记时用：把这一笔拆成几条小明细（例如一笔付了 3 个人的工资）。'
                       '给了 2 条以上明细时，amount 可以不传，系统按明细合计记账；'
-                      '导出 Excel 时按这些小笔逐行展开。',
+                      '导出 Excel 时仍合并为一笔，小明细写在摘要括号里。',
                       'items': {'type': 'object', 'properties': {
                           'description': {'type': 'string', 'description': '小明细摘要'},
                           'party': {'type': 'string', 'description': '对方'},
@@ -1925,7 +1935,7 @@ DEFS = [
     {'type': 'function', 'function': {
         'name': 'propose_merge_entries',
         'description': '把已经记好的几笔合并成一笔（合计金额记一笔，每笔原样变成小明细，'
-                       '导出 Excel 时按小笔逐行展开）。用户说「这几笔合并」「合成一笔」'
+                       '导出 Excel 时仍合并为一笔）。用户说「这几笔合并」「合成一笔」'
                        '「加起来记一条」时用。要求这几笔在同一账户、同方向（都是收入或'
                        '都是支出）。合并会删除原几笔，附件改挂到合并后的这一笔。'
                        '系统按权限策略决定直接写入还是生成待确认草稿，以返回的 auto 为准。',

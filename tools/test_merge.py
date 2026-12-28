@@ -63,8 +63,14 @@ def check(tmp):
     assert res.status_code==200
     wb=openpyxl.load_workbook(io.BytesIO(res.data))
     values=[row for ws in wb for row in ws.values]
-    for label,amount in [('运费',5.27),('纸张',10.01),('笔',.09),('车费',12.34),('其他收入',.02),('收款',8)]:
-        assert sum(label in str(row) and amount in row for row in values)==1,label
+    # 合并流水导出时仍是一笔：父摘要一行（小明细列在摘要括号里），不再拆成多行
+    # 支出合并行 1 行（运费+办公支出+车费 27.71），收入合并行 1 行（收款+其他收入 8.02）
+    spend=[row for row in values if '明细：' in str(row[2] if len(row)>2 else '') and 27.71 in row]
+    earn=[row for row in values if '明细：' in str(row[2] if len(row)>2 else '') and 8.02 in row]
+    assert len(spend)==1 and len(earn)==1,(spend,earn)
+    assert '纸张 10.01' in str(spend[0][2]) and '车费 12.34' in str(spend[0][2])
+    # 小明细不再单独成行（没有只含明细金额的行）
+    assert not any(row and 10.01 in row and '纸张' in str(row[2] if len(row)>2 else '') for row in values)
     wb.close()
     print('PASS: journal, assistant draft, nested details, balances, Excel')
 

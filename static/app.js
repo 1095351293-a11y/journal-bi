@@ -1618,7 +1618,7 @@ function openMergeModal(){
       <div class="merge-list">${details.map((it,i)=>`<div class="merge-line">
         <span class="muted">${i+1}</span><span class="merge-desc">${esc(it.description||'无摘要')}${it.party?`<small>${esc(it.party)}</small>`:''}</span>
         <span class="muted small">${esc(it.date)}</span><b class="num">${fmt(it.cents/100)}</b></div>`).join('')}</div>
-      <p class="hint">确认后，合并流水将替代原记录。凭证一并保留，导出时按明细逐行列出。</p>
+      <p class="hint">确认后，合并流水将替代原记录。凭证一并保留，导出时仍合并为一笔，小明细列在摘要括号里。</p>
     </div>
     <div class="modal-actions"><button class="btn" data-action="modal-close">取消</button>
       <button class="btn primary" data-action="mg-ok">确认合并</button></div>`);
@@ -1648,7 +1648,7 @@ function openMergeModalLegacy(){
         <span class="merge-desc">${esc(e.description||'(无摘要)')}</span>
         <span class="muted small">${esc(e.date)}</span>
         <b>${fmt(e.debit||e.credit)}</b></div>`).join('')}</div>
-    <div class="hint" style="margin-top:10px">原几笔会被删除，它们上传的凭证改挂到合并后的这一笔；导出 Excel 时按这 ${sel.length} 笔明细逐行展开，合计金额与合并前一致。</div>
+    <div class="hint" style="margin-top:10px">原几笔会被删除，它们上传的凭证改挂到合并后的这一笔；导出 Excel 时仍合并为一笔，这 ${sel.length} 笔明细列在摘要括号里，合计金额与合并前一致。</div>
     <div class="modal-actions">
       <button class="btn" data-action="modal-close">取消</button>
       <button class="btn primary" data-action="mg-ok">确认合并</button>
@@ -1876,7 +1876,7 @@ function openEntryModal(entryId, copy, receiptEntry=null){
         <div class="field"><label>支出（贷方）<span id="entCreditCur">${esc(acc.currency)}</span></label><input class="inp" type="number" step="0.01" min="0" name="credit" value="${e.credit?r2(e.credit):''}" placeholder="0.00"></div>
         <div class="field full">
           <label style="display:flex;align-items:center;justify-content:space-between">
-            <span>🧩 多笔合记 / 小明细<span class="muted small" style="font-weight:400">　多笔钱记成一笔时用，导出会按小笔逐行展开</span></span>
+            <span>🧩 多笔合记 / 小明细<span class="muted small" style="font-weight:400">　多笔钱记成一笔时用，导出仍合并为一笔，明细写在摘要括号里</span></span>
             <button type="button" class="btn sm" id="itemAddBtn">＋ 添加小明细</button>
           </label>
           <div id="itemEditor" class="item-editor"></div>
@@ -1923,7 +1923,7 @@ function openEntryModal(entryId, copy, receiptEntry=null){
           <input class="inp" type="number" step="0.01" min="0" name="tr_to_amount" id="trToAmount" placeholder="0.00"></div>
         <div class="field full">
           <label style="display:flex;align-items:center;justify-content:space-between">
-            <span>🧩 多笔合记 / 小明细<span class="muted small" style="font-weight:400">　这笔调拨由几笔组成时用，导出按小笔逐行展开</span></span>
+            <span>🧩 多笔合记 / 小明细<span class="muted small" style="font-weight:400">　这笔调拨由几笔组成时用，导出仍合并为一笔，明细写在摘要括号里</span></span>
             <button type="button" class="btn sm" id="trItemAddBtn">＋ 添加小明细</button>
           </label>
           <div id="trItemEditor" class="item-editor"></div>
@@ -2363,7 +2363,7 @@ function openEntryModal(entryId, copy, receiptEntry=null){
     const total = itemsTotal(), dir = itemDir();
     if(comboActive()){
       const dirTxt = dir ? (dir==='debit'?'收入':'支出') : '（⚠️ 请先填上方“收入/支出”金额确定方向）';
-      itemTip.innerHTML = `明细合计 <b>${fmt(total)}</b>　·　保存时以明细合计作为本笔金额，方向：${dirTxt}；导出按 ${validItems().length} 笔小明细逐行展开。`;
+      itemTip.innerHTML = `明细合计 <b>${fmt(total)}</b>　·　保存时以明细合计作为本笔金额，方向：${dirTxt}；导出仍合并为一笔，这 ${validItems().length} 笔小明细列在摘要括号里。`;
     } else if(items.length){
       itemTip.innerHTML = `已加 ${items.length} 行，合计 <b>${fmt(total)}</b>。至少 2 笔有金额才会按明细合计记账，否则仍是普通一笔。`;
     } else {
@@ -4032,7 +4032,7 @@ function agSlimMsgs(msgs){
       ack: p.ack, at: p.at, replaced: p.replaced || false,
       superseded: p.superseded || [],
     })),
-    route: m.route, turns: m.turns, ms: m.ms, atts: m.atts,
+    route: m.route, plan: m.plan, turns: m.turns, ms: m.ms, atts: m.atts,
     model: m.model, ts: m.ts, bookingScope: m.bookingScope,
   }));
 }
@@ -4444,6 +4444,13 @@ const AGENT_QUICK = [
 
 /* 阶段徽章：告诉用户这次为什么查库 / 为什么没查 */
 /* 工具调用卡片 */
+function agPlanHTML(m){
+  if(!Array.isArray(m.plan?.steps))return '';
+  const done=new Set(m.plan.checked);
+  return '<ol class="ag-plan" aria-label="任务进度">'+m.plan.steps.map((label,i)=>
+    '<li class="'+(done.has(i)?'checked':'')+'"><span aria-label="'+(done.has(i)?'已完成':'未完成')+'">'+
+    (done.has(i)?'✓':i+1)+'</span>'+esc(label)+'</li>').join('')+'</ol>';
+}
 function agStepsHTML(m){
   const ss = m.steps || [];
   if(!ss.length) return '';
@@ -4511,7 +4518,7 @@ function agentMsgHTML(m, idx){
   if(ps.length && ps.every(p=>p.receipt) && /^已(?:记账|修改|写入|合并|导入) \d+ 笔。?$/.test(text))body='';
   const links = agentLinksHTML(m);
   const showLinks = m.pushed || (m.links||[]).some(x=>/^url:/.test(x.target)||jbpTarget(x.target));
-  const proof = Assist.cards(m,idx) + (showLinks?'':links) + agStepsHTML(m);
+  const proof = agPlanHTML(m) + Assist.cards(m,idx) + (showLinks?'':links) + agStepsHTML(m);
   const label = m.evidence?.length?'查看依据':'执行记录';
   const meta = [m.turns && m.model, m.ms && (m.ms/1000).toFixed(1)+' 秒'].filter(Boolean).join(' · ');
   const prev=S.agent.msgs[idx-1];
@@ -4832,7 +4839,7 @@ function agPropsHTML(m, idx){
 function agentLiveHTML(m){
   const phase = m.steps?.find(s=>s.state==='run')?.label || m.phase || '处理中';
   const body = m.content ? mdToHtml(m.content) : `<div class="ag-progress"><span class="spin"></span>${esc(phase)}…</div>`;
-  return `<div class="ag-bubble">${body}${agPropsHTML(m, S.agent.msgs.indexOf(m))}</div>`;
+  return `<div class="ag-bubble">${agPlanHTML(m)}${body}${agPropsHTML(m, S.agent.msgs.indexOf(m))}</div>`;
 }
 function agentPaint(){
   if(agQuotedMessage && !S.agent.msgs?.includes(agQuotedMessage))agQuoteMessage(null);
@@ -5011,6 +5018,7 @@ function agentOnEvent(m, ev){
       m.route = {mode: ev.mode, label: ev.label, tools: ev.tools || []};
       m.phase = ''; break;
     case 'phase': m.phase = ev.name || ''; break;
+    case 'plan': m.plan = {steps:ev.steps, checked:ev.checked}; break;
     case 'text': m.content = (m.content || '') + (ev.d || ''); break;
     case 'flush_think': m.content = ''; break;
     case 'tool': {

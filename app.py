@@ -2971,7 +2971,8 @@ def export_excel():
         range_rows = [e for e in all_rows
                       if (not frm or e['date'] >= frm) and (not to or e['date'] <= to)]
         tag_all = entry_tags_map(db, [e['id'] for e in all_rows]) if tag_id else {}
-        # 组合分录明细：有明细的流水导出时按小笔展开成多行
+        # 组合分录明细：合并过的流水（≥2 条小明细）导出时仍整笔一行，明细列在摘要括号里；
+        # 不再按明细拆成多行（旧版逐行展开仍留在这个纵向账页函数里，可回退）
         items_map = entry_items_map(db, [e['id'] for e in all_rows])
         qq = q.lower()
 
@@ -3066,6 +3067,7 @@ def export_excel():
             dc.number_format = 'yyyy-mm-dd'
             dc.alignment = ctr
             ws.cell(rr, C_NO, e['check_no'] or None).alignment = ctr
+            merged_items = None
             if item is not None:
                 # 组合分录的子行：摘要/对方/金额都取明细，父行的项目与备注不下沉
                 desc = item['description'] or e['description'] or ''
@@ -3076,10 +3078,17 @@ def export_excel():
                 desc = e['description'] or ''
                 party = e['party'] or ''
                 debit, credit = e['debit'], e['credit']
+                merged_items = items_map.get(e['id']) or []
             if e['project']:
                 desc += ('\n' if desc else '') + '项目：' + e['project']
             if item_marker:
                 desc = f'{item_marker} {desc}'.strip()
+            if merged_items and len(merged_items) >= 2:
+                bits = []
+                for it2 in merged_items:
+                    nm = (it2['description'] or it2['party'] or '').strip()
+                    bits.append(f'{nm} {it2["amount"]:,.2f}'.strip())
+                desc += ('\n' if desc else '') + '（明细：' + '；'.join(bits) + '）'
             ws.cell(rr, C_DESC, desc or None).alignment = left_wrap
             ws.cell(rr, C_PARTY, party or None).alignment = left_wrap
             if debit:
@@ -3271,6 +3280,7 @@ def export_excel():
     _open_bg2 = PatternFill('solid', fgColor='FFF2CC')
     _tot_bg2 = PatternFill('solid', fgColor='EAF1F8')
     _yr_bg2 = PatternFill('solid', fgColor='F1F5F9')
+    it_merged = object()   # 标记：合并流水导出时整笔保留（明细不再另起行）
 
     def write_multi_account_block(ws, start_row, accs, rng=None):
         """一页横向铺开多个账户：月|日|摘要 + n×(收入|支出|余额) [+ 备注]
@@ -3321,8 +3331,8 @@ def export_excel():
             return True
 
         def _expand(e):
-            its = items_map.get(e['id']) or []
-            return its if len(its) >= 2 else [None]
+            # 合并过的流水（带 ≥2 条小明细）导出时仍保持为一笔，不再按明细拆成多行
+            return [it_merged if len(items_map.get(e['id']) or []) >= 2 else None]
 
         # 按日期聚合：date -> [(acc, entry)]，同一天内按账户顺序
         day = {}
@@ -3521,15 +3531,24 @@ def export_excel():
                 parts = _expand(e)
                 for i, it in enumerate(parts):
                     last = (i == len(parts) - 1)
-                    if it is not None:
+                    if it is not None and it is not it_merged:
                         debit = it['amount'] if e['debit'] else 0
                         credit = it['amount'] if not e['debit'] else 0
                     else:
                         debit, credit = e['debit'], e['credit']
-                    desc = _desc_of(e, it)
-                    if it is not None and len(parts) > 1:
+                    desc = _desc_of(e, it if it is not it_merged else None)
+                    if it is not None and it is not it_merged and len(parts) > 1:
                         mark = ('①②③④⑤⑥⑦⑧⑨⑩'[i] if i < 10 else f'({i + 1})')
                         desc = f'{mark} {desc}'
+                    # 合并流水整笔一行：括号里列出小明细，供对账时看构成
+                    if it is it_merged:
+                        bits = []
+                        for it2 in (items_map.get(e['id']) or []):
+                            nm = (it2['description'] or it2['party'] or '').strip()
+                            bits.append(f'{nm} {it2["amount"]:,.2f}'.strip())
+                        if bits:
+                            desc = (desc + '　') if desc else ''
+                            desc += '（明细：' + '；'.join(bits) + '）'
                     note = _note_of(e) if last else ''
 
                     for cc in range(1, ncol + 1):
@@ -3583,7 +3602,9 @@ def export_excel():
 
                     need = sum(2 if ord(ch) > 127 else 1 for ch in str(desc or ''))
                     lines = max(1, -(-need // 40))
-                    ws.row_dimensions[r].height = 22 if lines <= 1 else min(15 * lines + 4, 70)
+                    if it is it_merged:
+                        lines = min(lines + (str(desc or '').count('；') + 1) // 2, 5)
+                    ws.row_dimensions[r].height = 22 if lines <= 1 else min(15 * lines + 4, 95)
                     r += 1
 
         # ---------- 本期合计
