@@ -4505,12 +4505,14 @@ def export_html():
             for r in rows:
                 if to and r['date'] > to:
                     continue          # 只把期间内的流水内嵌，之后可在浏览器里在线补取
+                if r['pending']:
+                    continue          # 未兑现 / 未到账不导出（与 Excel 账页口径一致）
                 e = {'id': r['id'], 'date': r['date'], 'desc': r['description'] or '',
                      'party': r['party'] or '',
                      'debit': round(r['debit'] or 0, 2),
                      'credit': round(r['credit'] or 0, 2),
                      'check': r['check_no'] or '', 'note': r['note'] or '',
-                     'pending': 1 if r['pending'] else 0}
+                     'pending': 0}
                 tgs = tm.get(r['id']) or []
                 if tgs:
                     e['tags'] = [{'name': x['name']} for x in tgs]
@@ -4526,7 +4528,7 @@ def export_html():
                        'kind': a['kind'] or 'bank',
                        'currency': a['currency'] or '',
                        'opening': round(a['opening'] or 0, 2),
-                       'hasMore': 1 if (to and any(r['date'] > to for r in rows)) else 0,
+                       'hasMore': 1 if (to and any(r['date'] > to and not r['pending'] for r in rows)) else 0,
                        'entries': ents})
         out.append({'id': c['id'], 'name': c['name'], 'accounts': ac})
 

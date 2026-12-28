@@ -3,7 +3,7 @@
 
 版式与系统「日记账」网页一致（简化版）：一条流水一行，列为 日期 / 单据号 / 摘要 /
 收入 / 支出 / 实际余额 / 标签备注 / 状态；合并过的流水下挂小明细（可展开）；
-已入账 / 未兑现分两段，各有合计数；支持月份筛选与搜索框。
+只含已入账流水（未兑现 / 未到账不显示）；支持切公司 / 账户、月份筛选与搜索框。
 全部数据内嵌在 HTML 里，不依赖网络与后端，双击即可打开、可直接转发。
 """
 import json
@@ -55,6 +55,8 @@ body{background:var(--bg);color:var(--txt);font-size:14px;
 .jr-pick .opt .cur{margin-left:auto;color:var(--muted);font-size:11px}
 .jr-pick .co{font-size:11px;color:var(--muted);padding:6px 9px 2px;font-weight:600}
 .jr-pick .opt input{accent-color:var(--blue)}
+.co-pick{display:inline-flex;align-items:center;gap:6px;font-size:13px}
+.co-pick .inp{max-width:320px}
 .chips{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
 .chips label{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#334155;
   background:#fff;border:1px solid var(--line);border-radius:999px;padding:3px 10px;cursor:pointer}
@@ -66,10 +68,22 @@ body{background:var(--bg);color:var(--txt);font-size:14px;
 .accbar .chip{font-size:11px;padding:2px 7px;border-radius:6px;background:#eef2f7;color:#475569}
 .meta{font-size:12px;color:var(--muted);margin:0 0 8px}
 .tbl-wrap{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:auto;max-height:calc(100vh - 230px)}
-.tbl{width:100%;border-collapse:collapse;font-size:13px}
+.ops-col,.chk-col{width:56px}
+.tbl{width:100%;table-layout:auto;border-collapse:collapse;font-size:12.5px}
 .tbl th{position:sticky;top:0;background:#f8fafc;text-align:left;font-weight:600;color:#475569;
-  padding:9px 10px;border-bottom:1px solid var(--line);white-space:nowrap;z-index:1}
-.tbl td{padding:7px 10px;border-bottom:1px solid #f1f5f9;vertical-align:middle}
+  padding:8px 6px;border-bottom:1px solid var(--line);white-space:nowrap;z-index:1;font-size:12px}
+.tbl td{padding:6px 6px;border-bottom:1px solid #f1f5f9;vertical-align:middle}
+.tbl th:nth-child(1),.tbl td:nth-child(1){width:22px;padding-left:4px;padding-right:0}
+.tbl-wrap{overflow-x:auto}
+.tbl th:nth-child(2),.tbl td:nth-child(2){width:78px;white-space:nowrap}
+.tbl th:nth-child(3),.tbl td:nth-child(3){width:62px;white-space:nowrap}
+.tbl th:nth-child(n+5),.tbl td:nth-child(n+5){white-space:nowrap}
+.tbl th:nth-child(5),.tbl td:nth-child(5),.tbl th:nth-child(6),.tbl td:nth-child(6),
+.tbl th:nth-child(7),.tbl td:nth-child(7){padding-left:4px;padding-right:4px;font-size:12px}
+.tbl th:nth-child(8),.tbl td:nth-child(8){white-space:normal;word-break:break-all;font-size:11px;padding-left:2px;padding-right:2px}
+.tbl th:nth-child(8){word-break:keep-all}
+.tbl th:nth-child(8),.tbl td:nth-child(8){max-width:110px;white-space:normal}
+.tbl th:nth-child(9),.tbl td:nth-child(9){width:58px;font-size:12px}
 .tbl tbody tr:hover{background:#f8fafc}
 .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .tbl th.num{text-align:right}
@@ -93,7 +107,7 @@ body{background:var(--bg);color:var(--txt);font-size:14px;
 .tbl .sum-row.pend-sum td{background:#fff9ef;border-top:2px solid #f59e0b}
 .tbl .sum-row.pend-sum .end-amt{color:#b45309}
 .tbl tbody tr.pendrow td:first-child{box-shadow:inset 3px 0 0 #f59e0b}
-.desc-cell{max-width:420px}
+.desc-cell{min-width:150px;max-width:380px;white-space:normal;word-break:break-word;line-height:1.4}
 .desc-cell .party{font-size:11px;color:var(--muted);margin-top:2px}
 .badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:99px;white-space:nowrap;
   background:#e2e8f0;color:#475569}
@@ -128,7 +142,7 @@ body{background:var(--bg);color:var(--txt);font-size:14px;
 </head>
 <body>
 <div class="top">
-  <div class="ttl">__TITLE__<small>银行日记账 · 只读</small></div>
+  <div class="ttl"><span id="ttlText">__TITLE__</span><small>银行日记账 · 只读</small></div>
   <div class="sp"></div>
   <label class="hint">从 <input type="date" id="frm" class="inp"></label>
   <label class="hint">到 <input type="date" id="to" class="inp"></label>
@@ -136,6 +150,8 @@ body{background:var(--bg);color:var(--txt);font-size:14px;
 </div>
 <div class="main">
   <div class="jr-bar">
+    <label class="co-pick"><span class="hint">公司</span>
+      <select class="inp" id="coSel" aria-label="公司"></select></label>
     <details class="jr-pick" id="pick">
       <summary>
         <span id="pickTxt">选择账户</span><span class="muted">▾</span>
@@ -185,10 +201,11 @@ function ensureAcc() {
 function accBook(a) {
   const out = [];
   let bal = a.opening || 0;
-  for (const e of a.entries) {
-    if (!e.pending) bal = r2(bal + (e.debit || 0) - (e.credit || 0));
-    out.push({ ...e, _bbal: bal });
-  }
+  a.entries.forEach((e, i) => {
+    if (e.pending) return;          // 未兑现 / 未到账不显示
+    bal = r2(bal + (e.debit || 0) - (e.credit || 0));
+    out.push({ ...e, _k: e.id != null ? String(e.id) : ('i' + i), _bbal: bal });
+  });
   return out;
 }
 
@@ -199,6 +216,15 @@ function openOf(a) {
     if (!e.pending && e.date < st.frm) b += (e.debit || 0) - (e.credit || 0);
   }
   return r2(b);
+}
+
+function renderCoSel() {
+  const sel = $('#coSel');
+  sel.innerHTML = DATA.companies.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
+  if (DATA.companies.some(c => c.id === st.cid)) sel.value = st.cid;
+  const cp = DATA.companies.find(c => c.id === st.cid);
+  const t = $('#ttlText');
+  if (t && cp) t.textContent = DATA.companies.length > 1 ? cp.name : (DATA.title || cp.name);
 }
 
 function renderPick() {
@@ -257,6 +283,7 @@ const ITEM_MARK = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳'
 
 function render() {
   const a = curAcc();
+  renderCoSel();
   $('#chips').innerHTML = curComp().accounts.map(x =>
     `<label class="${st.off.has(x.id) ? '' : 'on'}">` +
     `<input type="checkbox" data-aid="${x.id}" ${st.off.has(x.id) ? '' : 'checked'}>` +
@@ -287,14 +314,15 @@ function render() {
     }
     return true;
   };
-  const rows = book.filter(hit);
-  const booked = rows.filter(e => !e.pending);
-  const pend = rows.filter(e => e.pending);
+  // 只显示已入账；未兑现 / 未到账不列出也不计入（与 Excel 导出口径一致）
+  // 起止日期同时影响列表与合计（与导出时选择的期间一致）
   const inRange = book.filter(e => {
     if (st.frm && e.date < st.frm) return false;
     if (st.to && e.date > st.to) return false;
     return true;
   });
+  const rows = inRange.filter(hit);
+  const booked = rows.filter(e => !e.pending);
   const bookedInRange = inRange.filter(e => !e.pending);
   // 注意：bookedInRange 只用于汇总栏，列表仍按筛选后显示全部命中行
   const openBal = st.frm ? openOf(a) : null;
@@ -303,14 +331,14 @@ function render() {
   const rangeOut = bookedInRange.reduce((s, e) => s + (e.credit || 0), 0);
 
   $('#meta').textContent =
-    `日期 ${st.frm || '全部'} ~ ${st.to || '全部'} · 已入账 ${booked.length} 笔 · 未兑现 ${pend.length} 笔` +
+    `日期 ${st.frm || '全部'} ~ ${st.to || '全部'} · 已入账 ${booked.length} 笔` +
     (st.month ? ` · 只看 ${st.month}` : '') + (q ? ` · 筛选「${st.q}」` : '');
 
   const nh = '数据行';
   let b = '<thead><tr>' +
     '<th class="chk-cell"></th><th>日期</th><th>单据号</th><th>摘要</th>' +
     '<th class="num">收入（借方）</th><th class="num">支出（贷方）</th><th class="num">实际余额</th>' +
-    '<th>标签</th><th class="ctr">状态</th><th class="ops">操作</th></tr></thead><tbody>';
+    '<th>标签</th><th class="ctr">状态</th></tr></thead><tbody>';
 
   if (openBal !== null) {
     b += `<tr class="open-row"><td></td><td colspan="2">期初实际余额（${esc(st.frm)} 前结转）</td>` +
@@ -319,17 +347,17 @@ function render() {
   }
 
   b += `<tr class="group-row" data-sec="booked"><td></td>` +
-    `<td colspan="9">✅ 已入账（${booked.length} 笔）<span class="hint">余额＝银行账户实际余额</span></td></tr>`;
+    `<td colspan="8">✅ 已入账（${booked.length} 笔）<span class="hint">余额＝银行账户实际余额</span></td></tr>`;
 
   const rowHtml = (e) => {
     const tags = (e.tags || []).map(t => `<span class="badge" style="margin-right:3px">${esc(t.name)}</span>`).join('');
     const nItem = (e.items || []).length;
     const combo = nItem > 1;
-    const isOpen = combo && st.open.has(e.id);
+    const isOpen = combo && st.open.has(e._k);
     const note = e.note ? `<div class="party">📝 ${esc(e.note)}</div>` : '';
     const party = e.party ? `<div class="party">对方：${esc(e.party)}</div>` : '';
-    const badge = combo ? `<span class="item-badge" data-toggle="${e.id}" title="多笔合记，点开看小明细">${isOpen ? '▾' : '▸'} 🧩 ${nItem} 笔</span>` : '';
-    let r = `<tr class="${combo ? 'combo-row' : ''}" data-id="${e.id}">` +
+    const badge = combo ? `<span class="item-badge" data-toggle="${e._k}" title="多笔合记，点开看小明细">${isOpen ? '▾' : '▸'} 🧩 ${nItem} 笔</span>` : '';
+    let r = `<tr class="${combo ? 'combo-row' : ''}" data-id="${e._k}">` +
       `<td class="chk-cell"></td>` +
       `<td style="white-space:nowrap">${esc(e.date)}</td>` +
       `<td style="white-space:nowrap">${esc((e.check || '')) || '<span class="hint">—</span>'}</td>` +
@@ -338,51 +366,30 @@ function render() {
       `<td class="num red">${e.credit ? fmt(e.credit) : ''}</td>` +
       `<td class="num">${fmt(e._bbal)}</td>` +
       `<td>${tags}</td>` +
-      `<td class="ctr"><span class="badge done">已入账</span></td>` +
-      `<td class="ops"></td></tr>`;
+      `<td class="ctr"><span class="badge done">已入账</span></td></tr>`;
     if (isOpen) {
       (e.items || []).forEach((it, i) => {
         const mark = ITEM_MARK[i] || ('(' + (i + 1) + ')');
-        r += `<tr class="item-row" data-id="${e.id}">` +
+        r += `<tr class="item-row" data-id="${e._k}">` +
           `<td class="chk-cell"></td><td></td><td></td>` +
           `<td class="desc-cell"><span class="item-seq">${mark}</span>${esc(it.description || '(无摘要)')}` +
           `${it.party ? `<div class="party">对方：${esc(it.party)}</div>` : ''}</td>` +
           `<td class="num green">${e.debit ? fmt(it.amount) : ''}</td>` +
           `<td class="num red">${e.credit ? fmt(it.amount) : ''}</td>` +
-          `<td class="num hint">·</td><td colspan="3"></td></tr>`;
+          `<td class="num hint">·</td><td colspan="2"></td></tr>`;
       });
     }
     return r;
   };
 
   b += booked.map(rowHtml).join('') ||
-    `<tr><td></td><td colspan="9" class="empty-hint">${rows.length ? '当前筛选下没有已入账流水' : '暂无流水'}</td></tr>`;
+    `<tr><td></td><td colspan="8" class="empty-hint">${rows.length ? '当前筛选下没有已入账流水' : '暂无流水'}</td></tr>`;
   b += `<tr class="sum-row mid"><td></td><td colspan="3">已入账合计<span class="hint" style="margin-left:10px">共 ${booked.length} 笔（当前筛选）</span></td>` +
     `<td class="num green">收 ${fmt(rangeIn)}</td><td class="num red">支 ${fmt(rangeOut)}</td>` +
-    `<td class="num end-amt">余额 ${fmt(endBal)}</td><td colspan="3"></td></tr>`;
+    `<td class="num end-amt">余额 ${fmt(endBal)}</td><td colspan="2"></td></tr>`;
 
-  if (pend.length) {
-    b += `<tr class="group-row" data-sec="pend"><td></td>` +
-      `<td colspan="9">未兑现 / 未到账（${pend.length} 笔）<span class="hint">不计入银行实际余额</span></td></tr>`;
-    b += pend.map(e => {
-      const tags = (e.tags || []).map(t => `<span class="badge" style="margin-right:3px">${esc(t.name)}</span>`).join('');
-      return `<tr class="pendrow" data-id="${e.id}"><td class="chk-cell"></td>` +
-        `<td style="white-space:nowrap">${esc(e.date)}</td>` +
-        `<td style="white-space:nowrap">${esc(e.check || '') || '<span class="hint">—</span>'}</td>` +
-        `<td class="desc-cell">${esc(e.desc || '')}${e.party ? `<div class="party">对方：${esc(e.party)}</div>` : ''}${e.note ? `<div class="party">📝 ${esc(e.note)}</div>` : ''}</td>` +
-        `<td class="num green">${e.debit ? fmt(e.debit) : ''}</td>` +
-        `<td class="num red">${e.credit ? fmt(e.credit) : ''}</td>` +
-        `<td class="num hint">—</td><td>${tags}</td>` +
-        `<td class="ctr"><span class="badge warn">未兑现</span></td><td class="ops"></td></tr>`;
-    }).join('');
-    const pIn = pend.reduce((s, e) => s + (e.debit || 0), 0);
-    const pOut = pend.reduce((s, e) => s + (e.credit || 0), 0);
-    b += `<tr class="sum-row pend-sum"><td></td><td colspan="3">未兑现 / 未到账合计（${pend.length} 笔）</td>` +
-      `<td class="num green">收 ${fmt(pIn)}</td><td class="num red">支 ${fmt(pOut)}</td>` +
-      `<td class="num end-amt">余额 ${fmt(endBal)}</td><td colspan="3"></td></tr>`;
-  }
-  if (!booked.length && !pend.length) {
-    b += `<tr><td></td><td colspan="9" class="empty-hint">当前筛选下没有流水</td></tr>`;
+  if (!booked.length) {
+    b += `<tr><td></td><td colspan="8" class="empty-hint">当前筛选下没有流水</td></tr>`;
   }
   b += '</tbody>';
   $('#tbl').innerHTML = b;
@@ -397,6 +404,17 @@ let _qt = null;
 $('#q').addEventListener('input', ev => {
   clearTimeout(_qt);
   _qt = setTimeout(() => { st.q = ev.target.value; render(); }, 250);
+});
+$('#coSel').addEventListener('change', ev => {
+  st.cid = +ev.target.value;
+  st.aid = null;
+  st.off.clear();
+  st.open.clear();
+  st.month = null;
+  st.monthTouched = false;
+  ensureAcc();
+  render();
+  if (/^https?:/.test(location.protocol)) ensureEntries(curAcc());
 });
 $('#pickPanel').addEventListener('click', ev => {
   const d = ev.target.closest('.opt'); if (!d) return;
@@ -414,10 +432,11 @@ $('#chips').addEventListener('change', ev => {
 });
 $('#tbl').addEventListener('click', ev => {
   const b = ev.target.closest('[data-toggle]'); if (!b) return;
-  const id = +b.dataset.toggle;
+  const id = String(b.dataset.toggle);
   if (st.open.has(id)) st.open.delete(id); else st.open.add(id);
   render();
 });
+
 $('#pr').addEventListener('click', () => window.print());
 ensureAcc();
 render();
@@ -430,7 +449,7 @@ if (/^https?:/.test(location.protocol)) ensureEntries(curAcc());
 def build_html(companies, title, frm='', to='', generated=''):
     """companies: [{id,name,accounts:[{id,name,no,bank,currency,opening,entries:[...]}]}]"""
     payload = json.dumps({
-        'from': frm, 'to': to, 'companies': companies,
+        'from': frm, 'to': to, 'title': title, 'companies': companies,
     }, ensure_ascii=False, separators=(',', ':'))
     # 防止数据里出现 </script> 截断脚本
     payload = payload.replace('</', '<\\/')
