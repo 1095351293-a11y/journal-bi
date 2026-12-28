@@ -11,8 +11,8 @@
 |---|---|---|
 | 银行对账 | [新增广发银行流水模板](#dec28-cgb) | [`fe9511d`](https://github.com/1095351293-a11y/journal-bi/commit/fe9511d) |
 | 日记账导出 | [导出时合并过的流水不再拆成多行](#dec28-merge-export) | [`8e78b36`](https://github.com/1095351293-a11y/journal-bi/commit/8e78b36) |
-| 全量导出 | [多公司合并成同一个 Excel](#dec28-multi-book) | 本次 |
-| 网页版导出 | [改成与系统日记账一致的简化版](#dec28-web-layout) | 本次 |
+| 全量导出 | [多公司合并成同一个 Excel](#dec28-multi-book) | [`be3d8ef`](https://github.com/1095351293-a11y/journal-bi/commit/be3d8ef) |
+| 网页版导出 | [改成与系统日记账一致的简化版](#dec28-web-layout) | [`be3d8ef`](https://github.com/1095351293-a11y/journal-bi/commit/be3d8ef) |
 
 <a name="dec28-multi-book"></a>
 
@@ -24,7 +24,7 @@
 - **涉及文件**  `app.py`（`build_company_book`、全量导出分支、`_save_buf`、`safe_lookup`）、`static/app.js`（导出说明/计数提示、弹窗文案）、`static/index.html`（app.js 3.11.8→3.11.9）、`agent_extra.py`（`export_data` 工具描述）。
 - **验证**  临时库副本 + `test_client`：公司 10+13、全部 6 家、跨年、仅勾 1 家、空期间、`dep=0` 均 200；合并工作簿里公司页与单公司导出的「日记账」页逐格一致（含期末余额）；总目录/公司目录超链接指向正确。真实库未写，副本已清理。
 - **回退**  还原 `app.py` 全量导出分支为逐公司 `Workbook()` + zip 即可，不动数据库。
-- **代码提交**  本次。
+- **代码提交**  `be3d8ef`。
 
 <a name="dec28-web-layout"></a>
 
@@ -36,7 +36,7 @@
 - **涉及文件**  `html_export.py`（重写）、`app.py`（`/api/export/html` 取数）、`static/app.js`（导出说明）、`static/index.html`（app.js 3.11.9→3.11.10）。
 - **验证**  临时库副本导出 3 个场景（单公司 11 月、6 家全年、空期间），无头 Edge 打开：账户切换/月份筛选/搜索/合并明细展开均正常，控制台 0 报错；已入账合计与期末余额与库一致。真实库未写。
 - **回退**  `html_export.py` 的 `TPL` 可整段换回旧版（git 历史 2026-12-07 那版）而不影响 `/api/export/excel`。
-- **代码提交**  本次。
+- **代码提交**  `be3d8ef`。
 
 <a name="dec28-merge-export"></a>
 
