@@ -9,7 +9,7 @@
 
 | 模块 | 问题与处理 | 代码提交 |
 |---|---|---|
-| 银行对账 | [新增广发银行流水模板](#dec28-cgb) | 待补 |
+| 银行对账 | [新增广发银行流水模板](#dec28-cgb) | [`fe9511d`](https://github.com/1095351293-a11y/journal-bi/commit/fe9511d) |
 
 <a name="dec28-cgb"></a>
 
@@ -21,7 +21,7 @@
 - **涉及文件**  `desk_bank.py`、`static/bank.js`、`static/index.html`（bank.js 3.3.4→3.3.5）、`tools/test_desk.py`（新增 `check_cgb` 合成 .xls 用例）。
 - **验证**  `tools/test_desk.py`、`tools/test_recon_persistence.py` 通过。真实库只读副本 + 8766 隔离实例：44 笔全部解析，收入 34 笔 87,683.77、支出 10 笔 141,673.28，与原文汇总块一致；无头 Edge 实测上传后汇总条显示「广发银行 · 本月 44 笔……未核实本方账号」，43 组结果。真实库未写入，测试副本已删。
 - **回退**  还原 `desk_bank.py` 的 `_cgb_header/_is_cgb/_read_cgb` 及 `read_bank` 中的 cgb 分支即可，不动数据库。
-- **代码提交**  待补
+- **代码提交**  `fe9511d`。
 
 ---
 
