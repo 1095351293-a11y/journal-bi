@@ -10,7 +10,7 @@
 | 模块 | 问题与处理 | 代码提交 |
 |---|---|---|
 | 银行对账 | [新增广发银行流水模板](#dec28-cgb) | [`fe9511d`](https://github.com/1095351293-a11y/journal-bi/commit/fe9511d) |
-| 日记账导出 | [导出时合并过的流水不再拆成多行](#dec28-merge-export) | 本次 |
+| 日记账导出 | [导出时合并过的流水不再拆成多行](#dec28-merge-export) | [`8e78b36`](https://github.com/1095351293-a11y/journal-bi/commit/8e78b36) |
 
 <a name="dec28-merge-export"></a>
 
@@ -22,7 +22,7 @@
 - **涉及文件**  `app.py`（`write_multi_account_block`、`write_account_block`）、`agent_write.py`（合并/明细提示文案）、`static/app.js`（合并弹窗、多笔合记、调拨明细提示）、`static/index.html`（app.js 3.11.7→3.11.8）、`tools/test_merge.py`（回归断言改为「合并行 1 行 + 明细在括号里」）。
 - **验证**  临时库副本 + `test_client` 导出：18 笔合并流水各只出现 1 行且金额=父金额；单账户导出 5 个账户借贷合计与期末和库一致；全量导出横向账页按公司×月份核对合并行数=库中笔数，各公司期末余额与库一致（公司 2 因期初口径差异属既有）。无头 Edge（8766 隔离实例）：广发 11 月日记账 13 行、5 个合并徽标可展开 2 条明细，点导出拿到 xlsx 5 行合并流水，控制台 0 报错。`tools/test_merge.py` 通过。测试副本与截图已清理，真实库未写。
 - **回退**  把 `write_multi_account_block` 的 `_expand()` 改回 `return its if len(its) >= 2 else [None]` 并把 `it_merged` 分支去掉即可；不动数据库。
-- **代码提交**  本次。
+- **代码提交**  `8e78b36`。
 
 <a name="dec28-cgb"></a>
 
