@@ -101,12 +101,183 @@ def _read_boc(table, header, account, sign, detect):
         if raw and cents(raw) != (expected * 100 if key.endswith('笔数') else expected):
             raise ValueError(f'中银流水{key}与明细不符，请检查是否遗漏或修改了交易')
 
+    _check_balances(rows, '中银')
+    return rows, []
+
+
+def _check_balances(rows, bank):
     def consistent(seq):
         return all(a['balance'] is None or b['balance'] is None or
                    a['balance'] + b['value'] == b['balance'] for a, b in zip(seq, seq[1:]))
     if not consistent(rows) and not consistent(rows[::-1]):
-        raise ValueError('中银流水逐笔余额与交易金额不衔接，请检查明细和排序')
+        raise ValueError(bank+'流水逐笔余额与交易金额不衔接，请检查明细和排序')
+
+
+def _cib_header(table):
+    # 兴业企业网银借贷分列。不能用“对方账号”代替脱敏的本方账号。
+    required = {'记账日期', '币种', '借方金额(支出)', '贷方金额(收入)', '账户余额', '摘要'}
+    for pos, row in enumerate(table[:30]):
+        labels = [re.sub(r'\s+', '', str(v or '')).replace('（','(').replace('）',')') for v in row]
+        if not required.issubset(labels):
+            continue
+        if '唯一流水编号' not in labels and not {'银行流水号','现/转'}.issubset(labels):
+            continue
+        if any(labels.count(k)>1 for k in required | {'账号','对方户名','用途'}):
+            raise ValueError('兴业银行流水的关键列重复，请核对表头')
+        return pos, {name:i for i,name in enumerate(labels) if name}
+
+
+def _read_cib(table, header, account, detect):
+    pos, fields = header
+    rows, numbers, currencies = [], set(), set()
+    for n, row in enumerate(table[pos+1:],pos+2):
+        def cell(label):
+            i = fields.get(label,len(row))
+            return row[i] if i<len(row) and row[i] is not None else ''
+
+        def text(label):
+            return str(cell(label)).strip()
+
+        if not any(v is not None and str(v).strip() for v in row):
+            continue
+        try:
+            day = _parse_date(cell('记账日期'))
+            if not day:
+                raise ValueError('记账日期无法识别')
+            currency = text('币种').upper()
+            if not currency:
+                raise ValueError('缺少币种')
+            currencies.add({'人民币':'CNY','RMB':'CNY','港币':'HKD','港元':'HKD',
+                            '美元':'USD','澳门币':'MOP'}.get(currency,currency))
+            number = re.sub(r'[\s-]','',text('账号'))
+            # Excel 数值型长账号可能已被截断，不据此切换账户。
+            if isinstance(cell('账号'),str) and re.fullmatch(r'[0-9]{8,}',number):
+                numbers.add(number)
+            elif number.isdigit() and 8<=len(number)<=15:
+                numbers.add(number)
+            else:
+                number = ''
+            inc,exp = (cents(v) if v not in ('','-','—','--') else 0
+                       for v in (text('贷方金额(收入)'), text('借方金额(支出)')))
+            if bool(inc)==bool(exp):
+                raise ValueError('借方支出、贷方收入应只有一列有非零金额')
+            balance = cents(cell('账户余额'))
+        except ValueError as exc:
+            raise ValueError(f'兴业银行第 {n} 行 · {exc}') from exc
+        desc, purpose = text('摘要'), text('用途')
+        if purpose and purpose not in desc and not re.fullmatch(r'[\d\s-]+',purpose):
+            desc = ' · '.join(filter(None,(desc,purpose)))
+        if inc<0 or exp<0:
+            desc = ('收入冲账' if inc<0 else '支出冲账')+' · '+desc
+        rows.append(dict(id=n,date=day[:10],value=inc-exp,balance=balance,party=text('对方户名'),
+                         description=desc,sourceIn=inc,sourceOut=exp,template='cib',
+                         accountVerified=bool(number)))
+    if not rows:
+        raise ValueError('兴业银行表内没有交易明细')
+    if len(numbers)>1 or len(currencies)>1:
+        raise ValueError('兴业银行流水包含多个本方账号或币种，请分开对账')
+    number = next(iter(numbers),'')
+    currency = currencies.pop()
+    if detect and number:
+        account = detect(number,currency)
+    target = re.sub(r'\D','',account['account_no'] or '')
+    if number and target and number!=target:
+        raise ValueError('兴业银行本方账号与所选账户不符，请切换账户')
+    if currency!=account['currency']:
+        raise ValueError('兴业银行流水币种与所选账户不符，请切换账户')
+    if not target or not all(r['accountVerified'] for r in rows):
+        for r in rows:
+            r['accountVerified'] = False
+    _check_balances(rows,'兴业银行')
     return rows, []
+
+
+def _cgb_header(table):
+    # 广发网银流水：前几行是「标签：值」汇总块（合并单元格），表头单行、15 列。
+    # 只有账户户名/账号，没有本方账号明细列，故本方账号始终视为未核实。
+    required = {'交易时间', '收入', '支出', '余额', '币种', '摘要'}
+    for pos, row in enumerate(table[:30]):
+        labels = [re.sub(r'\s+', '', str(v or '')) for v in row]
+        if not required.issubset(labels):
+            continue
+        if '流水号' not in labels or '对方户名' not in labels:
+            continue
+        if any(labels.count(k) > 1 for k in required | {'流水号', '对方账号', '备注', '附言'}):
+            raise ValueError('广发银行流水的关键列重复，请核对表头')
+        return pos, {name: i for i, name in enumerate(labels) if name}
+
+
+def _cgb_pairs(table, pos):
+    # 汇总块：「标签：」在 A 列，数值在右侧第一个非空格（合并单元格把中间格留空）。
+    pairs = {}
+    for r in table[:pos]:
+        cells = [str(v).strip() if v is not None else '' for v in r]
+        if not cells or not cells[0].rstrip().endswith(('：', ':')):
+            continue
+        label = re.sub(r'[\s：:]+', '', cells[0])
+        value = next((v for v in cells[1:] if v), '')
+        if label:
+            pairs[label] = value
+    return pairs
+
+
+def _read_cgb(table, header, account, detect):
+    pos, fields = header
+    rows = []
+    for n, row in enumerate(table[pos+1:], pos+2):
+        r = [str(v).strip() if v is not None else '' for v in row]
+        if not any(r):
+            continue
+        table_i = {name: (r[i] if i < len(r) else '') for name, i in fields.items()}
+
+        def amount(label):
+            v = table_i.get(label, '')
+            # 未使用的一侧银行写成字符串 `-`（或全角/破折号），视作空。
+            return 0 if v in ('', '-', '—', '–', '--') else cents(v)
+
+        try:
+            raw_day = table_i.get('交易时间', '')
+            day = _parse_date(raw_day)
+            if not day:
+                raise ValueError('交易时间无法识别')
+            currency = table_i.get('币种', '').upper()
+            if not currency:
+                raise ValueError('缺少币种')
+            currency = {'人民币': 'CNY', 'RMB': 'CNY', '港币': 'HKD', '港元': 'HKD',
+                        '美元': 'USD', '澳门币': 'MOP', '澳門元': 'MOP'}.get(currency, currency)
+            if currency != account['currency']:
+                raise ValueError('币种与所选账户不符')
+            inc, exp = amount('收入'), amount('支出')
+            if inc * exp or min(inc, exp) < 0:
+                raise ValueError('收入、支出应只有一列有正数金额')
+            if not inc and not exp:
+                raise ValueError('收入和支出均为空或零')
+            balance = cents(table_i.get('余额', '')) if table_i.get('余额', '') else None
+        except ValueError as exc:
+            raise ValueError(f'广发银行第 {n} 行 · {exc}') from exc
+        desc, note, memo = table_i.get('摘要', ''), table_i.get('备注', ''), table_i.get('附言', '')
+        # 摘要为主；备注是银行业务补充（如「体检费」），附言与摘要重复时不拼接。
+        parts = [desc]
+        for extra in (note, memo):
+            if extra and not re.fullmatch(r'[\d\s.\-/,]+', extra) and extra not in parts:
+                parts.append(extra)
+        rows.append(dict(id=n, date=day[:10], value=inc - exp, balance=balance,
+                         party=table_i.get('对方户名', ''), description=' · '.join(p for p in parts if p),
+                         sourceIn=inc, sourceOut=exp, template='cgb', accountVerified=False))
+    if not rows:
+        raise ValueError('广发银行表内没有交易明细')
+    _check_balances(rows, '广发银行')
+    return rows, []
+
+
+def _is_cgb(table, header):
+    # 防止其他银行恰好也有「收入/支出/余额」同名列时被广发规则截走：
+    # 需同时带「流水号/交易时间」且原文有广发自有的汇总块（支出总金额 / 收入总金额 / 账户当前余额）。
+    pos, fields = header
+    if not {'流水号', '交易时间'}.issubset(fields):
+        return False
+    pairs = _cgb_pairs(table, pos)
+    return any(k in pairs for k in ('支出总金额', '收入总金额', '账户当前余额', '支出总笔数'))
 
 
 def read_bank(path, account, month, sign='auto', detect=None):
@@ -120,6 +291,14 @@ def read_bank(path, account, month, sign='auto', detect=None):
     boc = _boc_header(table)
     if boc:
         return _read_boc(table, boc, account, sign, detect)
+    cib = _cib_header(table)
+    if cib:
+        return _read_cib(table, cib, account, detect)
+    cgb = _cgb_header(table)
+    if cgb and _is_cgb(table, cgb):
+        if sign != 'auto':
+            raise ValueError('广发银行流水按收入、支出分列，只能选择「自动识别收支」')
+        return _read_cgb(table, cgb, account, detect)
     fields, pos, _ = _guess_header(table)
     header = [str(c or '').strip() for c in table[pos]]
     for k,pat in [('currency','^(交易)?(币种|币别|货币|currency)$'),

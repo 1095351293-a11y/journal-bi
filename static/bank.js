@@ -11,7 +11,7 @@ const Bank={
       <select class="inp" aria-label="对账账户" id="bankAid">${accOptionsByCo(accounts,aid)}</select>
       <select class="inp" aria-label="收支方向" id="bankSign"><option value="auto">自动识别收支</option><option value="signed">正收负支</option><option value="out">全部支出</option><option value="in">全部收入</option></select>
       ${Desk.btn('重新对账','b.retry')}</div>
-      <p>支持网银 Excel、CSV、网页表格和文本 PDF。中银 HISXLS 可直接上传，账号隐去时请先选好对账账户。扫描件请先做文字识别。按账户和月份在本机保存已查看月份的明细，不另存原文件。</p>
+      <p>支持网银 Excel、CSV、网页表格和文本 PDF。中银 HISXLS、兴业银行、广发银行交易明细可直接上传，账号隐去时请先选好对账账户。扫描件请先做文字识别。按账户和月份在本机保存已查看月份的明细，不另存原文件。</p>
       <div id="bankStatus" role="status"></div></section><section id="bankResult"></section>`;
   },
   mount(){
@@ -33,6 +33,15 @@ const Bank={
   retry(){
     const source=this.files.get(+$('#bankAid').value);
     return this.load(source&&(source.months?.includes(Reports.month)||source.attemptedMonth===Reports.month)&&(source.file||source.fid)?source:null);
+  },
+  async uploadName(file){
+    // 部分网银下载的是旧式工作簿。只调整本次上传名称，保留本地文件和界面原名。
+    if(!/\.xlsx?$/i.test(file.name))return file.name;
+    const bytes=new Uint8Array(await file.slice(0,8).arrayBuffer());
+    const starts=prefix=>prefix.every((v,i)=>bytes[i]===v);
+    if(starts([0xd0,0xcf,0x11,0xe0,0xa1,0xb1,0x1a,0xe1]))return file.name.replace(/\.xlsx?$/i,'.xls');
+    if(starts([0x50,0x4b,0x03,0x04]))return file.name.replace(/\.xlsx?$/i,'.xlsx');
+    return file.name;
   },
   async load(source,detect=false){
     const result=$('#bankResult'),status=$('#bankStatus'),seq=++this.seq;
@@ -65,7 +74,11 @@ const Bank={
         $('#bankSign').disabled=!source.file&&!source.fid;
       }else{
         const form=new FormData();
-        form.append(source.file?'file':'fid',source.file||source.fid);
+        if(source.file){
+          const uploadName=await this.uploadName(source.file);
+          if(!current())return;
+          form.append('file',source.file,uploadName);
+        }else form.append('fid',source.fid);
         for(const [k,v] of Object.entries({account:aid,company:Reports.company,month,sign,detect:detect?1:0,persist:1}))form.append(k,v);
         const upload=()=>api('/api/desk/bank',{method:'POST',body:form});
         r=await upload();
@@ -122,10 +135,12 @@ const Bank={
   },
   summary(r){
     const records=r.groups.flatMap(g=>g.bank),pdf=records.some(x=>x.source),num=Reports.num,b=Desk.btn;
-    const boc=records.find(x=>x.template==='boc');
+    const statement=records.find(x=>x.template==='boc'||x.template==='cib'||x.template==='cgb');
+    const cib=statement?.template==='cib';
+    const bankName={boc:'中银网银',cib:'兴业银行',cgb:'广发银行'}[statement?.template];
     const sumSide=direction=>{
-      const side=records.filter(x=>x.value*direction>0);
-      return side.length+' 笔，'+num(side.reduce((sum,x)=>sum+Math.abs(x.value),0));
+      const amounts=records.map(x=>cib?x[direction>0?'sourceIn':'sourceOut']:Math.max(x.value*direction,0)).filter(Boolean);
+      return amounts.length+' 笔，'+num(amounts.reduce((sum,x)=>sum+x,0));
     };
     const total=k=>num(records.reduce((n,x)=>n+x[k],0));
     const done=r.groups.filter(g=>g.kind==='已匹配'||g.kind==='人工匹配').length;
@@ -137,7 +152,7 @@ const Bank={
       ${r.invalidated?'<p class="red">原明细已变化，'+r.invalidated+' 组人工确认已失效，请按当前明细核对。</p>':''}
       ${r.errors.length?`<details class="red" open><summary>${r.errors.length} 行未解析，结果不完整</summary>${r.errors.map(esc).join('<br>')}</details>`:''}
       <p>${pdf?`PDF 本月 ${records.length} 笔 · 原单收入 ${total('sourceIn')} · 原单支出 ${total('sourceOut')} · 冲账按原列负数计入。`:''} 共跳过其他月份 ${r.skipped} 笔。同额、跨日、冲账及多笔小明细合并的交易请人工核实。</p>
-      ${boc?`<p><b>中银网银 · 本月 ${records.length} 笔</b>　收入 ${sumSide(1)}　支出 ${sumSide(-1)}　${boc.accountVerified?'查询账号已核对。':'未核实本方账号，请确认所选账户。'}</p>`:''}
+      ${statement?`<p><b>${bankName} · 本月 ${records.length} 笔</b>　收入 ${sumSide(1)}　支出 ${sumSide(-1)}　${statement.accountVerified?'本方账号已核对。':'<strong class="red">未核实本方账号，请确认所选账户。</strong>'}${(cib||statement.template==='cgb')&&records.some(x=>x.sourceIn<0||x.sourceOut<0)?' 冲账按原列负数计入。':''}</p>`:''}
       <div class="bankFoot"><details><summary>网银期末余额调节</summary><div class="dbar"><input id="statementEnd" value="${r.end==null?'':r.end/100}" type="number" step="0.01" class="inp" placeholder="网银期末余额">${b('调节并记录余额','r.adjust')}<b id="adjusted">${r.adjusted==null?'':'调节后 '+fmt(r.adjusted/100)+' · 剩余差额 '+fmt((r.adjusted-r.closing)/100)}</b></div></details>${b('清除本月对账记录','b.forget')}</div></div>`;
   },
   grid(groups,paired){
