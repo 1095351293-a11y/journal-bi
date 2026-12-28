@@ -3940,7 +3940,23 @@ def export_excel():
         ws3.page_setup.fitToHeight = 0
         ws3.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
 
-    # ---------------- 全量导出：按公司生成工作簿（目录 + 每个账户一页 + 定期存款） ----------------
+    # ---------------- 全量导出：单公司一个工作簿（目录 + 公司账页 + 定期）；多公司合并成一个工作簿 ----------------
+    def _save_buf(book):
+        """把工作簿存进内存流，返回可交给 send_file 的 BytesIO"""
+        buf = io.BytesIO()
+        book.save(buf)
+        buf.seek(0)
+        return buf
+
+    def safe_lookup(book, want, names):
+        """多公司合并时找某公司的日记账页：优先公司名，其次 日记账"""
+        if want in names:
+            return want
+        for n in names:
+            if n.startswith(want):
+                return n
+        return ''
+
     def safe_sheet_name(base, used):
         name = re.sub(r'[\[\]:*?/\\]', '_', str(base)).strip() or 'Sheet'
         name = name[:31]
@@ -3956,16 +3972,28 @@ def export_excel():
         used.add(name)
         return name
 
-    def build_company_book(cp, all_accs, deps, rates_map, dep_in_book=True):
+    def build_company_book(cp, all_accs, deps, rates_map, dep_in_book=True,
+                           target=None, used=None):
         """为一家公司生成一个独立工作簿：目录（含各账户余额与跳转）+ 账页 + 定期存款
-        dep_in_book=False 时不在本公司工作簿里放定期页（多公司导出时统一走汇总页）"""
+        dep_in_book=False 时不在本公司工作簿里放定期页（多公司导出时统一走汇总页）
+        target 指定时写进该工作簿并追加其工作表（多公司合并成一个 Excel 用），
+        used 是已占用的工作表名集合，用来给公司页名去重"""
         nonlocal wb
-        wb = Workbook()
-        ws = wb.active
-        ws.title = '目录'
-        ws.sheet_view.showGridLines = False
+        if target is not None:
+            wb = target
+            if used is None:
+                used = {s.title for s in wb.worksheets}
+            ws = wb.create_sheet(safe_sheet_name('目录·' + cp['name'], used))
+            # 本公司记账页：放在目录页之前（目录页最后再建）
+            _journal_name = safe_sheet_name(cp['name'], used)
+        else:
+            wb = Workbook()
+            ws = wb.active
+            ws.title = '目录'
+            ws.sheet_view.showGridLines = False
+            used = {'目录', '定期存款', '现金盘点'}
+            _journal_name = '日记账'
         NC = 11
-        used = {'目录', '定期存款', '现金盘点'}
 
         accs = [a for a in all_accs if a['company_id'] == cp['id']]
         my_deps = [d for d in deps if d['company_id'] == cp['id']]
@@ -4105,7 +4133,7 @@ def export_excel():
         _main_accs = [a for a in accs if acc_rng(a) == (frm, to)]
         groups = []
         if _main_accs:
-            groups.append((safe_sheet_name('日记账', used), _main_accs, (frm, to)))
+            groups.append((_journal_name, _main_accs, (frm, to)))
         for _a in _custom_accs:
             groups.append((safe_sheet_name(_a['name'], used), [_a], acc_rng(_a)))
         # 每个账户落在哪一页的哪一列（目录跳转用）
@@ -4255,9 +4283,11 @@ def export_excel():
             write_multi_account_block(sh, 1, _glist, _grng)
 
         if incl_dep:
-            write_deposits_sheet(cp['id'])
+            if target is None:
+                write_deposits_sheet(cp['id'])
         if incl_cash:
-            write_cash_counts_sheet(cp['id'])
+            if target is None:
+                write_cash_counts_sheet(cp['id'])
         return wb
 
     if etype == 'journal':
@@ -4275,7 +4305,7 @@ def export_excel():
         write_deposits_sheet(request.args.get('company_id', type=int))
         fname = f'定期存款_{date.today():%Y%m%d}.xlsx'
     else:
-        # 全量导出：默认本月；每个公司一个 Excel，多公司打包 zip
+        # 全量导出：默认本月；多公司合并成一个 Excel（总目录 → 各公司目录/账页 → 定期存款汇总）
         if not frm and not to and request.args.get('all') not in ('1', 'true', 'yes'):
             _t = date.today()
             frm = _t.replace(day=1).isoformat()
@@ -4302,14 +4332,101 @@ def export_excel():
             span = f'截至{to}'
         else:
             span = '全部历史'
-        tmpdir = tempfile.mkdtemp()
         files = []
         skipped = []
-        # 多公司导出：定期存款不再每家一页，统一汇总到一个工作簿（按公司列明细）
+        # 一家公司：保持原来的单公司工作簿
+        # 多家公司：合并成一个 Excel —— 总目录 + 每家公司（目录页 + 日记账页）+ 定期存款汇总
         multi = len(targets) > 1
         dep_targets = [c for c in targets
                        if (sel_dep is None or c['id'] in sel_dep)
                        and any(d['company_id'] == c['id'] for d in deps)]
+        if multi:
+            book = Workbook()
+            book.remove(book.active)
+            used_names = set()
+            home_rows = []
+            for cp in targets:
+                sub = build_company_book(cp, all_accs, deps, rates_map,
+                                         dep_in_book=False, target=book,
+                                         used=used_names)
+                if sub is None:
+                    skipped.append(cp['name'])
+                    continue
+            # 总目录放最前面
+            ws0 = book.create_sheet('目录', 0)
+            ws0.sheet_view.showGridLines = False
+            NC0 = 6
+            ws0.merge_cells(start_row=1, start_column=1, end_row=1, end_column=NC0)
+            tc = ws0.cell(1, 1, f'集团日记账　{span}')
+            tc.font = Font(bold=True, size=18, color='1F4E79')
+            tc.alignment = Alignment(horizontal='left', vertical='center')
+            ws0.row_dimensions[1].height = 34
+            ws0.merge_cells(start_row=2, start_column=1, end_row=2, end_column=NC0)
+            ic = ws0.cell(2, 1,
+                          f'生成时间：{datetime.now():%Y-%m-%d %H:%M}　　'
+                          f'共 {len(targets)} 家公司　　'
+                          f'币种折算：按「设置 → 汇率」折 MOP　　'
+                          f'余额口径：只含银行已入账流水（未兑现 / 未到账不导出）')
+            ic.font = Font(size=9, color='64748B')
+            ic.alignment = Alignment(horizontal='left', vertical='center')
+            ws0.row_dimensions[2].height = 18
+            hd = ['序号', '公司', '账户数', '日记账页', '目录页', '币别']
+            for c, v in enumerate(hd, 1):
+                ws0.cell(4, c, v)
+            style_header(ws0, 4, NC0)
+            ws0.row_dimensions[4].height = 24
+            from openpyxl.worksheet.hyperlink import Hyperlink
+            rr = 5
+            for i, cp in enumerate(targets, 1):
+                if cp['name'] in skipped:
+                    vals = [i, cp['name'], 0, '（未勾选工作表）', '（未勾选工作表）', '']
+                    for c, v in enumerate(vals, 1):
+                        cell = ws0.cell(rr, c, v)
+                        cell.font = Font(size=11, color='94A3B8')
+                        cell.border = border
+                        cell.alignment = left_wrap if c in (2, 4, 5) else ctr
+                    rr += 1
+                    continue
+                comp_accs = [a for a in all_accs if a['company_id'] == cp['id']]
+                if sel_sheets is not None:
+                    comp_accs = [a for a in comp_accs if a['id'] in sel_sheets]
+                cur_names = [s.title for s in book.worksheets]
+                j_name = cp['name'] if cp['name'] in cur_names else (
+                    safe_lookup(book, cp['name'], cur_names))
+                hdr_name = next((n for n in cur_names if n.startswith('目录·') and cp['name'] in n), '')
+                curs = '、'.join(sorted({a['currency'] for a in comp_accs}))
+                vals = [i, cp['name'], len(comp_accs), '打开 →', '打开 →', curs]
+                for c, v in enumerate(vals, 1):
+                    cell = ws0.cell(rr, c, v)
+                    cell.border = border
+                    cell.font = base_font
+                    cell.alignment = left_wrap if c in (2, 4, 5) else ctr
+                for c, target in ((4, j_name), (5, hdr_name)):
+                    cell = ws0.cell(rr, c)
+                    if target:
+                        cell.hyperlink = Hyperlink(
+                            ref=cell.coordinate,
+                            location=f"'{target}'!A1", display=str(cell.value))
+                        cell.font = Font(color='0563C1', size=11, underline='single')
+                rr += 1
+            if not [c for c in targets if c['name'] not in skipped]:
+                return bad('没有可导出的工作表（选中的公司都没有勾选任何账户页或定期存款页）', 400)
+            # 定期存款汇总放最后
+            if dep_targets:
+                write_deposits_sheet(None, target=book, summary=True, span=span,
+                                     rates=rates_map,
+                                     company_ids={c['id'] for c in dep_targets})
+            for _ws in book.worksheets:
+                for _row in _ws.iter_rows():
+                    for _cell in _row:
+                        _f = _cell.font
+                        _cell.font = Font(name=FONT_NAME, size=_f.sz, bold=_f.b,
+                                          italic=_f.i, underline=_f.u,
+                                          color=_f.color)
+            book.calculation.fullCalcOnLoad = True
+            return send_file(_save_buf(book), as_attachment=True,
+                             download_name=f'日记账_{span}_{date.today():%Y%m%d}.xlsx',
+                             mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
         for cp in targets:
             book = build_company_book(cp, all_accs, deps, rates_map,
                                       dep_in_book=not multi)
@@ -4326,40 +4443,12 @@ def export_excel():
             book.calculation.fullCalcOnLoad = True
             safe_cp = re.sub(r'[\\/:*?"<>|]', '_', cp['name'])
             fn = f'{safe_cp}_{span}_日记账.xlsx'
-            path = os.path.join(tmpdir, fn)
-            book.save(path)
-            files.append((fn, path))
-        # ---------- 定期存款汇总（一个 sheet，按公司列明细）
-        if multi and dep_targets:
-            sbook = Workbook()
-            write_deposits_sheet(None, target=sbook, summary=True, span=span,
-                                 rates=rates_map,
-                                 company_ids={c['id'] for c in dep_targets})
-            for _ws in sbook.worksheets:
-                for _row in _ws.iter_rows():
-                    for _cell in _row:
-                        _f = _cell.font
-                        _cell.font = Font(name=FONT_NAME, size=_f.sz, bold=_f.b,
-                                          italic=_f.i, underline=_f.u,
-                                          color=_f.color)
-            sbook.calculation.fullCalcOnLoad = True
-            fn = f'定期存款汇总_{span}.xlsx'
-            path = os.path.join(tmpdir, fn)
-            sbook.save(path)
-            files.append((fn, path))
+            files.append((fn, book))
         if not files:
             return bad('没有可导出的工作表（选中的公司都没有勾选任何账户页或定期存款页）', 400)
         if len(files) == 1:
-            return send_file(files[0][1], as_attachment=True,
+            return send_file(_save_buf(files[0][1]), as_attachment=True,
                              download_name=files[0][0])
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
-            for fn, path in files:
-                z.write(path, fn)
-        buf.seek(0)
-        return send_file(buf, as_attachment=True,
-                         download_name=f'日记账_{span}_{date.today():%Y%m%d}.zip',
-                         mimetype='application/zip')
 
     # 全表统一使用对中文友好的字体，并去掉所有斜体
     for _ws in wb.worksheets:
@@ -4406,18 +4495,38 @@ def export_html():
         for a in accs:
             rows = db.execute(
                 'SELECT date, description, party, debit, credit, check_no, note, '
-                'pending FROM entries WHERE account_id=? ORDER BY date, id',
+                'pending, id FROM entries WHERE account_id=? ORDER BY date, id',
                 (a['id'],)).fetchall()
-            ents = [{'date': r['date'], 'desc': r['description'] or '',
+            # 与系统日记账一致：保留未兑现/未到账（前端分段显示）、标签、组合分录小明细
+            row_ids = [r['id'] for r in rows]
+            tm = entry_tags_map(db, row_ids)
+            im = entry_items_map(db, row_ids)
+            ents = []
+            for r in rows:
+                if to and r['date'] > to:
+                    continue          # 只把期间内的流水内嵌，之后可在浏览器里在线补取
+                e = {'id': r['id'], 'date': r['date'], 'desc': r['description'] or '',
                      'party': r['party'] or '',
                      'debit': round(r['debit'] or 0, 2),
                      'credit': round(r['credit'] or 0, 2),
-                     'check': r['check_no'] or '', 'note': r['note'] or ''}
-                    for r in rows if not r['pending']]
+                     'check': r['check_no'] or '', 'note': r['note'] or '',
+                     'pending': 1 if r['pending'] else 0}
+                tgs = tm.get(r['id']) or []
+                if tgs:
+                    e['tags'] = [{'name': x['name']} for x in tgs]
+                its = im.get(r['id']) or []
+                if len(its) >= 2:
+                    e['items'] = [{'description': it['description'] or '',
+                                   'party': it['party'] or '',
+                                   'amount': round(it['amount'] or 0, 2)}
+                                  for it in its]
+                ents.append(e)
             ac.append({'id': a['id'], 'name': a['name'],
                        'no': a['account_no'] or '', 'bank': a['bank'] or '',
+                       'kind': a['kind'] or 'bank',
                        'currency': a['currency'] or '',
                        'opening': round(a['opening'] or 0, 2),
+                       'hasMore': 1 if (to and any(r['date'] > to for r in rows)) else 0,
                        'entries': ents})
         out.append({'id': c['id'], 'name': c['name'], 'accounts': ac})
 

@@ -424,7 +424,7 @@ TOOLS = [
                        'journal=单个账户的流水表（需 account_id，可带日期/标签/关键词）；'
                        'deposits=定期存款表（需 company_id）；'
                        'cash_counts=现金盘点表（需 company_id）；'
-                       'master=全量账套（每公司一页，多公司自动打包 zip，可带日期）。'
+                       'master=全量账套（单公司一个 Excel；多公司合并成同一个 Excel：总目录 + 各公司目录/账页 + 定期汇总，可带日期）。'
                        '生成后把返回的 link 用 show_links 推给用户。',
         'parameters': {'type': 'object', 'properties': {
             'kind': {'type': 'string',
