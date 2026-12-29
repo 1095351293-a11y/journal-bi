@@ -2808,6 +2808,195 @@ def search():
     return jsonify(serialize_entries(db, rows))
 
 
+# ---------------------------------------------------------------- BIP 收付款单导入表
+BIP_NOTICE = ('*导入须知:\n'
+    '1.表格中不能增、删、改列及固有内容，可以适当修改行数\n'
+    '2.所有内容必须为文本格式;表格中有多个档案名称字段是为了实现多语,如果没有多语只录第一个名称字段即可\n'
+    '3.枚举项输入错误时，则按默认值处理;勾选框的导入需输入N、Y;日期类型填写示例：2022-05-17;时间类型填写示例：2022-05-17 00:00:00;参照档案支持按照编码或名称导入，名称有重复时则可按照编码导入。针对物料多版本字段，如果没有填写版本号字段取值则自动赋值为匹配到数据中的最新版本；比如同一物料版本1、2、3的名称分别为A、A、B，导入A则自动按照版本2赋值。\n'
+    '4.导入带有子、孙表的档案时，主、子、孙区域之间必须有一空行，主、子表对应数据在第一列填写相同的行号，主子每一行每一列都需要增加行号，子、孙对应数据在子表末尾行号列、孙表第一列填写相同的行号')
+
+
+def _bip_company_base(cid):
+    """公司组织本币：沿用月度资金计划配置（澳门公司 MOP、内地公司 CNY）。"""
+    try:
+        import desk_subjects
+        c, _codes = desk_subjects.catalog()
+        return c.COMPANIES.get(cid, {}).get('cur', 'CNY')
+    except Exception:
+        return 'CNY'
+
+
+def _bip_project(db, cid, text, party, direction):
+    """按月度资金计划的同一套规则补项目；未命中兜底到其他经营流入/支出。"""
+    import desk_subjects
+    _c, codes = desk_subjects.catalog()
+    code = None
+    try:
+        res = desk_subjects.suggest(db, cid, [dict(text=text or '', party=party or '',
+                                                   direction=direction, project='')])
+        item = res['items'][0]
+        if item.get('reason') != '不计入计划':
+            code = item.get('code')
+    except KeyError:
+        code = desk_subjects.fallback(text or '', direction)
+    if not code or code not in codes or codes[code].get('direction') != direction:
+        code = 25 if direction == 'in' else 58
+    return f'【计划{code}】{codes[code]["name"]}'
+
+
+def _bip_workbook(kind, bills):
+    """按 BIP 模板原样出表：第1行须知、第2行主表字段、第4行子表字段；
+    主表数据从第5行起，空一行后是子表数据，第一列手工码相同。"""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment
+    wb = Workbook()
+    ws = wb.active
+    ws.title = 'Sheet1'
+    pay = kind == 'pay'
+    ws['A1'] = BIP_NOTICE
+    ws['A1'].alignment = Alignment(wrap_text=True, vertical='top')
+    if pay:
+        ws['A2'] = '"cmp_paybill__$head,pk_org,bill_date"'
+        ws['B2'] = '* 财务组织'
+        ws['C2'] = '* 单据日期'
+        ws['A4'] = '"items,pk_currtype,memo,local_rate,pay_primal,pay_local,bankroll_projet"'
+        heads = ['* 币种', '* 摘要', '* 组织本币汇率',
+                 '* 付款原币金额', '* 付款组织本币金额', '* 资金计划项目']
+    else:
+        ws['A2'] = '"cmp_recbill__$head,pk_org,bill_date"'
+        ws['B2'] = '* 结算财务组织'
+        ws['C2'] = '* 单据日期'
+        ws['A4'] = '"items,bankroll_projet,pk_currtype,local_rate,rec_primal,rec_local"'
+        heads = ['* 资金计划项目', '* 币种', '* 组织本币汇率',
+                 '* 收款原币金额', '* 组织本币金额']
+    for j, h in enumerate(heads, 2):
+        ws.cell(4, j, h)
+    ws.column_dimensions['A'].width = 200
+    for col in ('B', 'C', 'D', 'E', 'F', 'G'):
+        ws.column_dimensions[col].width = 10
+    for i, b in enumerate(bills, 1):
+        row = 4 + i
+        ws.cell(row, 1, str(i))
+        ws.cell(row, 2, b['org'])
+        ws.cell(row, 3, b['date'])
+    r = 5 + len(bills) + 1          # 主、子表之间必须有一空行
+    for i, b in enumerate(bills, 1):
+        for cur, memo, rate, primal, local, proj in b['items']:
+            vals = ([str(i), cur, memo, rate, primal, local, proj] if pay
+                    else [str(i), proj, cur, rate, primal, local])
+            for j, v in enumerate(vals, 1):
+                ws.cell(r, j, v)
+            r += 1
+    for row in ws.iter_rows(min_row=1, max_row=max(r - 1, 4), min_col=1, max_col=7):
+        for cell in row:
+            if cell.value is not None:
+                cell.number_format = '@'
+    return wb
+
+
+@app.get('/api/export/bip')
+def export_bip():
+    """按 BIP 收付款单导入模板导出 zip：资金付款.xlsx / 资金收款.xlsx。
+    口径：所选公司+期间、仅已入账（pending=0）；排除摘要/对方含「下拨」的集团下拨；
+    借方→收款单，贷方→付款单；资金计划项目优先取流水已填，否则按公司规则自动补。"""
+    from decimal import Decimal, ROUND_HALF_UP
+    db = get_db()
+    frm = (request.args.get('from') or '').strip()
+    to = (request.args.get('to') or '').strip()
+    if frm and not DATE_RE.match(frm):
+        return bad('开始日期格式应为 YYYY-MM-DD')
+    if to and not DATE_RE.match(to):
+        return bad('结束日期格式应为 YYYY-MM-DD')
+    if frm and to and frm > to:
+        return bad('开始日期不能晚于结束日期')
+    ids = []
+    for x in (request.args.get('companies') or '').split(','):
+        if x.strip().isdigit() and int(x) not in ids:
+            ids.append(int(x))
+    comps = {r['id']: r['name'] for r in db.execute('SELECT id, name FROM companies')}
+    ids = [i for i in ids if i in comps]
+    if not ids:
+        return bad('请至少选择一家公司')
+    rates = {r['currency']: float(r['rate']) for r in db.execute('SELECT currency, rate FROM rates')}
+    where = ['e.pending=0', '(e.debit>0 OR e.credit>0)',
+             f"a.company_id IN ({','.join('?' * len(ids))})"]
+    args = list(ids)
+    if frm:
+        where.append('e.date>=?')
+        args.append(frm)
+    if to:
+        where.append('e.date<=?')
+        args.append(to)
+    rows = db.execute(
+        'SELECT e.id, e.date, e.description, e.party, e.debit, e.credit, e.project, '
+        'a.currency, a.company_id cid FROM entries e '
+        'JOIN accounts a ON a.id=e.account_id WHERE ' + ' AND '.join(where) +
+        ' ORDER BY e.date, a.company_id, a.id, e.id', args).fetchall()
+    eids = [r['id'] for r in rows]
+    items_map = {}
+    for k in range(0, len(eids), 800):
+        chunk = eids[k:k + 800]
+        for it in db.execute(
+                'SELECT entry_id, description, amount FROM entry_items '
+                f'WHERE entry_id IN ({",".join("?" * len(chunk))}) ORDER BY entry_id, seq, id',
+                chunk):
+            items_map.setdefault(it['entry_id'], []).append(it)
+    pay_bills, rec_bills = [], []
+    base_cache = {}
+    for r in rows:
+        desc = (r['description'] or '').strip()
+        party = (r['party'] or '').strip()
+        proj0 = (r['project'] or '').strip()
+        if '下拨' in desc or '下拨' in party or '下拨' in proj0:
+            continue                      # 集团下拨不上传 BIP
+        cid = r['cid']
+        direction = 'in' if (r['debit'] or 0) > 0 else 'out'
+        cur = (r['currency'] or '').strip()
+        base = base_cache.get(cid)
+        if base is None:
+            base = base_cache[cid] = _bip_company_base(cid)
+        if cur not in rates or base not in rates:
+            return bad(f'缺少币种汇率：{cur if cur not in rates else base}')
+        if cur == base:
+            rate = Decimal(1)
+        else:
+            rate = (Decimal(str(rates[cur])) / Decimal(str(rates[base]))).quantize(
+                Decimal('0.0001'), rounding=ROUND_HALF_UP)
+        rate_s = format(rate.normalize(), 'f')
+        project = proj0 or _bip_project(db, cid, desc, party, direction)
+        primal = Decimal(str(r['debit'] if direction == 'in' else r['credit']))
+        local = (primal * rate).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        lines = []
+        subs = [s for s in items_map.get(r['id'], []) if (s['amount'] or 0) > 0]
+        if subs:
+            for s in subs:
+                amt = Decimal(str(s['amount']))
+                sub_local = (amt * rate).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+                memo = (s['description'] or desc or '（无摘要）').strip()
+                lines.append((cur, memo, rate_s, f'{amt:.2f}', f'{sub_local:.2f}', project))
+        else:
+            lines.append((cur, desc or '（无摘要）', rate_s, f'{primal:.2f}', f'{local:.2f}', project))
+        bill = dict(org=comps[cid], date=r['date'], items=lines)
+        (rec_bills if direction == 'in' else pay_bills).append(bill)
+    files = []
+    if pay_bills:
+        files.append(('资金付款.xlsx', _bip_workbook('pay', pay_bills)))
+    if rec_bills:
+        files.append(('资金收款.xlsx', _bip_workbook('rec', rec_bills)))
+    if not files:
+        return bad('所选范围没有可导出的已入账流水（已排除未兑现/未到账及集团下拨）')
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+        for name, book in files:
+            b = io.BytesIO()
+            book.save(b)
+            z.writestr(name, b.getvalue())
+    buf.seek(0)
+    span = f'{frm or "不限"}至{to or "最新"}'
+    return send_file(buf, as_attachment=True, download_name=f'BIP导入_{span}.zip',
+                     mimetype='application/zip')
+
+
 # ---------------------------------------------------------------- export / backup
 @app.get('/api/export/excel')
 def export_excel():

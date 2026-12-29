@@ -43,6 +43,7 @@
           <input id="globalSearch" class="inp" aria-label="全局搜索" placeholder="搜索摘要、单据号、对方单位或项目" title="按回车搜索全部流水"><kbd>↵</kbd>
         </label>
         <button class="btn" data-action="master-export" title="全量导出：目录 + 每个账户一个工作表 + 定期存款"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>全量导出</button>
+        <button class="btn" data-action="bip-export" title="导出 BIP 资金付款/收款单导入模板（zip）">BIP导出</button>
         <button id="agentFab" class="agent-fab" data-action="agent-toggle" title="账务助手（Alt+A）" aria-label="打开账务助手"><svg class="ag-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3c.6 6 2.5 8 8 9-5.5 1-7.4 3-8 9-.8-6-2.5-8-8-9 5.5-1 7.2-3 8-9zM19 2v6m-3-3h6"/></svg></button>
       </div>
     </header>
@@ -114,7 +115,7 @@
 <script src="ticket.js?v=3.0.1"></script>
 <script src="learning.js?v=3.7.0"></script>
 <script src="entry_editor.js?v=3.8.2"></script>
-<script src="app.js?v=3.11.12"></script>
+<script src="app.js?v=3.11.13"></script>
 <script>
 /* 深链接：#agent 直接打开助手（方便收藏 / 排查问题） */
 if(/[#&]agent/.test(location.hash)){

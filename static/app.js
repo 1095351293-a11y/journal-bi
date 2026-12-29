@@ -3624,6 +3624,7 @@ function renderSettings(){
     <b>数据管理</b>
     <div class="row mt">
       <button class="btn primary" data-action="master-export">📤 导出（Excel / 网页版）</button>
+      <button class="btn" data-action="bip-export" title="导出 BIP 资金付款/收款单导入模板（zip）">🏦 BIP 导出</button>
       <a class="btn" href="/api/backup">📦 备份（下载 zip）</a>
       ${Desk.btn('每日备份与校验','r.backups')}
       <button class="btn" data-action="restore-pick">♻️ 恢复备份</button>
@@ -4014,6 +4015,72 @@ function doMasterExport(kind){
   if(accPairs.length) q.set('acc', accPairs.join(';'));
   closeModal();
   location.href = '/api/export/excel?' + q.toString();
+}
+
+/* ---------- BIP 导出：资金付款单 / 资金收款单导入模板（一个 zip 两个 xlsx） ---------- */
+function openBipModal(){
+  const today = S.today || '';
+  const cy = today.slice(0,4) || String(new Date().getFullYear());
+  const cm = today.slice(5,7) || '01';
+  const years = mxYearList();
+  let year = S.bipYear ?? cy;
+  if(year!=='ALL' && !years.includes(+year)) year = String(years[0] ?? cy);
+  const period = S.bipPeriod ?? `M${cm}`;
+  const sel = (S.bipComps && S.bipComps.length) ? S.bipComps : S.companies.map(c=>c.id);
+  openModal(modalHead('🏦 导出 BIP 导入表')+`
+    <div class="hint mb" style="line-height:1.8">
+      导出 <b>资金付款单</b> 和 <b>资金收款单</b> 两个 Excel（打成一个 zip），表头与列序同 BIP 导入模板，可直接在 BIP 里导入。<br>
+      · <b>付款</b>＝贷方支出，<b>收款</b>＝借方收入；<b>未兑现 / 未到账不导出</b>；摘要或对方含「下拨」的<b>集团下拨不导出</b>。<br>
+      · <b>资金计划项目</b>：流水已填的直接用；没填的按公司资金计划规则自动匹配；仍未命中的，付款兜底「【计划58】其他经营支出」、收款兜底「【计划25】其他经营流入」。<br>
+      · <b>组织本币汇率</b>：澳门公司本位币 MOP、内地公司 CNY，按系统汇率设置自动折算（MOP 1.0 / HKD 1.03 / CNY 1.2237）；本币金额＝原币×汇率。
+    </div>
+    <div class="form-grid">
+      <div class="field full"><label>公司（财务组织）</label>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          ${S.companies.map(cp=>`<label class="mx-cmp" style="flex:0 0 auto"><input type="checkbox" class="bip-cb" value="${cp.id}" ${sel.includes(cp.id)?'checked':''}><span>${esc(cp.name)}</span></label>`).join('') || '<span class="hint">还没有公司</span>'}
+        </div>
+        <div class="row" style="gap:6px;margin-top:8px">
+          <button class="btn sm" type="button" data-action="bip-all">全选</button>
+          <button class="btn sm" type="button" data-action="bip-none">全不选</button>
+        </div>
+      </div>
+      <div class="field full"><label>导出期间</label>
+        <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+          <select class="inp" id="bipYear" style="width:110px">
+            <option value="ALL" ${year==='ALL'?'selected':''}>全部历史</option>
+            ${years.map(y=>`<option value="${y}" ${String(y)===String(year)?'selected':''}>${y} 年</option>`).join('')}
+          </select>
+          <select class="inp" id="bipPeriod" style="width:190px">
+            ${MX_PERIODS.map(([v,t])=>`<option value="${v}" ${v===period?'selected':''}>${t}</option>`).join('')}
+          </select>
+          <span class="badge" id="bipSpan"></span>
+        </div>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn" data-action="modal-close">取消</button>
+      <button class="btn primary" data-action="bip-go">📥 导出 BIP（zip）</button>
+    </div>`);
+  const paint = ()=>{
+    const [f,t] = mxRangeOf($('#bipYear').value, $('#bipPeriod').value);
+    const el = $('#bipSpan');
+    if(el) el.textContent = (f||t) ? `${f||'不限'} ~ ${t||'不限'}` : '全部历史';
+  };
+  $('#bipYear').addEventListener('change', paint);
+  $('#bipPeriod').addEventListener('change', paint);
+  paint();
+}
+function doBipExport(){
+  const ids = $$('.bip-cb').filter(cb=>cb.checked).map(cb=>+cb.value);
+  if(!ids.length){ alert('请至少勾选一家公司'); return; }
+  const year = $('#bipYear').value, period = $('#bipPeriod').value;
+  const [from, to] = mxRangeOf(year, period);
+  S.bipComps = ids; S.bipYear = year; S.bipPeriod = period;
+  const q = new URLSearchParams({companies: ids.join(',')});
+  if(from) q.set('from', from);
+  if(to) q.set('to', to);
+  closeModal();
+  location.href = '/api/export/bip?' + q.toString();
 }
 
 /* ---------- 全局搜索 ---------- */
@@ -6025,6 +6092,10 @@ document.addEventListener('click', async e=>{
         switchView('journal'); break;
       }
       case 'master-export': openMasterModal(); break;
+      case 'bip-export': openBipModal(); break;
+      case 'bip-all': $$('.bip-cb').forEach(cb=>cb.checked=true); break;
+      case 'bip-none': $$('.bip-cb').forEach(cb=>cb.checked=false); break;
+      case 'bip-go': doBipExport(); break;
       case 'mx-custom': mxSetCustom(true); break;
       case 'mx-period-reset': mxSetCustom(false); break;
       case 'mx-quick': e.preventDefault(); mxQuick(el.dataset.y, el.dataset.p); break;
