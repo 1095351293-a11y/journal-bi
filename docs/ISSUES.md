@@ -5,6 +5,25 @@
 
 ---
 
+## 2026-12-30
+
+| 模块 | 问题与处理 | 代码提交 |
+|---|---|---|
+| 账务助手 | [意图识别、多轮追问和批量笔数核对](#dec30-agent-intent) · [Issue #1](https://github.com/1095351293-a11y/journal-bi/issues/1) | [`5064307`](https://github.com/1095351293-a11y/journal-bi/commit/5064307d59c30b2edfb847215f6e53ed37431e43) |
+
+<a name="dec30-agent-intent"></a>
+
+### 账务助手误判任务、漏记笔数和丢失追问
+
+- **现象** 新建汇款单时误查记账账户，补充日期时误做统计，要求记三笔时可能仅处理两笔。按上月写法整理摘要时，助手可能误以为要新增流水。
+- **原因** 关键词决定了模型能用的工具，未充分区分业务对象、追问和操作授权。执行后缺少整批笔数和分步结果校验。
+- **处理** 将制票与记账分开，保留同一会话内未完成报销的金额和账户。明确指定笔数时校验整批草稿，缺项不写入。复杂任务按工具回执显示进度并检查漏项。按上月写法匹配时只生成本月已有流水的摘要修改草稿，未匹配项保持原状。含对方占位符的摘要逐笔替换，确认后才修改。
+- **涉及文件** `agent_intent.py`、`agent_matching.py`、`agent_core.py`、`agent_planner.py`、`agent_booking.py`、`agent_write.py`、`agent_cognition.py`、`agent.py`、`prompts/agent_system.md`、助手前端及回归测试。
+- **验证** `python tools/test_agent_intent.py` 和 `python tools/test_agent_ui.py` 通过。隔离账本副本的 1,592 项核对全部一致。另从 Git 暂存区导出独立目录，意图、内核、质量、兑现、工作流和认知六组回归均通过。
+- **代码提交** [`5064307`](https://github.com/1095351293-a11y/journal-bi/commit/5064307d59c30b2edfb847215f6e53ed37431e43)，关联 [GitHub Issue #1](https://github.com/1095351293-a11y/journal-bi/issues/1)。
+
+---
+
 ## 2026-12-29
 
 | 模块 | 问题与处理 | 代码提交 |
