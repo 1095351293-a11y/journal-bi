@@ -25,7 +25,17 @@ with tempfile.TemporaryDirectory() as d:
     agent_perm.set_mode('full')
     def fake(cfg, messages, tools):
         yield 'think','不该出现'
-        if messages[-1]['role']=='tool':
+        if any('核对余额与存单' in str(m.get('content')) for m in messages if m['role']=='user') and (
+                '核对余额与存单' in str(messages[-1]['content']) or messages[-1]['role']=='tool'):
+            calls = [m for m in messages if m.get('tool_calls')]
+            script = [('plan_task',dict(goals=['balance','deposits'],quote='核对余额与存单')),
+                      ('account_balance',dict(account_id=10)),('list_deposits',{})]
+            if len(calls)<len(script):
+                name,args=script[len(calls)]
+                yield 'tool',dict(id='task'+str(len(calls)),function=dict(name=name,arguments=json.dumps(args)))
+            else:
+                yield 'text','已核对余额与存单。'
+        elif messages[-1]['role']=='tool':
             yield 'text','已记账。'*96
         elif '定位汇款单' in str(messages[-1]['content']):
             assert any(t['function']['name']=='create_print_record' for t in tools)

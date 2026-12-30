@@ -123,6 +123,21 @@ def advance(session, key, question, history, route):
         return None
     if not status and (route.get('read_only') or _QUERY.search(q) or route.get('mode')=='direct'):
         return None
+    # “还有一笔给某人的车费报销，金额，记某行”是独立的新增任务。
+    # 绑定用户原话和金额，后续单发日期仍是补字段，不能退回月度统计。
+    extra = re.search(r'^(?:还有|另外|再加|再来)(?:一[个笔条]|个).{1,100}?(?:报销|费|款|收|付)',q)
+    account = re.search(r'(?:^|[，,。 ])(?:记入|记到|记在|记|走|用)(?!今天|昨天|今日|账)([^，,。\s]{2,24})',q)
+    if extra and account and not re.search('别|不要|不记|是否|查|核对|修改|删除',q):
+        amounts = re.findall(r'(?<![\d.])(\d+(?:\.\d{1,2})?)(?![\d.]|\s*[年月日栋座号])',q)
+        if len(amounts)==1 and Decimal(amounts[0])>0:
+            info = dict(key=key,parts=[q],semantic=True,status=False,amount=Decimal(amounts[0]),account=account[1])
+            when = re.search('今天|昨天|今日',q)
+            if when:
+                info['date']=desk_context._period(when[0])['date_from']
+            if re.search('报销|支出|付款',q):
+                info['direction']='out'
+            session['booking']=info
+            return info
     context = history
     if prior and (status or not _START.match(q)):
         context = [dict(role='user',content=s) for s in prior['parts']]
@@ -135,6 +150,11 @@ def advance(session, key, question, history, route):
         # 自由表达由模型结合原话理解。此路径只允许生成待确认草稿。
         if len(prior['parts']) < 12 and not re.search(r'另[一外]|再来一笔|新的一笔|换个话题',q):
             info = dict(prior,parts=prior['parts']+[q],semantic=True)
+            day = _DATE.fullmatch(q.strip(' 。！!'))
+            if day:
+                info['date']=desk_context._period(day[1])['date_from']
+                if day[2] in ('到账','已到账','收到','收款','收入','支出','付款','支付'):
+                    info['direction']='out' if day[2] in ('支出','付款','支付') else 'in'
             match = _AMOUNT.fullmatch(q)
             if match:
                 info['amount'] = Decimal(match[1].replace(',','')+'.'+(match[2] or '0'))

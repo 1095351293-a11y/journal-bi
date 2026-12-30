@@ -11,6 +11,11 @@ const open=async()=>{await p.waitForSelector('#jrTable'); if(!await p.$('body.ag
 try {
   await p.goto(process.env.BASE+'/#journal');await open();
   assert.equal(await p.evaluate(()=>fetch('/_agent_test').then(r=>r.text())),'mock');
+  assert.equal(await p.evaluate(()=>Assist.local('不用对账，只解释这份对账单',[{name:'example.xls'}])),false);
+  await send('核对余额与存单');
+  await p.waitForSelector('.ag-audit .ag-plan');
+  assert.equal(await p.$$eval('.ag-plan li.checked',e=>e.length),2);
+  await p.evaluate(()=>agentNewChat());
   await send('本月已入账支出多少');
   await p.waitForSelector('.ag-audit');
   assert.equal(await p.$$eval('.ag-audit[open]',e=>e.length),0);

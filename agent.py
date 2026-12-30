@@ -386,7 +386,9 @@ def t_account_balance(args):
         'currency': a['currency'], 'kind': a['kind'],
         'account_no': a['account_no'], 'as_of': as_of,
         **bal,
-        'note': 'actual_balance 已剔除未兑现/未到账；balance 为账面余额',
+        'note': ('实际可用余额 = 账面余额 − 待入账净额。未兑现支出要加回，未到账收入要扣除。'
+                 f"本户 {bal['balance']:,.2f} − ({bal['pending_net']:,.2f}) = {bal['actual_balance']:,.2f}。"
+                 '直接使用实际可用余额，不重复扣款。负数仅反映日记账数据，无法证明银行透支。'),
     }, [{'label': f"{a['company_name']} · {a['name']} 日记账",
          'target': f'journal:{aid}'}]
 
@@ -1031,6 +1033,10 @@ def run_agent(cfg, history, user_text, sid='', company_id=None, page=None):
             reply += ev['d']
         elif kind == 'flush_think':
             reply = ''
+        elif kind == 'plan' and not out.get('plan'):
+            out['plan'] = ev['steps']
+            if arguments:
+                arguments.pop(0)  # 首轮单独提交的计划没有对应的业务工具回执
         elif kind == 'links':
             out['links'], out['pushed'] = ev['links'], ev['pushed']
         elif kind == 'tool' and ev['state'] == 'end':

@@ -621,6 +621,11 @@ body.agent-open #jrTable .desc-cell{min-width:136px}
 .ag-audit .evidence{margin:6px 0}
 .ag-audit .evidence pre{white-space:pre-wrap;overflow-wrap:anywhere}
 .ag-progress{display:flex;gap:8px;align-items:center}
+.ag-plan{display:flex;flex-wrap:wrap;gap:6px 14px;list-style:none;margin:3px 0 10px;padding:0;font-size:12px;color:var(--muted)}
+.ag-plan li{display:flex;gap:5px;align-items:center}
+.ag-plan li span{display:inline-grid;place-items:center;width:17px;height:17px;border-radius:50%;background:#edf1f7;font-size:11px}
+.ag-plan li.checked{color:#0b7358}
+.ag-plan li.checked span{background:#dcf6ed;font-weight:700}
 
 /* 已完成的助手回答 */
 .agent-chat .ag-msg.ai .ag-bubble.ag-answer{

@@ -80,7 +80,8 @@ const Assist={
     if(!atts.length&&this.context().ids?.length&&/^(合计与查重|请核对选中的流水并合计收支|合计选中流水)$/.test(msg)){
       $('#agentInput').value='';try{await this.sum()}catch(e){alert(e.message)}return true;
     }
-    if(atts.length===1&&/对[账帐]|對[賬帳]|核对银行流水/.test(msg)&&/\.(xlsx?|csv|tsv|xml|html?|pdf)$/i.test(atts[0].name||'')){
+    const reconcile=/^(?:请)?(?:帮我)?(?:用这个文件|用这个表|自动|开始|进行)?(?:银行)?(?:对[账帐]|對[賬帳]|核对银行流水)(?:一下|吧)?[。！!]*$/.test(msg);
+    if(atts.length===1&&reconcile&&/\.(xlsx?|csv|tsv|xml|html?|pdf)$/i.test(atts[0].name||'')){
       this.attachment=atts[0].fid;S.agent.atts=[];agentPaintAtts();this.bank();$('#agentInput').value='';
       jfFlash('已接收助手附件，正在自动对账');return true;
     }

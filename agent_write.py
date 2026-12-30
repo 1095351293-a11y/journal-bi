@@ -747,7 +747,7 @@ def w_propose_update(args):
            'warnings': warns,
            'note': '草稿已推给用户确认。不要自行断定已改好。'}
     res['__ui'] = {'proposal': _ui(p)}
-    return _auto_apply(p, res), []
+    return (res if args.get('__draft_only') else _auto_apply(p, res)), []
 
 
 def w_propose_update_bulk(args):
@@ -800,7 +800,7 @@ def w_propose_update_bulk(args):
     if same:
         res['unchanged'] = same
     res['__ui'] = {'proposal': _ui(p)}
-    return _auto_apply(p, res), []
+    return (res if args.get('__draft_only') else _auto_apply(p, res)), []
 
 
 # ---------------------------------------------------------------- 工具：删除
@@ -947,6 +947,9 @@ def w_propose_import(args):
             continue
         items.append(it)
         warns.extend(w)
+    if args.get('__expected') and len(items)!=args['__expected']:
+        return {'error':f"要求 {args['__expected']} 笔，校验通过 {len(items)} 笔。没有写入，请补齐后整批提交。"
+                +'；'.join(bad[:5])}, []
     if not items:
         return {'error': '没有一行能用：' + '；'.join(bad[:5])}, []
     p = add_proposal(sid, 'import', f'批量新增 {len(items)} 笔流水', items,

@@ -204,7 +204,7 @@ def augment(question, plan, route, atts, pending, force, page, company_id):
     """只补齐安全查询候选；未知、解释、偏好、否定、写入及上下文加工不走此路。"""
     goals = Coverage(question,page,company_id)
     if (plan.local or plan.names is None or plan.can_write or atts or pending or force
-            or route.get('mode')=='direct'
+            or route.get('mode')=='direct' or route.get('intent') in ('guide','format')
             or re.search(r'为何|为什么|如何|怎么|什么是|解释|意思|假设|如果|格式|以后|记住|不用|不必|不要|别查|不是|整理|翻译|改写',question)):
         return Coverage('')
     keys = set(_vector(question)) & _REQUIRE.keys()
